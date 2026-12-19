@@ -110,7 +110,14 @@ jobs:
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > dist/windolive-sbom.spdx.json
+        # Needs the dependency graph (Settings > Code security); without it the release ships without an SBOM.
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > sbom.json; then
+            mv sbom.json dist/windolive-sbom.spdx.json
+          else
+            rm -f sbom.json
+            echo "::warning::no SBOM: turn on the dependency graph in Settings > Code security"
+          fi
       - name: SHA256SUMS
         working-directory: dist
         run: |
