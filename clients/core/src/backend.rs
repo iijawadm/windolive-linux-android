@@ -48,6 +48,12 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The app in front (full screen, where nothing is bound): its buttons
+    /// and fields are read so the brain finds them by name instead of from
+    /// the picture. None: not known, or Windolive itself is in front.
+    fn front(&mut self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 pub trait Input {

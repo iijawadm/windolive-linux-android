@@ -1164,3 +1164,34 @@ fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
     c.pump(T).unwrap();
     assert!(!c.live);
 }
+
+#[test]
+fn full_screen_reads_the_buttons_of_the_app_in_front() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    *h.front.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    let mut secret = button("Password", [600, 400, 80, 30], true);
+    secret.secure = true;
+    h.tree.borrow_mut().push(secret);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let r = brain.expect("ax.result");
+    let titles: Vec<_> = r["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].clone())
+        .collect();
+    assert_eq!(titles, vec![json!("Search")], "a password field is never read");
+    assert_eq!(*h.ax_reads.borrow(), vec![APP]);
+    // Nothing in front (Windolive itself, or the desktop): nothing is read.
+    *h.front.borrow_mut() = None;
+    brain.say("ax.query", json!({"query_id": "q2"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result")["elements"], json!([]));
+    assert_eq!(h.ax_reads.borrow().len(), 1);
+}

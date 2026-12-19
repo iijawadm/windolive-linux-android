@@ -1407,3 +1407,28 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_windows_full_screen_asks_the_grounder_at_once_when_the_app_exposes_nothing():
+    import asyncio
+    import time
+
+    from windolive.live import Resolver
+
+    class Grounder:
+        name = "g"
+
+        async def locate(self, target, frame):
+            return (10, 20)
+
+    async def empty():
+        return []
+
+    async def go():
+        r = Resolver(empty, Grounder(), lambda: object(), empty_ends=True)
+        t0 = time.perf_counter()
+        f = await r.find("Open button", wait_s=30)
+        return f, time.perf_counter() - t0
+
+    f, took = asyncio.run(go())
+    assert (f.x, f.y) == (10, 20) and took < 1.0

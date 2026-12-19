@@ -80,9 +80,13 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn front(&mut self) -> Option<TargetBinding> {
+        *self.front.borrow()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -185,6 +189,8 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    /// The app the fake reports in front (full screen).
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -213,6 +219,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        front: ax.front.clone(),
     };
     (
         Backends {

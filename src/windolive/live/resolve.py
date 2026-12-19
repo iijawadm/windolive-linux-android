@@ -265,8 +265,13 @@ class Resolver:
         *,
         elements: ElementStore | None = None,
         ring: FrameRing | None = None,
+        empty_ends: bool = False,
     ):
         self.ax_query = ax_query
+        # True (the Windows client in full screen): an empty element list
+        # means the app in front exposes nothing (a game, a remote desktop),
+        # so the grounder is asked at once instead of after the retry time.
+        self.empty_ends = empty_ends
         self.elements = elements
         self.ring = ring  # a changed frame wakes a pending AX retry
         self.grounder = grounder
@@ -358,6 +363,8 @@ class Resolver:
             seq = self.ring.seq if self.ring is not None else 0  # a frame during the query wakes the retry
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
+                break
+            if not cands and self.empty_ends:
                 break
             m = match_ax(target, cands)
             if m:

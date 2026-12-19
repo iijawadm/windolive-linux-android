@@ -195,6 +195,23 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn front(&mut self) -> Option<TargetBinding> {
+        // SAFETY: a plain read of the foreground window.
+        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        // A Store app is its CoreWindow's process, not the frame host's.
+        let (pid, _) = probe::owner_of(hwnd);
+        if pid == 0 || pid == std::process::id() {
+            return None; // Windolive's own bar or dialog
+        }
+        Some(TargetBinding {
+            pid,
+            start_time: probe::start_time(pid)?,
+        })
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();

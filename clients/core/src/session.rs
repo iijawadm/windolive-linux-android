@@ -541,12 +541,24 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                // Private mode: only the bound app's elements. Full screen
+                // (the whole screen is shared already): the app in front, so
+                // the brain finds its controls by name instead of from the
+                // picture. Password fields are never read in either.
+                let (target, full) = match &self.cfg.scope {
+                    CaptureScope::Private { .. } => (self.binding(), false),
+                    CaptureScope::FullScreen { .. } => (self.b.ax.front(), true),
+                };
+                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        // The app in front closed or will not answer: no table.
+                        Err(e) if full => {
+                            self.log.push(format!("front app elements: {e}"));
+                            (Vec::new(), Some(m.frame))
+                        }
+                        Err(e) => return Err(e),
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {
