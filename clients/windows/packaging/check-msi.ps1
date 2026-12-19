@@ -122,10 +122,12 @@ $env:WINDOLIVE_APP_TRACE = "1"
 $App = Start-Process -FilePath $Want -PassThru
 $env:WINDOLIVE_APP_TRACE = $null
 Start-Sleep -Seconds 8
-$Started = if (Test-Path -LiteralPath $AppLog) { [IO.File]::ReadAllText($AppLog) } else { "" }
 $Alive = -not $App.HasExited
 Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue
 Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
+# Read once the app is gone: it keeps its log open for writing.
+Start-Sleep -Seconds 1
+$Started = if (Test-Path -LiteralPath $AppLog) { [IO.File]::ReadAllText($AppLog) } else { "" }
 if (-not $Alive -or $Started -match "panic") {
   Write-Host "---- app.log (last 60 lines) ----"
   ($Started -split "`r?`n" | Select-Object -Last 60) | ForEach-Object { Write-Host $_ }
