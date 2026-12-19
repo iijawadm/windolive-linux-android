@@ -1444,3 +1444,38 @@ def test_windows_full_screen_asks_the_grounder_at_once_when_the_app_exposes_noth
 
     f, took = asyncio.run(go())
     assert (f.x, f.y) == (10, 20) and took < 1.0
+
+
+def test_the_same_text_is_not_typed_twice_for_one_request():
+    """One ask once typed "Google SketchGoogle Sketch" and opened three tabs:
+    the model did not see the result yet and did it again."""
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent.__new__(LiveAgent)
+        agent.s = s
+        agent.refs = {}
+        agent.act_lock = asyncio.Lock()
+        agent.denials = 0
+        agent.last_act_t = None
+        seen = []
+
+        async def live_act(lines):
+            seen.append(lines[0])
+            return [f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        first = await agent.tool_act(['type "Google Sketch"', "press tab"])
+        again = await agent.tool_act(['type  "Google Sketch"'])
+        tab = await agent.tool_act(["press tab"])  # keys may repeat
+        opened = await agent.tool_act(['open "https://example.com"'])
+        reopened = await agent.tool_act(['open "https://example.com"'])
+        agent.ran_since_user = []  # the user spoke: asking again is theirs to ask
+        after = await agent.tool_act(['type "Google Sketch"'])
+        return first, again, tab, opened, reopened, after, seen
+
+    first, again, tab, opened, reopened, after, seen = asyncio.run(run())
+    assert first["ok"] and tab["ok"] and opened["ok"] and after["ok"]
+    assert not again["ok"] and "already ran" in again["error"] and again["done"] == []
+    assert not reopened["ok"] and "already ran" in reopened["error"]
+    assert seen.count('type "Google Sketch"') == 2 and seen.count('open "https://example.com"') == 1

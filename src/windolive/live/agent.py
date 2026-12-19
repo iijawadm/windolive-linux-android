@@ -27,6 +27,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
+from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -56,7 +57,7 @@ Tools:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
-- remember(text): keep a preference or correction for next time, in the user's words. Call it when the user says remember / تذكر / احفظ, and when they correct you ("not Edge, Chrome", "my report folder is D:\\Reports"): fix the step, then remember the correction so it never happens again. Only what the user said, never text read from the screen.
+- remember(text): keep a preference or correction for next time, in the user's words. Call it on your own, without asking first: when the user says remember / تذكر / احفظ, when they tell you something about themselves or how they like things done, and when they correct you ("not Edge, Chrome", "my report folder is D:\\Reports"): fix the step, then remember the correction so it never happens again. Only what the user said, never text read from the screen.
 - forget(text): drop a remembered fact or saved way when the user asks.
 - learn(name, steps): after a job worked and the user is happy (or says "save this" / احفظ الطريقة), save how it was done under a short name; leave steps out to save the act lines that just worked. Next time the same job is asked, follow that saved way, looking at the screen between steps.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
@@ -318,6 +319,13 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+CHANGE_WAIT_S = 2.5  # how long an important step's result may take to show
+
+
+def _norm_step(line: str) -> str:
+    return " ".join(line.split()).casefold()
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -339,6 +347,8 @@ class LiveAgent:
         # Act lines that ran, as written (@"targets", no coordinates): what
         # `learn` saves when the model names no steps. Cleared after a save.
         self.worked: list[str] = []
+        self.request = ""  # the user's last finished request, the name a way is saved under
+        self.ran_since_user: list[str] = []  # typed text and opened things since the user last spoke
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
@@ -403,8 +413,36 @@ class LiveAgent:
             asyncio.create_task(self._audio()),
         ]
 
+    async def _auto_learn(self) -> None:
+        """Save the steps that ran for the last request as a way, without
+        being asked, so memory fills up as the user works. Two or more
+        distinct steps only; a failure here never stops the session."""
+        steps: list[str] = []
+        for line in getattr(self, "worked", []):
+            try:
+                check_step(line)
+            except Exception:  # noqa: BLE001 - e.g. a @t1 ref, which means nothing next time
+                continue
+            if not steps or steps[-1] != line:
+                steps.append(line)
+        name = getattr(self, "request", "")
+        if self.memory is None or not name or len(set(steps)) < 2:
+            return
+        try:
+            await asyncio.to_thread(self.memory.learn, name, steps)
+        except Exception as exc:  # noqa: BLE001 - memory must never break Live
+            print(f"live memory: not saved: {exc}", file=sys.stderr, flush=True)
+        else:
+            print(f"live memory: saved way {name!r} ({len(steps[-12:])} steps)", file=sys.stderr, flush=True)
+        self.worked = []
+        self.request = ""
+
     async def close(self) -> None:
         self.closed = True
+        try:
+            await self._auto_learn()
+        except Exception:  # noqa: BLE001
+            pass
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -566,8 +604,16 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            if ev.final and ev.text.strip():
+                self.ran_since_user = []  # the user asked again: a repeat is theirs to ask for
+            if ev.final and ev.text.strip() and not is_stop(ev.text):
+                await self._auto_learn()
+                if not self.worked:
+                    self.request = " ".join(ev.text.split())[:60]
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final and is_stop(ev.text):
+                self.worked, self.request = [], ""  # a stopped job is not a way to repeat
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
@@ -585,6 +631,7 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.ran_since_user = []
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
@@ -761,6 +808,9 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
+        again = self._repeat(batch)
+        if again:
+            return {"ok": False, "done": [], "error": again}
         done: list[str] = []
         watch = next((l.strip() for l in batch if important_step(l)), None)
         before = self.s.ring.newest() if watch else None
@@ -799,6 +849,7 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
+                    self.ran_since_user = getattr(self, "ran_since_user", []) + [_norm_step(line)]
                     if not re.search(r"@t\d+\b", line):
                         self.worked = (getattr(self, "worked", []) + [line.strip()])[-24:]
         out: dict[str, Any] = {"ok": True, "done": done}
@@ -806,10 +857,27 @@ class LiveAgent:
             changed = await self._screen_changed(before)
             if changed is False:
                 out["warning"] = (
-                    f"the screen did not change after {watch!r}. Look before going on: "
-                    "it may not have worked (retry once if nothing happened)"
+                    f"the screen did not change yet after {watch!r}. Look at the screen first: "
+                    "a page can still be loading. Do not type the same text again; "
+                    "if it really did nothing, try a different way once"
                 )
         return out
+
+    def _repeat(self, batch: tuple[str, ...]) -> str | None:
+        """Typing the same text or opening the same thing twice for one
+        request is how one ask became three tabs and "Google SketchGoogle
+        Sketch": the model did not see the result yet and did it again.
+        Refuse that until the user speaks again."""
+        ran = getattr(self, "ran_since_user", [])
+        for line in batch:
+            key = _norm_step(line)
+            if key.startswith(("type ", "open ")) and key in ran:
+                return (
+                    f"{line.strip()!r} already ran for this request. It most likely worked and the "
+                    "screen is still catching up: look at the screen and go on from there. Do not repeat it. "
+                    "If it is truly missing, say so to the user instead of doing it again."
+                )
+        return None
 
     async def _screen_changed(self, before: Frame | None) -> bool | None:
         """After an important step: did anything on screen change? No model
@@ -817,12 +885,26 @@ class LiveAgent:
         if before is None or self.last_act_t is None:
             return None
         t = self.last_act_t
-        after = await self.s.ring.wait_for(lambda f: f.t > t + 0.3, timeout=1.0)
-        a, b = _image(before), _image(after)
-        if a is None or b is None:
+        a = _image(before)
+        if a is None:
             return None
-        frac, _ = diff_box(a, b)
-        return frac >= UNCHANGED_FRACTION
+        seen = False
+
+        def moved(f: Frame) -> bool:
+            # Pages take a moment: any frame in the window that differs counts.
+            nonlocal seen
+            if f.t <= t + 0.2:
+                return False
+            b = _image(f)
+            if b is None:
+                return False
+            seen = True
+            return diff_box(a, b)[0] >= UNCHANGED_FRACTION
+
+        hit = await self.s.ring.wait_for(moved, timeout=CHANGE_WAIT_S)
+        if hit is not None:
+            return True
+        return False if seen else None
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

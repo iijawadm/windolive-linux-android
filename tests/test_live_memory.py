@@ -96,3 +96,21 @@ def test_cli(tmp_path, monkeypatch, capsys):
     assert "note hi" in out and "Answer in Arabic" in out and str(tmp_path) in out
     monkeypatch.setattr("sys.stdin", io.StringIO('["rm -rf /"]'))
     assert main(["memory", "learn", "bad"]) == 2
+
+
+def test_auto_learn_saves_each_request_without_being_asked(tmp_path):
+    a = LiveAgent.__new__(LiveAgent)
+    a.memory = Memory.in_data_dir(tmp_path)
+    a.request = "ابحث في يوتيوب عن قهوة"
+    a.worked = ['open "https://www.youtube.com"', 'open "https://www.youtube.com"', 'type "قهوة"', "press enter"]
+    asyncio.run(a._auto_learn())
+    ways = a.memory.load()["ways"]
+    assert ways[0]["name"] == "ابحث في يوتيوب عن قهوة"
+    assert len(ways[0]["steps"]) == 3  # repeats folded
+    assert a.worked == [] and a.request == ""
+    # One step, or no request, is not a way.
+    a.request, a.worked = "افتح كروم", ['open "Chrome"']
+    asyncio.run(a._auto_learn())
+    a.request, a.worked = "", ['open "Chrome"', "press enter"]
+    asyncio.run(a._auto_learn())
+    assert len(a.memory.load()["ways"]) == 1
