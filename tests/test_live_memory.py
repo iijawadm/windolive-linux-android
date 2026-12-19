@@ -80,3 +80,19 @@ def test_agent_tools(tmp_path):
     off = LiveAgent.__new__(LiveAgent)
     off.memory = None
     assert asyncio.run(off.tool_remember("x"))["ok"] is False
+
+
+def test_cli(tmp_path, monkeypatch, capsys):
+    import io
+
+    from windolive.cli import main
+
+    monkeypatch.setenv("WINDOLIVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.stdin", io.StringIO('["open \\"Notepad\\"", "type \\"hi\\""]'))
+    assert main(["memory", "learn", "note hi"]) == 0
+    assert main(["memory", "remember", "Answer in Arabic"]) == 0
+    assert main(["memory"]) == 0
+    out = capsys.readouterr().out
+    assert "note hi" in out and "Answer in Arabic" in out and str(tmp_path) in out
+    monkeypatch.setattr("sys.stdin", io.StringIO('["rm -rf /"]'))
+    assert main(["memory", "learn", "bad"]) == 2

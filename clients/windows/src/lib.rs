@@ -27,6 +27,7 @@ pub mod frame;
 pub mod hooks;
 pub mod keys;
 pub mod launch;
+pub mod teach;
 pub mod uia;
 pub mod winlist;
 

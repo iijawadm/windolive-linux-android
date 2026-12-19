@@ -55,6 +55,8 @@ const WM_OVERLAY: u32 = WM_APP + 2;
 const WM_DONE: u32 = WM_APP + 3;
 /// Another start of the same version asks the running one to open Settings.
 const WM_OPEN_SETTINGS: u32 = WM_APP + 4;
+/// From another thread: hide the bar after `wparam` ms.
+const WM_HIDE_LATER: u32 = WM_APP + 5;
 /// The hidden main window's title names the version, so a newer start can
 /// tell an older Windolive is still running and take its place.
 const MAIN_TITLE: &str = concat!("Windolive ", env!("CARGO_PKG_VERSION"));
@@ -68,6 +70,8 @@ const ID_DRIVE: usize = 11;
 const ID_SETTINGS: usize = 12;
 const ID_LOG: usize = 13;
 const ID_QUIT: usize = 14;
+const ID_TEACH: usize = 15;
+const ID_MEMORY: usize = 16;
 const ID_EDIT: i32 = 100;
 // Settings window controls.
 const ID_S_PROVIDER: i32 = 200;
@@ -101,6 +105,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static LIVE_ON: AtomicBool = AtomicBool::new(false);
 /// The person pressed the shortcut again: end the Live conversation.
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
+/// The ask box is asking for the name of a job to teach, not a request.
+static ASK_TEACH: AtomicBool = AtomicBool::new(false);
 /// The process id of the brain this app started (0: none).
 static BRAIN_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The UI thread's main window, for the worker's posts.
@@ -694,6 +700,11 @@ fn hide_later(ms: u32) {
 }
 
 fn show_ask() {
+    ASK_TEACH.store(false, Ordering::SeqCst);
+    open_ask();
+}
+
+fn open_ask() {
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: windows of this thread.
@@ -716,6 +727,13 @@ fn menu(hwnd: HWND) {
         let flags = if drive { MF_STRING | MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(menu, flags, ID_DRIVE, w!("Real control (mouse and keyboard)"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        if super::teach::recording() {
+            let _ = AppendMenuW(menu, MF_STRING, ID_TEACH, w!("Stop watching (save the job)"));
+        } else {
+            let _ = AppendMenuW(menu, MF_STRING, ID_TEACH, w!("Teach a job (watch me do it once)…"));
+        }
+        let _ = AppendMenuW(menu, MF_STRING, ID_MEMORY, w!("What Windolive remembers…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings (key, model, shortcut)…"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open the log"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -732,6 +750,25 @@ fn menu(hwnd: HWND) {
 fn command(hwnd: HWND, id: usize) {
     match id {
         ID_TYPE => show_ask(),
+        ID_TEACH => {
+            if super::teach::recording() {
+                super::teach::stop();
+            } else if BUSY.load(Ordering::SeqCst) {
+                show(
+                    "Still working on the last task. Press Esc twice to stop it.",
+                    Tone::Problem,
+                );
+                hide_later(4000);
+            } else {
+                ASK_TEACH.store(true, Ordering::SeqCst);
+                show(
+                    "Name the job you will show me (e.g. weekly ads report), then press Enter.",
+                    Tone::Working,
+                );
+                open_ask();
+            }
+        }
+        ID_MEMORY => open_memory(),
         ID_DRIVE => {
             if let Some(path) = settings_path() {
                 let mut s = Settings::load(&path);
@@ -985,6 +1022,10 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             show_settings();
             LRESULT(0)
         }
+        WM_HIDE_LATER => {
+            hide_later(wparam.0 as u32);
+            LRESULT(0)
+        }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
             hide_later(7000);
@@ -1108,7 +1149,14 @@ fn ask_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
-                if !text.is_empty() {
+                if ASK_TEACH.swap(false, Ordering::SeqCst) {
+                    if text.is_empty() {
+                        show("Nothing to teach without a name.", Tone::Problem);
+                        hide_later(4000);
+                    } else {
+                        start_teach(text);
+                    }
+                } else if !text.is_empty() {
                     submit(Request::Text(text));
                 }
             }
@@ -1957,5 +2005,151 @@ fn settings_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
         }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// The memory file (the brain's data folder, `%USERPROFILE%\\.windolive`).
+fn memory_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("WINDOLIVE_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join(".windolive")))
+        .map(|d| d.join("memory.json"))
+}
+
+/// Open the memory file in Notepad, to read or edit it.
+fn open_memory() {
+    let Some(path) = memory_path() else { return };
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, "{\n  \"version\": 1,\n  \"facts\": [],\n  \"ways\": []\n}\n");
+    }
+    let arg = wide(&format!("\"{}\"", path.display()));
+    // SAFETY: strings live for the call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("notepad.exe"),
+            PCWSTR(arg.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Watch the person do the job `name` once, then save its steps to memory
+/// (after they see them and say yes). Runs on its own thread.
+fn start_teach(name: String) {
+    BUSY.store(true, Ordering::SeqCst);
+    show(
+        "Watching: do the job now. Press Esc twice when you are done.",
+        Tone::Working,
+    );
+    std::thread::spawn(move || {
+        let result = super::teach::record(|n| {
+            show(
+                &format!("Watching: {n} steps so far. Esc twice when done."),
+                Tone::Working,
+            );
+        });
+        BUSY.store(false, Ordering::SeqCst);
+        let events = match result {
+            Ok(e) => e,
+            Err(e) => {
+                show(&e, Tone::Problem);
+                hide_later_any(6000);
+                return;
+            }
+        };
+        let steps = crate::teach::steps(&events);
+        log(&format!(
+            "teach {name:?}: {} events, {} steps",
+            events.len(),
+            steps.len()
+        ));
+        if steps.is_empty() {
+            show(
+                "I did not see any clicks or typing, so nothing was saved.",
+                Tone::Problem,
+            );
+            hide_later_any(6000);
+            return;
+        }
+        let kept: Vec<String> = steps.iter().rev().take(12).rev().cloned().collect();
+        let listing: Vec<String> = kept
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {s}", i + 1))
+            .collect();
+        let more = if steps.len() > kept.len() {
+            format!(
+                "\n(the first {} steps are left out: a saved way keeps the last 12)",
+                steps.len() - kept.len()
+            )
+        } else {
+            String::new()
+        };
+        if !yes(
+            &format!(
+                "Save these steps as \"{name}\"? Next time, ask for it by name.\n\n{}{more}",
+                listing.join("\n")
+            ),
+            MB_ICONQUESTION,
+        ) {
+            show("Not saved.", Tone::Done);
+            hide_later_any(3000);
+            return;
+        }
+        match save_way(&name, &kept) {
+            Ok(()) => show(&format!("Saved \"{name}\". Ask me for it any time."), Tone::Done),
+            Err(e) => show(&format!("Could not save: {e}"), Tone::Problem),
+        }
+        hide_later_any(6000);
+    });
+}
+
+/// `windolive memory learn NAME` with the steps on stdin, with the bundled brain.
+fn save_way(name: &str, steps: &[String]) -> Result<(), String> {
+    use std::io::Write as _;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let python = crate::brain::bundled_python(&exe).ok_or("the brain is not installed next to the app")?;
+    let mut cmd = std::process::Command::new(python);
+    cmd.args(["-I", "-B", "-m", "windolive.cli", "memory", "learn", name])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(steps).map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(json.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    log(&format!(
+        "memory learn: {}",
+        String::from_utf8_lossy(&out.stdout).trim()
+    ));
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect())
+    }
+}
+
+/// `hide_later` from any thread (timers belong to the UI thread).
+fn hide_later_any(ms: u32) {
+    if let Some(&main) = MAIN.get() {
+        // SAFETY: posting to our own window; a closed window only drops it.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(main as _)), WM_HIDE_LATER, WPARAM(ms as usize), LPARAM(0));
+        }
     }
 }

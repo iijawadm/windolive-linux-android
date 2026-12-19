@@ -1593,7 +1593,52 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    mem = sub.add_parser("memory", help="what Live remembers: your preferences and saved ways of doing a job")
+    mem.add_argument("--config", help="TOML config path")
+    msub = mem.add_subparsers(dest="memory_cmd")
+    msub.add_parser("list", help="show what is remembered (the default)")
+    mr = msub.add_parser("remember", help='keep a fact: windolive memory remember "Use Chrome, not Edge"')
+    mr.add_argument("text")
+    ml = msub.add_parser("learn", help="save a way of doing a job; the steps come as a JSON list on stdin")
+    ml.add_argument("name")
+    mf = msub.add_parser("forget", help="forget facts and ways containing this text")
+    mf.add_argument("text")
+    msub.add_parser("path", help="print the memory file's path (open it to read or edit)")
+    mem.set_defaults(func=cmd_memory)
     return p
+
+
+def cmd_memory(args) -> int:
+    from .live.memory import Memory, MemoryError_
+
+    store = Memory.in_data_dir(_config_from_args(args).data_dir)
+    try:
+        match args.memory_cmd or "list":
+            case "remember":
+                print(store.remember(args.text))
+            case "learn":
+                steps = json.loads(sys.stdin.read() or "[]")
+                if not isinstance(steps, list):
+                    raise MemoryError_("steps must be a JSON list of command lines")
+                print(f"{store.learn(args.name, steps)}: {args.name} ({min(len(steps), 12)} steps)")
+            case "forget":
+                print(f"forgot {store.forget(args.text)}")
+            case "path":
+                print(store.path)
+            case _:
+                data = store.load()
+                if not data["facts"] and not data["ways"]:
+                    print("nothing remembered yet")
+                for f in data["facts"]:
+                    print(f"- {f['text']}")
+                for w in data["ways"]:
+                    print(f"* {w['name']}: " + " | ".join(w["steps"]))
+                print(f"(stored in {store.path})")
+    except (MemoryError_, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _running_apps() -> list[tuple[str, str]]:
