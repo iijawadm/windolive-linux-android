@@ -46,7 +46,8 @@ Tools:
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   Take the shortest way: open "App" starts or switches to an app, open "https://..." goes straight to a site, and keyboard shortcuts (ctrl+l, ctrl+t, ctrl+f) beat clicking through menus.
 - find(target): check whether an element exists and where; returns a ref like t1.
-- check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
+- check(question): yes/no question about the current screen, answered by a fast verifier. It costs a second: use it only after a step that matters (sent, saved, signed in, the right page opened), never after every click.
+  After Return, open or a click on a send/save/OK button, act watches the screen itself; a "warning" in its result means nothing changed, so look and retry once.
 - say(text): show a short message on screen (for things the user must read).
 - draw(lines): draw on the user's screen to show where, never acting, one line per item:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
@@ -180,6 +181,42 @@ def diff_box(
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
+
+# Steps whose result matters enough to look at the screen afterwards: Return,
+# opening something, or a click on a button that commits (send, save, sign
+# in...). Other clicks and typing are not checked: the model sees the next
+# frame anyway, and a check on every click is what made Live slow.
+_COMMIT_WORDS = re.compile(
+    r"\b(send|submit|save|ok|apply|confirm|sign ?in|log ?in|post|publish|search|go|next|continue|done|"
+    r"إرسال|ارسال|أرسل|ارسل|حفظ|احفظ|موافق|تأكيد|دخول|نشر|بحث|التالي|متابعة)\b",
+    re.IGNORECASE,
+)
+_RETURN = re.compile(r"^\s*(press|key|hotkey|keypress|hold)\b.*\b(return|enter)\b", re.IGNORECASE)
+_OPEN = re.compile(r"^\s*open\b", re.IGNORECASE)
+_CLICK_TARGET = re.compile(r'^\s*(click|double)\b.*@"([^"]*)"', re.IGNORECASE)
+# A field to type in, not a button that commits ("search field").
+_FIELD = re.compile(r"\b(field|box|bar|input|textbox)\b|خانة|حقل|مربع", re.IGNORECASE)
+# Below this changed fraction of the screen, the step did nothing visible.
+UNCHANGED_FRACTION = 0.002
+
+
+def important_step(line: str) -> bool:
+    """A step worth checking after it runs (see _COMMIT_WORDS)."""
+    if _RETURN.search(line) or _OPEN.search(line):
+        return True
+    m = _CLICK_TARGET.search(line)
+    return bool(m and _COMMIT_WORDS.search(m.group(2)) and not _FIELD.search(m.group(2)))
+
+
+def _image(f: Frame | None) -> Image.Image | None:
+    if f is None:
+        return None
+    try:
+        with Image.open(BytesIO(f.jpeg)) as im:
+            return im.convert("L")
+    except OSError:
+        return None
+
 
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
@@ -683,6 +720,8 @@ class LiveAgent:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
+        watch = next((l.strip() for l in batch if important_step(l)), None)
+        before = self.s.ring.newest() if watch else None
         denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
@@ -718,7 +757,28 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
-        return {"ok": True, "done": done}
+        out: dict[str, Any] = {"ok": True, "done": done}
+        if watch:
+            changed = await self._screen_changed(before)
+            if changed is False:
+                out["warning"] = (
+                    f"the screen did not change after {watch!r}. Look before going on: "
+                    "it may not have worked (retry once if nothing happened)"
+                )
+        return out
+
+    async def _screen_changed(self, before: Frame | None) -> bool | None:
+        """After an important step: did anything on screen change? No model
+        call, a thumbnail diff only. None when it cannot tell."""
+        if before is None or self.last_act_t is None:
+            return None
+        t = self.last_act_t
+        after = await self.s.ring.wait_for(lambda f: f.t > t + 0.3, timeout=1.0)
+        a, b = _image(before), _image(after)
+        if a is None or b is None:
+            return None
+        frac, _ = diff_box(a, b)
+        return frac >= UNCHANGED_FRACTION
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

@@ -534,8 +534,10 @@ def test_live_agent_end_to_end_with_fake_backend():
     results, trace, seen = asyncio.run(run())
     acts = [r for n, r in results if n == "act"]
     assert len(acts) == 2 and all(a["ok"] for a in acts), results
-    assert acts[0]["done"][0].startswith("click 1036 568")  # search field center
-    assert acts[1]["done"][0].startswith("click 952 640")  # second result center
+    # The batch ending in Return waits for the screen check, so it can finish second.
+    firsts = sorted(a["done"][0] for a in acts)
+    assert firsts[0].startswith("click 1036 568")  # search field center
+    assert firsts[1].startswith("click 952 640")  # second result center
     assert seen and any(t.get("vad") == "end" for t in trace)
 
 
