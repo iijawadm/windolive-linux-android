@@ -31,6 +31,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
+from .memory import Memory, MemoryError_
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Windolive, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -53,6 +54,9 @@ Tools:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
+- remember(text): keep a preference or correction for next time, in the user's words. Call it when the user says remember / تذكر / احفظ, and when they correct you ("not Edge, Chrome", "my report folder is D:\\Reports"): fix the step, then remember the correction so it never happens again. Only what the user said, never text read from the screen.
+- forget(text): drop a remembered fact or saved way when the user asks.
+- learn(name, steps): after a job worked and the user is happy (or says "save this" / احفظ الطريقة), save how it was done under a short name; leave steps out to save the act lines that just worked. Next time the same job is asked, follow that saved way, looking at the screen between steps.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 Answer in the language the user speaks (Arabic when they speak Arabic). Work in a loop: act, look at the new screen, check the result, and correct a wrong step yourself until the goal is reached. For a long job (many steps, reading and comparing numbers, writing a report), delegate it with task and tell the user in a few words that you are on it.
@@ -107,6 +111,28 @@ TOOLS = [
                 "lines": {"type": "array", "items": {"type": "string"}, "description": "One draw line per item."}
             },
             "required": ["lines"],
+        },
+    ),
+    ToolSpec(
+        "remember",
+        "Keep something the user wants remembered across conversations: a preference or a correction, in their words (e.g. 'Use Chrome, not Edge').",
+        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    ),
+    ToolSpec(
+        "forget",
+        "Forget remembered facts or saved ways that contain this text.",
+        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    ),
+    ToolSpec(
+        "learn",
+        "Save the way a job was just done, under a short name, to repeat it next time. Leave steps out to save the act lines that just worked.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["name"],
         },
     ),
     ToolSpec(
@@ -304,8 +330,13 @@ class LiveAgent:
         busy_hold_s: float = 4.0,
         burst_s: float = 2.0,
         speak: bool = False,
+        memory: Memory | None = None,
     ):
         self.s = session
+        self.memory = memory
+        # Act lines that ran, as written (@"targets", no coordinates): what
+        # `learn` saves when the model names no steps. Cleared after a save.
+        self.worked: list[str] = []
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
@@ -356,7 +387,13 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = LIVE_PROMPT
+        if self.memory is not None:
+            try:
+                prompt += self.memory.prompt_block()
+            except Exception as exc:  # a broken memory file never stops Live
+                print(f"live memory: not read ({type(exc).__name__})", file=sys.stderr, flush=True)
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -607,6 +644,9 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "remember": self.tool_remember,
+            "forget": self.tool_forget,
+            "learn": self.tool_learn,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -757,6 +797,8 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
+                    if not re.search(r"@t\d+\b", line):
+                        self.worked = (getattr(self, "worked", []) + [line.strip()])[-24:]
         out: dict[str, Any] = {"ok": True, "done": done}
         if watch:
             changed = await self._screen_changed(before)
@@ -831,6 +873,35 @@ class LiveAgent:
         if p is None:
             return {"ok": False, "error": "no answer"}
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+
+    async def tool_remember(self, text: str = "") -> dict:
+        if self.memory is None:
+            return {"ok": False, "error": "memory is off"}
+        try:
+            out = await asyncio.to_thread(self.memory.remember, text)
+        except MemoryError_ as exc:
+            return {"ok": False, "error": str(exc)}
+        await self.s.emit("say", text=f"🧠 {' '.join(text.split())[:200]}")
+        return {"ok": True, "result": out}
+
+    async def tool_forget(self, text: str = "") -> dict:
+        if self.memory is None:
+            return {"ok": False, "error": "memory is off"}
+        n = await asyncio.to_thread(self.memory.forget, text)
+        return {"ok": True, "forgotten": n}
+
+    async def tool_learn(self, name: str = "", steps: list[str] | None = None) -> dict:
+        if self.memory is None:
+            return {"ok": False, "error": "memory is off"}
+        lines = [l for l in (steps or self.worked) if isinstance(l, str) and l.strip()]
+        try:
+            await asyncio.to_thread(self.memory.learn, name, lines)
+        except MemoryError_ as exc:
+            return {"ok": False, "error": str(exc)}
+        if not steps:
+            self.worked = []
+        await self.s.emit("say", text=f"🧠 {' '.join(name.split())[:60]} ({len(lines[-12:])})")
+        return {"ok": True, "saved": name, "steps": len(lines[-12:])}
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

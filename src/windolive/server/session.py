@@ -1518,7 +1518,12 @@ class Session:
                     ring=self.ring,
                     empty_ends=getattr(self, "platform", None) == "windows" and not self.target_app,
                 )
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                memory = None
+                if getattr(cfg, "memory", False) and getattr(cfg, "data_dir", ""):
+                    from ..live.memory import Memory
+
+                    memory = Memory.in_data_dir(cfg.data_dir)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak, memory=memory)
                 await agent.start()
                 break
             except Exception as exc:

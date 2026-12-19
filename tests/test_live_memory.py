@@ -1,0 +1,82 @@
+"""Live memory: facts and saved ways, kept in a file the user can edit."""
+
+import asyncio
+import json
+
+import pytest
+
+from windolive.live.agent import LiveAgent
+from windolive.live.memory import MAX_FACTS, Memory, MemoryError_
+
+
+def test_remember_forget_and_prompt(tmp_path):
+    m = Memory.in_data_dir(tmp_path)
+    assert m.prompt_block() == ""
+    assert m.remember("Use Chrome, not Edge") == "remembered"
+    assert m.remember("  use chrome,  NOT edge ") == "already remembered"
+    m.learn("weekly ads report", ['open "https://adsmanager.facebook.com"', 'click @"Reports"'])
+    block = m.prompt_block()
+    assert "Use Chrome, not Edge" in block and '"weekly ads report": open' in block
+    assert "never overrides safety" in block
+    assert m.forget("chrome") == 1 and m.forget("ads") == 1
+    assert m.prompt_block() == ""
+
+
+def test_caps_and_bad_input(tmp_path):
+    m = Memory.in_data_dir(tmp_path)
+    for i in range(MAX_FACTS + 5):
+        m.remember(f"fact {i}")
+    facts = m.load()["facts"]
+    assert len(facts) == MAX_FACTS and facts[-1]["text"] == f"fact {MAX_FACTS + 4}"
+    for bad in ["", "x" * 500, "bell\a"]:
+        with pytest.raises(MemoryError_):
+            m.remember(bad)
+    with pytest.raises(MemoryError_):
+        m.learn("x", ["rm -rf /"])
+    with pytest.raises(MemoryError_):
+        m.learn("x", ["click @t1"])
+    with pytest.raises(MemoryError_):
+        m.learn("x", [])
+
+
+def test_hand_edited_or_broken_file_never_stops_live(tmp_path):
+    m = Memory.in_data_dir(tmp_path)
+    m.path.write_text("{not json", encoding="utf-8")
+    assert m.prompt_block() == ""
+    m.path.write_text(
+        json.dumps(
+            {"facts": ["plain string fact", {"text": 5}], "ways": [{"name": "w", "steps": ["blah", 'type "hi"']}]}
+        ),
+        encoding="utf-8",
+    )
+    data = m.load()
+    assert [f["text"] for f in data["facts"]] == ["plain string fact"]
+    assert data["ways"] == []  # one bad step drops that way, not the file
+
+
+class _S:
+    def __init__(self):
+        self.said = []
+
+    async def emit(self, kind, **kw):
+        self.said.append((kind, kw))
+
+
+def test_agent_tools(tmp_path):
+    a = LiveAgent.__new__(LiveAgent)
+    a.s = _S()
+    a.memory = Memory.in_data_dir(tmp_path)
+    a.worked = ['click @"search field"', 'type "Jev"', "press enter"]
+
+    async def go():
+        assert (await a.tool_remember("My name is Sam"))["ok"]
+        r = await a.tool_learn("search jev")
+        assert r == {"ok": True, "saved": "search jev", "steps": 3} and a.worked == []
+        assert (await a.tool_learn("nothing"))["ok"] is False  # no steps left
+        assert (await a.tool_forget("sam"))["forgotten"] == 1
+
+    asyncio.run(go())
+    assert a.memory.load()["ways"][0]["steps"][-1] == "press enter"
+    off = LiveAgent.__new__(LiveAgent)
+    off.memory = None
+    assert asyncio.run(off.tool_remember("x"))["ok"] is False
