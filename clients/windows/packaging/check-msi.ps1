@@ -113,6 +113,8 @@ if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link
 if (-not $Link.IconLocation -or $Link.IconLocation -like ",*") { throw "the Start menu entry has no icon" }
 Write-Host "Start menu: Windolive -> $($Link.TargetPath) (icon $($Link.IconLocation))"
 
+# (PowerShell turns $null into "" for a string argument: [NullString]::Value
+# is the real null FindWindowW needs to match any title.)
 # A first start as a new user would see it: the app starts, writes its log,
 # stays up and opens Settings by itself. The check then fills Settings the
 # way a person does (picks Gemini, pastes a key, Save), and holds the talk
@@ -134,7 +136,7 @@ $env:WINDOLIVE_APP_TRACE = "1"
 $App = Start-Process -FilePath $Want -PassThru
 $env:WINDOLIVE_APP_TRACE = $null
 Start-Sleep -Seconds 8
-$Settings = [Wl.U]::FindWindowW("WindoliveSettings", $null)
+$Settings = [Wl.U]::FindWindowW("WindoliveSettings", [NullString]::Value)
 $SettingsShown = $Settings -ne [IntPtr]::Zero -and [Wl.U]::IsWindowVisible($Settings)
 $FakeKey = "check-msi-key-0123456789abcdef"
 if ($SettingsShown) {
@@ -145,7 +147,7 @@ if ($SettingsShown) {
   Start-Sleep -Seconds 2
   $SettingsHidden = -not [Wl.U]::IsWindowVisible($Settings)
   # The talk shortcut, as Windows reports it (WM_HOTKEY, id 1).
-  $Main = [Wl.U]::FindWindowW("WindoliveMain", $null)
+  $Main = [Wl.U]::FindWindowW("WindoliveMain", [NullString]::Value)
   [void][Wl.U]::PostMessageW($Main, 0x0312, [IntPtr]1, [IntPtr]0)
   # The brain starts again with the key (the first start of the bundled
   # Python is slow on a fresh machine): wait for it, reading the log the way
