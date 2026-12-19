@@ -118,7 +118,9 @@ Write-Host "Start menu: Windolive -> $($Link.TargetPath) (icon $($Link.IconLocat
 # "needs a key" dialog: stopped after the check.
 $AppLog = Join-Path $env:LOCALAPPDATA "Windolive\app.log"
 Remove-Item -LiteralPath $AppLog -ErrorAction SilentlyContinue
+$env:WINDOLIVE_APP_TRACE = "1"
 $App = Start-Process -FilePath $Want -PassThru
+$env:WINDOLIVE_APP_TRACE = $null
 Start-Sleep -Seconds 8
 $Started = if (Test-Path -LiteralPath $AppLog) { [IO.File]::ReadAllText($AppLog) } else { "" }
 $Alive = -not $App.HasExited

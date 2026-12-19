@@ -81,6 +81,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// The UI thread's main window, for the worker's posts.
 static MAIN: OnceLock<isize> = OnceLock::new();
 static LOG: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+/// WINDOLIVE_APP_TRACE=1: log every window message (the install check sets it).
+static TRACE: AtomicBool = AtomicBool::new(false);
 
 enum Job {
     /// Start the brain early, so the first request does not wait for it.
@@ -144,6 +146,7 @@ fn log(line: &str) {
 }
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    log(&format!("dialog: {}", text.lines().next().unwrap_or_default()));
     let text = wide(text);
     // SAFETY: both strings outlive the call.
     unsafe {
@@ -193,6 +196,7 @@ pub fn run() -> i32 {
         }
     };
     log(&format!("Windolive app {}", env!("CARGO_PKG_VERSION")));
+    TRACE.store(env("WINDOLIVE_APP_TRACE").as_deref() == Some("1"), Ordering::Relaxed);
     // No console: a panic's message goes to the log instead.
     std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
     match start() {
@@ -490,8 +494,17 @@ fn guarded(
     lparam: LPARAM,
     body: fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
 ) -> LRESULT {
+    let trace = TRACE.load(Ordering::Relaxed);
+    if trace {
+        log(&format!("trace: {name} {msg:#x} w={:#x} l={:#x}", wparam.0, lparam.0));
+    }
     match std::panic::catch_unwind(|| body(hwnd, msg, wparam, lparam)) {
-        Ok(r) => r,
+        Ok(r) => {
+            if trace {
+                log(&format!("trace: {name} {msg:#x} done"));
+            }
+            r
+        }
         Err(_) => {
             log(&format!("{name}: message {msg:#x} failed (panic above)"));
             // SAFETY: default handling of our own window's message.
@@ -921,11 +934,13 @@ fn worker(rx: Receiver<Job>) {
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let mut brain: Option<crate::brain::Ensured> = None;
+    log("worker: started");
     for job in rx {
         let (request, drive) = match job {
             Job::Warm => {
-                if let Err(e) = ensure_brain(&exe, &mut brain) {
-                    log(&format!("brain: {e}"));
+                match ensure_brain(&exe, &mut brain) {
+                    Ok(b) => log(&format!("brain: ready at {}", b.url)),
+                    Err(e) => log(&format!("brain: {e}")),
                 }
                 continue;
             }
