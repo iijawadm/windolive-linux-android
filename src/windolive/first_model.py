@@ -45,7 +45,7 @@ STATIC_DEFAULTS = (
     ("openrouter", "anthropic/claude-haiku-5.5"),
     ("openai", "gpt-6-luna"),
     ("anthropic", "claude-haiku-5-5"),
-    ("gemini", "gemini-3.1-flash-lite"),
+    ("gemini", "gemini-3.8-flash"),
     ("deepseek", "deepseek-flash"),
 )
 

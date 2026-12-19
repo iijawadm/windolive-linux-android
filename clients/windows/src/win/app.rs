@@ -23,9 +23,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateRoundRectRgn,
-    CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject,
-    DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HFONT, HGDIOBJ, InvalidateRect,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{
     CALLBACK_NULL, HWAVEIN, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveInAddBuffer,
@@ -41,13 +41,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
-    Shell_NotifyIconW, ShellExecuteW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE,
+    NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PSTR, w};
 
-use crate::app::{self, Request, Settings};
+use super::store;
+use crate::app::{self, Hotkey, Request, Settings};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY: u32 = WM_APP + 2;
@@ -59,10 +60,20 @@ const TIMER_HIDE: usize = 2;
 
 const ID_TYPE: usize = 10;
 const ID_DRIVE: usize = 11;
-const ID_KEYS: usize = 12;
+const ID_SETTINGS: usize = 12;
 const ID_LOG: usize = 13;
 const ID_QUIT: usize = 14;
 const ID_EDIT: i32 = 100;
+// Settings window controls.
+const ID_S_PROVIDER: i32 = 200;
+const ID_S_KEY: i32 = 201;
+const ID_S_GETKEY: i32 = 202;
+const ID_S_STATUS: i32 = 203;
+const ID_S_MODEL: i32 = 204;
+const ID_S_DRIVE: i32 = 205;
+const ID_S_HOTKEY: i32 = 206;
+const ID_S_LOGIN: i32 = 207;
+const ID_S_INTRO: i32 = 208;
 
 const TITLE: PCWSTR = w!("Windolive");
 
@@ -88,6 +99,8 @@ static TRACE: AtomicBool = AtomicBool::new(false);
 enum Job {
     /// Start the brain early, so the first request does not wait for it.
     Warm,
+    /// Keys or the model changed in Settings: start the brain again with them.
+    Restart,
     Run(Request, bool),
 }
 
@@ -98,7 +111,9 @@ struct Ui {
     edit: HWND,
     jobs: Sender<Job>,
     recorder: Option<Recorder>,
-    hotkey: &'static str,
+    /// The talk shortcut in use (None: every choice is taken).
+    hotkey: Option<Hotkey>,
+    settings: SettingsUi,
     taskbar_created: u32,
     icon: HICON,
     font: HFONT,
@@ -114,6 +129,22 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+/// `f` with the environment the app goes by: keys saved in Settings first,
+/// then the Windows environment (setx).
+fn with_env<R>(f: impl FnOnce(&dyn Fn(&str) -> Option<String>) -> R) -> R {
+    let keys = store::load_keys();
+    let all = app::merged(&keys, &env);
+    f(&all)
+}
+
+fn load_settings() -> Settings {
+    settings_path().map(|p| Settings::load(&p)).unwrap_or_default()
+}
+
+fn hotkey_label() -> &'static str {
+    UI.with(|ui| ui.borrow().as_ref().and_then(|u| u.hotkey).map_or("", |h| h.label))
 }
 
 fn home() -> Option<PathBuf> {
@@ -212,9 +243,9 @@ pub fn run() -> i32 {
     // SAFETY: the standard message loop of this thread's windows.
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let ask = UI.with(|ui| ui.borrow().as_ref().map(|u| u.ask));
-            if let Some(ask) = ask
-                && IsDialogMessageW(ask, &msg).as_bool()
+            let dialogs = UI.with(|ui| ui.borrow().as_ref().map(|u| [u.ask, u.settings.window]));
+            if let Some(dialogs) = dialogs
+                && dialogs.iter().any(|d| IsDialogMessageW(*d, &msg).as_bool())
             {
                 continue;
             }
@@ -233,7 +264,7 @@ fn start() -> Result<(), String> {
         let icon = load_icon(32);
         let small = load_icon(16);
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        let procs: [(PCWSTR, WNDPROC, HBRUSH); 3] = [
+        let procs: [(PCWSTR, WNDPROC, HBRUSH); 4] = [
             (
                 w!("WindoliveMain"),
                 Some(main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
@@ -247,6 +278,11 @@ fn start() -> Result<(), String> {
             (
                 w!("WindoliveAsk"),
                 Some(ask_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
+                HBRUSH((COLOR_BTNFACE.0 + 1) as isize as _),
+            ),
+            (
+                w!("WindoliveSettings"),
+                Some(settings_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
                 HBRUSH((COLOR_BTNFACE.0 + 1) as isize as _),
             ),
         ];
@@ -320,22 +356,9 @@ fn start() -> Result<(), String> {
         for control in [edit, go] {
             SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
         }
-        // Ctrl+Space; Ctrl+Alt+Space when another program holds it.
-        let hotkey = if RegisterHotKey(Some(main), HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
-            app::HOTKEY
-        } else if RegisterHotKey(
-            Some(main),
-            HOTKEY_ID,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            VK_SPACE.0 as u32,
-        )
-        .is_ok()
-        {
-            app::HOTKEY_FALLBACK
-        } else {
-            log("no hotkey: Ctrl+Space and Ctrl+Alt+Space are both taken");
-            ""
-        };
+        let settings = settings_window(instance, font)?;
+        let chosen = load_settings().hotkey;
+        let hotkey = register_hotkey(main, chosen.as_deref());
         let (jobs, rx) = channel();
         std::thread::Builder::new()
             .name("windolive-worker".into())
@@ -352,18 +375,49 @@ fn start() -> Result<(), String> {
                 jobs,
                 recorder: None,
                 hotkey,
+                settings,
                 taskbar_created,
                 icon: small,
                 font,
             })
         });
         tray(NIM_ADD, true);
-        log(&format!("ready: hotkey {hotkey:?}"));
+        log(&format!("ready: hotkey {:?}", hotkey.map(|h| h.label)));
+        if let (Some(chosen), Some(used)) = (chosen.as_deref(), hotkey)
+            && chosen != used.label
+        {
+            show(
+                &format!("{chosen} is taken by another program. Using {} instead.", used.label),
+                Tone::Problem,
+            );
+            hide_later(8000);
+        }
     }
-    if !app::model_ready(&env) {
-        message(app::NO_KEY, MB_ICONINFORMATION);
+    // The first start (or no key yet): Settings says where the app lives,
+    // takes a key and asks about the mouse and keyboard, before any task.
+    if !load_settings().welcomed || !with_env(|e| app::model_ready(e)) {
+        show_settings();
     }
     Ok(())
+}
+
+/// Register the first free talk shortcut, the person's choice first.
+fn register_hotkey(main: HWND, chosen: Option<&str>) -> Option<Hotkey> {
+    for h in app::hotkey_order(chosen) {
+        let mut mods = MOD_NOREPEAT;
+        if h.ctrl {
+            mods |= MOD_CONTROL;
+        }
+        if h.alt {
+            mods |= MOD_ALT;
+        }
+        // SAFETY: a hotkey on our own window.
+        if unsafe { RegisterHotKey(Some(main), HOTKEY_ID, mods, h.vk as u32) }.is_ok() {
+            return Some(h);
+        }
+        log(&format!("hotkey {} is taken by another program", h.label));
+    }
+    None
 }
 
 /// The app icon at `size` pixels, from the icon file built into the app.
@@ -395,23 +449,21 @@ fn tray(message: NOTIFY_ICON_MESSAGE, hello: bool) {
             hIcon: ui.icon,
             ..Default::default()
         };
-        let tip = if ui.hotkey.is_empty() {
-            "Windolive: click to type a request".to_string()
-        } else {
-            format!("Windolive: hold {} and speak, or click to type", ui.hotkey)
+        let tip = match ui.hotkey {
+            None => "Windolive: click to type a request".to_string(),
+            Some(h) => format!("Windolive: hold {} and speak, or click to type", h.label),
         };
         copy(&mut data.szTip, &tip);
         if hello {
             data.uFlags |= NIF_INFO;
             data.dwInfoFlags = NIIF_INFO;
             copy(&mut data.szInfoTitle, "Windolive is ready");
-            let how = if ui.hotkey.is_empty() {
-                "Click this icon and type what you want done.".to_string()
-            } else {
-                format!(
+            let how = match ui.hotkey {
+                None => "Click this icon and type what you want done.".to_string(),
+                Some(h) => format!(
                     "Hold {} and say what you want done, or click this icon and type it. Esc twice stops a task.",
-                    ui.hotkey
-                )
+                    h.label
+                ),
             };
             copy(&mut data.szInfo, &how);
         }
@@ -514,22 +566,10 @@ fn guarded(
     }
 }
 
-/// Ask once whether Windolive may use the mouse and keyboard; the answer is
-/// kept. Returns whether this request may drive.
+/// Whether a request may use the mouse and keyboard (asked in Settings;
+/// preview until the person said yes there).
 fn drive_allowed() -> bool {
-    let path = settings_path();
-    let mut settings = path.as_deref().map(Settings::load).unwrap_or_default();
-    if let Some(drive) = settings.drive {
-        return drive;
-    }
-    let drive = yes(app::DRIVE_QUESTION, MB_ICONQUESTION);
-    settings.drive = Some(drive);
-    if let Some(path) = path
-        && let Err(e) = settings.save(&path)
-    {
-        log(&e);
-    }
-    drive
+    load_settings().drive == Some(true)
 }
 
 fn submit(request: Request) {
@@ -577,7 +617,7 @@ fn show_ask() {
 }
 
 fn menu(hwnd: HWND) {
-    let drive = settings_path().map(|p| Settings::load(&p)).unwrap_or_default().drive == Some(true);
+    let drive = drive_allowed();
     // SAFETY: a menu of this thread, destroyed after use.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -585,7 +625,7 @@ fn menu(hwnd: HWND) {
         let flags = if drive { MF_STRING | MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(menu, flags, ID_DRIVE, w!("Real control (mouse and keyboard)"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, ID_KEYS, w!("How to set up keys and voice"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings (key, model, shortcut)…"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open the log"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit Windolive"));
@@ -619,14 +659,7 @@ fn command(hwnd: HWND, id: usize) {
                 hide_later(4000);
             }
         }
-        ID_KEYS => {
-            let voice = if app::voice_ready(&env) {
-                "Voice is ready."
-            } else {
-                app::NO_VOICE
-            };
-            message(&format!("{}\n\n{voice}", app::NO_KEY), MB_ICONINFORMATION);
-        }
+        ID_SETTINGS => show_settings(),
         ID_LOG => {
             let path = wide(&log_path().to_string_lossy());
             // SAFETY: strings live for the call.
@@ -653,16 +686,21 @@ fn talk_start(hwnd: HWND) {
         hide_later(4000);
         return;
     }
-    if !app::voice_ready(&env) {
-        message(app::NO_VOICE, MB_ICONINFORMATION);
+    if !with_env(|e| app::voice_ready(e)) {
+        show(app::NO_VOICE, Tone::Problem);
+        hide_later(8000);
+        show_settings();
         return;
     }
-    let settings = settings_path().map(|p| Settings::load(&p)).unwrap_or_default();
-    if settings.drive.is_none() {
-        // Asked before the first recording, never in the middle of one.
-        drive_allowed();
-        show("Ready. Hold the keys again and speak.", Tone::Done);
-        hide_later(4000);
+    if load_settings().drive.is_none() {
+        // Asked in Settings before the first recording, never in the middle
+        // of one (a dialog here would eat the press).
+        show(
+            "First choose in Settings, then hold the keys again and speak.",
+            Tone::Problem,
+        );
+        hide_later(8000);
+        show_settings();
         return;
     }
     match Recorder::start() {
@@ -692,8 +730,12 @@ fn talk_tick(hwnd: HWND) {
     // "press space" would then be Ctrl+Space: the app's own shortcut.
     // SAFETY: reads the key state.
     let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
-    let space = down(VK_SPACE.0);
-    let held = space || down(VK_CONTROL.0) || down(VK_MENU.0);
+    let hotkey = UI.with(|ui| ui.borrow().as_ref().and_then(|u| u.hotkey));
+    let key = hotkey.map_or(VK_SPACE.0, |h| h.vk);
+    let space = down(key);
+    let held = space
+        || (hotkey.is_none_or(|h| h.ctrl) && down(VK_CONTROL.0))
+        || (hotkey.is_some_and(|h| h.alt) && down(VK_MENU.0));
     // Speech ends when Space goes up; a modifier still down only delays the send.
     UI.with(|ui| {
         if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut()) {
@@ -874,18 +916,24 @@ fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
         // Never an empty slice: its pointer is dangling, and DrawTextW reads
         // it even for zero characters (the first start crashed here, painting
         // the bar before it had anything to say).
-        let mut text: Vec<u16> = text.encode_utf16().collect();
+        let bar_text = text;
+        let mut text: Vec<u16> = bar_text.encode_utf16().collect();
         if !text.is_empty() {
             let mut area = RECT {
                 left: scaled(hwnd, 40),
                 right: rc.right - scaled(hwnd, 16),
                 ..rc
             };
+            let dir = if app::right_to_left(&bar_text) {
+                DT_RIGHT | DT_RTLREADING
+            } else {
+                DT_LEFT
+            };
             DrawTextW(
                 dc,
                 &mut text,
                 &mut area,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                dir | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
         }
         let _ = EndPaint(hwnd, &ps);
@@ -959,6 +1007,17 @@ fn worker(rx: Receiver<Job>) {
     log("worker: started");
     for job in rx {
         let (request, drive) = match job {
+            Job::Restart => {
+                if brain.as_ref().is_some_and(|b| b.started.is_some()) {
+                    log("brain: restarting with the new settings");
+                }
+                brain = None; // dropping our brain stops it
+                match ensure_brain(&exe, &mut brain) {
+                    Ok(b) => log(&format!("brain: ready at {}", b.url)),
+                    Err(e) => log(&format!("brain: {e}")),
+                }
+                continue;
+            }
             Job::Warm => {
                 match ensure_brain(&exe, &mut brain) {
                     Ok(b) => log(&format!("brain: ready at {}", b.url)),
@@ -1023,10 +1082,16 @@ fn ensure_brain<'a>(
     brain: &'a mut Option<crate::brain::Ensured>,
 ) -> Result<&'a crate::brain::Ensured, String> {
     if brain.is_none() {
-        let mut extra = Vec::new();
-        if let Some((spec, company)) = app::speech_service(&env) {
+        let keys = store::load_keys();
+        let all = app::merged(&keys, &env);
+        let mut extra = keys.env_pairs();
+        if let Some((spec, company)) = app::speech_service(&all) {
             log(&format!("push to talk uses {company} speech-to-text ({spec})"));
             extra.push((app::STT_ENV.to_string(), spec));
+        }
+        if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
+            log(&format!("planner: {spec}"));
+            extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
         }
         if BUSY.load(Ordering::SeqCst) {
             show(
@@ -1170,5 +1235,432 @@ impl Drop for Recorder {
             }
             waveInClose(self.handle);
         }
+    }
+}
+
+/// The Settings window: where the app lives, the key, the model, the mouse
+/// and keyboard question, the talk shortcut and start with Windows. It
+/// opens by itself on the first start and whenever something it holds is
+/// missing.
+struct SettingsUi {
+    window: HWND,
+    intro: HWND,
+    provider: HWND,
+    key: HWND,
+    status: HWND,
+    model: HWND,
+    drive: HWND,
+    hotkey: HWND,
+    login: HWND,
+}
+
+fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, String> {
+    // SAFETY: windows of this thread; strings live for each call.
+    unsafe {
+        let k = |px: i32| px * GetDpiForSystem().max(96) as i32 / 96;
+        let (w, h) = (k(600), k(560));
+        let sx = GetSystemMetrics(SM_CXSCREEN);
+        let sy = GetSystemMetrics(SM_CYSCREEN);
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST,
+            w!("WindoliveSettings"),
+            w!("Windolive Settings"),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            (sx - w) / 2,
+            ((sy - h) / 2).max(0),
+            w,
+            h,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("settings window: {e}"))?;
+        let control = |class: PCWSTR, text: &str, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, id: i32, r: [i32; 4]| {
+            let text = wide(text);
+            let hwnd = CreateWindowExW(
+                ex,
+                class,
+                PCWSTR(text.as_ptr()),
+                WS_CHILD | WS_VISIBLE | style,
+                k(r[0]),
+                k(r[1]),
+                k(r[2]),
+                k(r[3]),
+                Some(window),
+                Some(HMENU(id as isize as _)),
+                Some(instance),
+                None,
+            )
+            .unwrap_or_default();
+            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            hwnd
+        };
+        let none = WINDOW_EX_STYLE(0);
+        let label = |text: &str, r: [i32; 4]| control(w!("STATIC"), text, WINDOW_STYLE(0), none, -1, r);
+        let intro = control(w!("STATIC"), "", WINDOW_STYLE(0), none, ID_S_INTRO, [16, 12, 560, 70]);
+        label("AI company:", [16, 94, 150, 24]);
+        let combo = WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32);
+        let provider = control(w!("COMBOBOX"), "", combo, none, ID_S_PROVIDER, [170, 90, 230, 300]);
+        control(
+            w!("BUTTON"),
+            "Get a key…",
+            WS_TABSTOP,
+            none,
+            ID_S_GETKEY,
+            [410, 89, 170, 30],
+        );
+        label("Paste your key:", [16, 132, 150, 24]);
+        let key = control(
+            w!("EDIT"),
+            "",
+            WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32),
+            WS_EX_CLIENTEDGE,
+            ID_S_KEY,
+            [170, 128, 410, 30],
+        );
+        let status = control(
+            w!("STATIC"),
+            "",
+            WINDOW_STYLE(0),
+            none,
+            ID_S_STATUS,
+            [170, 164, 410, 48],
+        );
+        label("Model:", [16, 222, 150, 24]);
+        let model = control(w!("COMBOBOX"), "", combo, none, ID_S_MODEL, [170, 218, 410, 300]);
+        let drive = control(
+            w!("BUTTON"),
+            app::DRIVE_CHECK,
+            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
+            none,
+            ID_S_DRIVE,
+            [16, 262, 564, 52],
+        );
+        label("Talk shortcut (hold it while you speak):", [16, 330, 300, 24]);
+        let hotkey = control(w!("COMBOBOX"), "", combo, none, ID_S_HOTKEY, [320, 326, 260, 200]);
+        let login = control(
+            w!("BUTTON"),
+            "Start Windolive when I sign in to Windows",
+            WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+            none,
+            ID_S_LOGIN,
+            [16, 368, 564, 28],
+        );
+        label(
+            "Keys are kept encrypted for your Windows account on this PC, and are only sent to the company \
+they belong to.",
+            [16, 404, 564, 44],
+        );
+        control(
+            w!("BUTTON"),
+            "Save",
+            WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+            none,
+            IDOK.0,
+            [350, 462, 110, 34],
+        );
+        control(
+            w!("BUTTON"),
+            "Cancel",
+            WS_TABSTOP,
+            none,
+            IDCANCEL.0,
+            [470, 462, 110, 34],
+        );
+        for p in app::PROVIDERS {
+            let name = wide(p.name);
+            SendMessageW(provider, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        for h in app::HOTKEYS {
+            let name = wide(h.label);
+            SendMessageW(hotkey, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        Ok(SettingsUi {
+            window,
+            intro,
+            provider,
+            key,
+            status,
+            model,
+            drive,
+            hotkey,
+            login,
+        })
+    }
+}
+
+fn selected(combo: HWND) -> Option<usize> {
+    // SAFETY: our own combo box.
+    let i = unsafe { SendMessageW(combo, CB_GETCURSEL, None, None) }.0;
+    (i >= 0).then_some(i as usize)
+}
+
+fn select(combo: HWND, i: usize) {
+    // SAFETY: our own combo box.
+    unsafe {
+        SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i)), None);
+    }
+}
+
+fn set_text(hwnd: HWND, text: &str) {
+    let text = wide(text);
+    // SAFETY: our own control; `text` lives for the call.
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
+    }
+}
+
+/// The provider's models in the model box, `chosen` selected when it is one.
+fn fill_models(s: &SettingsUi, provider: &app::Provider, chosen: Option<&str>) {
+    // SAFETY: our own combo box; strings live for each call.
+    unsafe {
+        SendMessageW(s.model, CB_RESETCONTENT, None, None);
+        for (_, label) in provider.models {
+            let label = wide(label);
+            SendMessageW(s.model, CB_ADDSTRING, None, Some(LPARAM(label.as_ptr() as isize)));
+        }
+    }
+    let at = provider
+        .models
+        .iter()
+        .position(|(spec, _)| Some(*spec) == chosen)
+        .unwrap_or(0);
+    select(s.model, at);
+}
+
+/// The key status and models for the company picked in the box.
+fn provider_changed(s: &SettingsUi, chosen_model: Option<&str>) {
+    let Some(p) = selected(s.provider).and_then(|i| app::PROVIDERS.get(i)) else {
+        return;
+    };
+    let keys = store::load_keys();
+    set_text(s.status, &app::key_status(p, &keys, &env));
+    set_text(s.key, "");
+    fill_models(s, p, chosen_model);
+}
+
+fn show_settings() {
+    let settings = load_settings();
+    let keys = store::load_keys();
+    let hotkey = hotkey_label();
+    UI.with(|ui| {
+        let ui = ui.borrow();
+        let Some(ui) = ui.as_ref() else { return };
+        let s = &ui.settings;
+        set_text(s.intro, &app::welcome(hotkey));
+        // The company of the chosen model, else the first with a key, else Gemini.
+        let all = app::merged(&keys, &env);
+        let has = |p: &app::Provider| all(p.env).is_some_and(|v| !v.trim().is_empty());
+        let at = settings
+            .model
+            .as_deref()
+            .and_then(|m| {
+                app::PROVIDERS
+                    .iter()
+                    .position(|p| p.models.iter().any(|(s, _)| *s == m))
+            })
+            .or_else(|| app::PROVIDERS.iter().position(has))
+            .unwrap_or(0);
+        select(s.provider, at);
+        provider_changed(s, settings.model.as_deref());
+        let check = |hwnd: HWND, on: bool| {
+            // SAFETY: our own check box.
+            unsafe {
+                SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(on as usize)), None);
+            }
+        };
+        // Unanswered: off, so nothing is clicked until the person ticks it.
+        check(s.drive, settings.drive == Some(true));
+        // First time: on (people expect the app back after a restart).
+        check(s.login, !settings.welcomed || store::starts_with_windows());
+        let hk = app::HOTKEYS.iter().position(|h| h.label == hotkey).unwrap_or(0);
+        select(s.hotkey, hk);
+        // SAFETY: windows of this thread.
+        unsafe {
+            let _ = ShowWindow(s.window, SW_SHOW);
+            let _ = SetForegroundWindow(s.window);
+            let _ = SetFocus(Some(s.key));
+        }
+    });
+}
+
+fn checked(hwnd: HWND) -> bool {
+    // SAFETY: our own check box.
+    unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 == 1
+}
+
+fn window_text(hwnd: HWND) -> String {
+    let mut buf = vec![0u16; 4096];
+    // SAFETY: our own control; `buf` lives for the call.
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Save: keep what was chosen, start the brain again when the key or the
+/// model changed, and say how to start.
+fn save_settings() {
+    let Some(path) = settings_path() else { return };
+    let mut settings = Settings::load(&path);
+    let (provider, pasted, model, drive, hotkey, login, main) = UI.with(|ui| {
+        let ui = ui.borrow();
+        let ui = ui.as_ref().expect("settings belong to the app");
+        let s = &ui.settings;
+        (
+            selected(s.provider).and_then(|i| app::PROVIDERS.get(i)).copied(),
+            window_text(s.key),
+            selected(s.model),
+            checked(s.drive),
+            selected(s.hotkey).and_then(|i| app::HOTKEYS.get(i)).copied(),
+            checked(s.login),
+            ui.main,
+        )
+    });
+    let mut restart = false;
+    if let Some(p) = provider {
+        if !pasted.trim().is_empty() {
+            let mut keys = store::load_keys();
+            if !keys.set(p.env, &pasted) {
+                message(
+                    &format!(
+                        "That does not look like a {} key. Copy the whole key (a long line of letters and \
+numbers, no spaces) and paste it again.",
+                        p.name
+                    ),
+                    MB_ICONWARNING,
+                );
+                return;
+            }
+            if let Err(e) = store::save_keys(&keys) {
+                message(&e, MB_ICONERROR);
+                return;
+            }
+            log(&format!("settings: a {} key was saved", p.name));
+            restart = true;
+        }
+        let spec = model.and_then(|i| p.models.get(i)).map(|(s, _)| s.to_string());
+        if spec != settings.model {
+            restart = true;
+            settings.model = spec;
+        }
+    }
+    settings.drive = Some(drive);
+    settings.welcomed = true;
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = store::set_starts_with_windows(login, &exe) {
+        log(&e);
+    }
+    if let Some(h) = hotkey
+        && settings.hotkey.as_deref() != Some(h.label)
+    {
+        settings.hotkey = Some(h.label.to_string());
+        // SAFETY: our own hotkey.
+        unsafe {
+            let _ = UnregisterHotKey(Some(main), HOTKEY_ID);
+        }
+        let used = register_hotkey(main, Some(h.label));
+        UI.with(|ui| {
+            if let Some(ui) = ui.borrow_mut().as_mut() {
+                ui.hotkey = used;
+            }
+        });
+        tray(NIM_MODIFY, false);
+        if used.map(|u| u.label) != Some(h.label) {
+            message(
+                &format!(
+                    "{} is taken by another program. Windolive uses {} instead.",
+                    h.label,
+                    used.map_or("no shortcut (click the icon to type)", |u| u.label)
+                ),
+                MB_ICONWARNING,
+            );
+        }
+    }
+    if let Err(e) = settings.save(&path) {
+        message(&e, MB_ICONERROR);
+        return;
+    }
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            // SAFETY: our own window.
+            unsafe {
+                let _ = ShowWindow(ui.settings.window, SW_HIDE);
+            }
+            if restart {
+                let _ = ui.jobs.send(Job::Restart);
+            }
+        }
+    });
+    if !with_env(|e| app::model_ready(e)) {
+        show(
+            "Saved. Windolive still needs a key: open Settings from its icon.",
+            Tone::Problem,
+        );
+    } else {
+        let label = hotkey_label();
+        let how = if label.is_empty() {
+            "Saved. Click the Windolive icon next to the clock and type a request.".to_string()
+        } else {
+            format!("Saved. Hold {label}, say what you want done, then let go.")
+        };
+        show(&how, Tone::Done);
+    }
+    hide_later(9000);
+}
+
+extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded("settings_proc", hwnd, msg, wparam, lparam, settings_proc_inner)
+}
+
+fn settings_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let id = (wparam.0 & 0xffff) as i32;
+    let code = ((wparam.0 >> 16) & 0xffff) as u32;
+    match msg {
+        WM_COMMAND if id == IDOK.0 => {
+            save_settings();
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_PROVIDER && code == CBN_SELCHANGE => {
+            let chosen = load_settings().model;
+            UI.with(|ui| {
+                if let Some(ui) = ui.borrow().as_ref() {
+                    provider_changed(&ui.settings, chosen.as_deref());
+                }
+            });
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_GETKEY => {
+            let url = UI.with(|ui| {
+                let ui = ui.borrow();
+                let ui = ui.as_ref()?;
+                selected(ui.settings.provider)
+                    .and_then(|i| app::PROVIDERS.get(i))
+                    .map(|p| p.url)
+            });
+            if let Some(url) = url {
+                let url = wide(url);
+                // SAFETY: strings live for the call.
+                unsafe {
+                    ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND if id == IDCANCEL.0 => {
+            // SAFETY: our own window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: our own window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }

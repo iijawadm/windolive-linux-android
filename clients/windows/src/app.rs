@@ -10,10 +10,44 @@ use std::path::{Path, PathBuf};
 use windolive_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
 use windolive_client_core::runner::Args;
 
-/// The hotkey, as the app names it. The fallback is used when another
-/// program already holds the first one.
-pub const HOTKEY: &str = "Ctrl+Space";
-pub const HOTKEY_FALLBACK: &str = "Ctrl+Alt+Space";
+/// The talk shortcuts the person can pick (Settings). Held while they
+/// speak; the first free one is used when the chosen one is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    pub label: &'static str,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// The Windows virtual-key code of the key held with the modifiers.
+    pub vk: u16,
+}
+
+pub const HOTKEYS: [Hotkey; 3] = [
+    Hotkey {
+        label: "Ctrl+Space",
+        ctrl: true,
+        alt: false,
+        vk: 0x20,
+    },
+    Hotkey {
+        label: "Ctrl+Alt+Space",
+        ctrl: true,
+        alt: true,
+        vk: 0x20,
+    },
+    Hotkey {
+        label: "F9",
+        ctrl: false,
+        alt: false,
+        vk: 0x78,
+    },
+];
+
+/// The shortcuts to try, the person's choice first.
+pub fn hotkey_order(chosen: Option<&str>) -> Vec<Hotkey> {
+    let mut order: Vec<Hotkey> = HOTKEYS.iter().copied().filter(|h| Some(h.label) == chosen).collect();
+    order.extend(HOTKEYS.iter().copied().filter(|h| Some(h.label) != chosen));
+    order
+}
 /// How long one task may run.
 pub const TASK_SECONDS: u64 = 180;
 /// The brain takes PCM16 mono at this rate (`x-media` in the protocol).
@@ -27,6 +61,219 @@ pub const OVERLAY_CHARS: usize = 96;
 
 /// The environment variable the brain reads its speech-to-text from.
 pub const STT_ENV: &str = "WINDOLIVE_STT";
+
+/// A company whose key the person can paste in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Provider {
+    pub name: &'static str,
+    /// The variable the brain reads the key from.
+    pub env: &'static str,
+    /// The key also turns on push to talk (the company has speech-to-text).
+    pub voice: bool,
+    /// Where the person makes a key.
+    pub url: &'static str,
+    /// The planner models offered in Settings (spec, label), the
+    /// recommended one first.
+    pub models: &'static [(&'static str, &'static str)],
+}
+
+pub const PROVIDERS: [Provider; 5] = [
+    Provider {
+        name: "Google Gemini",
+        env: "GEMINI_API_KEY",
+        voice: true,
+        url: "https://aistudio.google.com/apikey",
+        models: &[
+            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (recommended)"),
+            ("gemini:gemini-4-argon", "Gemini 4 Argon (smartest, slower, costs more)"),
+            (
+                "gemini:gemini-3.5-flash-lite",
+                "Gemini 3.5 Flash-Lite (fastest, cheapest, makes more mistakes)",
+            ),
+        ],
+    },
+    Provider {
+        name: "OpenAI",
+        env: "OPENAI_API_KEY",
+        voice: true,
+        url: "https://platform.openai.com/api-keys",
+        models: &[("openai:gpt-6-luna", "GPT-6 Luna (recommended)")],
+    },
+    Provider {
+        name: "OpenRouter",
+        env: "OPENROUTER_API_KEY",
+        voice: false,
+        url: "https://openrouter.ai/keys",
+        models: &[
+            (
+                "openrouter:anthropic/claude-haiku-5.5",
+                "Claude Haiku 5.5 (recommended)",
+            ),
+            (
+                "openrouter:anthropic/claude-sonnet-5.5",
+                "Claude Sonnet 5.5 (smarter, costs more)",
+            ),
+            ("openrouter:google/gemini-3.8-flash", "Gemini 3.8 Flash"),
+        ],
+    },
+    Provider {
+        name: "Anthropic (Claude)",
+        env: "ANTHROPIC_API_KEY",
+        voice: false,
+        url: "https://console.anthropic.com/settings/keys",
+        models: &[
+            ("anthropic:claude-haiku-5-5", "Claude Haiku 5.5 (recommended)"),
+            ("anthropic:claude-sonnet-5-5", "Claude Sonnet 5.5 (smarter, costs more)"),
+        ],
+    },
+    Provider {
+        name: "DeepSeek",
+        env: "DEEPSEEK_API_KEY",
+        voice: true,
+        url: "https://platform.deepseek.com/api_keys",
+        models: &[("deepseek:deepseek-flash", "DeepSeek Flash (recommended)")],
+    },
+];
+
+/// The planner the bundled brain uses (`WINDOLIVE_PROVIDER`): the model
+/// chosen in Settings while its company has a key, else the recommended
+/// model of the first company with a key. None: leave it to the brain (no
+/// key at all, or the person named one with setx and chose none here).
+pub fn planner(chosen: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let has = |p: &Provider| env(p.env).is_some_and(|v| !v.trim().is_empty());
+    if let Some(spec) = chosen
+        && let Some(p) = PROVIDERS.iter().find(|p| p.models.iter().any(|(m, _)| *m == spec))
+        && has(p)
+    {
+        return Some(spec.to_string());
+    }
+    if env("WINDOLIVE_PROVIDER").is_some_and(|v| !v.trim().is_empty()) {
+        return None;
+    }
+    // The order the brain prefers when it picks (first_model.py).
+    [
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ]
+    .iter()
+    .filter_map(|e| PROVIDERS.iter().find(|p| p.env == *e))
+    .find(|p| has(p))
+    .map(|p| p.models[0].0.to_string())
+}
+
+/// The keys pasted in Settings, by variable name. Kept on disk encrypted
+/// for this Windows user (`win::app`), never in the log or app.json.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Keys(pub std::collections::BTreeMap<String, String>);
+
+impl Keys {
+    pub fn from_json(bytes: &[u8]) -> Keys {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("keys serialize")
+    }
+
+    pub fn get(&self, env: &str) -> Option<&str> {
+        self.0.get(env).map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// Keep `pasted` for `env`. Returns false when nothing usable was pasted.
+    pub fn set(&mut self, env: &str, pasted: &str) -> bool {
+        match clean_key(pasted, env) {
+            Some(key) => {
+                self.0.insert(env.to_string(), key);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn remove(&mut self, env: &str) {
+        self.0.remove(env);
+    }
+
+    /// The pairs the bundled brain gets in its environment.
+    pub fn env_pairs(&self) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .filter(|(k, v)| !v.is_empty() && PROVIDERS.iter().any(|p| p.env == k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+}
+
+/// A pasted key as the provider wants it. People paste more than the key:
+/// quotes, spaces, a line break, or the whole `setx NAME "key"` line from the
+/// README. None when what is left cannot be a key.
+pub fn clean_key(pasted: &str, env: &str) -> Option<String> {
+    let mut k = pasted.trim();
+    for prefix in ["setx ", "set ", "$env:"] {
+        if let Some(head) = k.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            k = k[prefix.len()..].trim_start();
+        }
+    }
+    if let Some(rest) = k.strip_prefix(env) {
+        k = rest.trim_start().trim_start_matches('=').trim_start();
+    }
+    let k = k.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
+    let ok = k.len() >= 16 && k.chars().all(|c| c.is_ascii_graphic()) && !k.contains(['"', '\'']);
+    ok.then(|| k.to_string())
+}
+
+/// The environment the app goes by: a key pasted in Settings, else the
+/// variable (setx) of the same name.
+pub fn merged<'a>(keys: &'a Keys, env: &'a dyn Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> + 'a {
+    move |name| keys.get(name).map(str::to_string).or_else(|| env(name))
+}
+
+/// Whether the text reads right to left (its first letter is Arabic or
+/// Hebrew): the bar then aligns and orders it that way.
+pub fn right_to_left(text: &str) -> bool {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
+}
+
+/// The first window's text: where the app lives and how to use it.
+pub fn welcome(hotkey: &str) -> String {
+    let talk = if hotkey.is_empty() {
+        "Click the Windolive icon and type what you want done.".to_string()
+    } else {
+        format!("Hold {hotkey}, say what you want done, then let go. Or click the icon and type it.")
+    };
+    format!(
+        "Windolive runs next to the clock (no window). If you do not see its icon, click the ^ arrow \
+there. {talk} Press Esc twice to stop a task at any time."
+    )
+}
+
+/// Settings' line under the key box for `provider`.
+pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option<String>) -> String {
+    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    let have = if keys.get(provider.env).is_some() {
+        "A key is saved. Paste a new one to replace it."
+    } else if set(provider.env) {
+        "Using the key from your Windows environment (setx). Paste one here to replace it."
+    } else {
+        "No key yet. Click Get a key, copy it, and paste it above."
+    };
+    let all = merged(keys, env);
+    let voice = if voice_ready(&all) {
+        "Voice is ready."
+    } else if provider.voice {
+        "This key also turns on voice."
+    } else {
+        "Voice needs a Gemini, OpenAI or DeepSeek key as well (pick one above and paste it)."
+    };
+    format!("{have} {voice}")
+}
 
 /// What the person asked for: typed in the app's box, or spoken.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,37 +359,33 @@ pub fn model_ready(env: &dyn Fn(&str) -> Option<String>) -> bool {
         .any(|name| env(name).is_some_and(|v| !v.trim().is_empty()))
 }
 
-/// What the app says when no key is set.
-pub const NO_KEY: &str = "Windolive needs a key for an AI model before it can plan.\n\n\
-Open PowerShell and run one of these (with your own key), then quit and start Windolive again:\n\n\
-setx OPENROUTER_API_KEY \"sk-or-...\"\n\
-setx OPENAI_API_KEY \"sk-...\"      (also turns on voice)\n\
-setx GEMINI_API_KEY \"...\"         (also turns on voice)\n\n\
-Or run a model on this computer with Ollama: setx WINDOLIVE_PROVIDER \"ollama:qwen3-vl:4b-instruct\"";
+/// The bar's line when push to talk has no speech service.
+pub const NO_VOICE: &str = "Voice needs a Gemini, OpenAI or DeepSeek key. Add one in Settings.";
 
-/// What the app says when push to talk has no speech service.
-pub const NO_VOICE: &str = "Voice needs a speech-to-text service. Set an OpenAI, Gemini or DeepSeek key \
-(for example: setx OPENAI_API_KEY \"sk-...\"), then quit and start Windolive again. \
-Until then, click the Windolive icon next to the clock and type your request.";
-
-/// The one-time question before Windolive may use the mouse and keyboard.
-pub const DRIVE_QUESTION: &str = "Let Windolive use your mouse and keyboard?\n\n\
-Yes: Windolive clicks and types for you to finish each task. It asks before risky steps \
-(sending, deleting, paying). Press Esc twice at any time to stop it at once. \
-Moving your mouse or typing also stops it.\n\n\
-No: preview only. Windolive shows each step it would take and does nothing.\n\n\
-You can change this any time from the Windolive icon next to the clock.";
+/// Settings' check box: may Windolive use the mouse and keyboard. Off, it
+/// only shows each step it would take.
+pub const DRIVE_CHECK: &str = "Let Windolive click and type for me. It asks before risky steps (sending, \
+deleting, paying). Off: it only shows the steps.";
 
 /// `~/.windolive/app.json`: the app's own settings (never a key).
 pub fn settings_path(home: &Path) -> PathBuf {
     home.join(".windolive").join("app.json")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    /// None until the person answered [`DRIVE_QUESTION`].
+    /// None until the person saved Settings ([`DRIVE_CHECK`]).
     #[serde(default)]
     pub drive: Option<bool>,
+    /// The talk shortcut's label (one of [`HOTKEYS`]); None: the first.
+    #[serde(default)]
+    pub hotkey: Option<String>,
+    /// The planner model's spec chosen in Settings (see [`planner`]).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Settings was saved once: it no longer opens by itself at start.
+    #[serde(default)]
+    pub welcomed: bool,
 }
 
 impl Settings {
@@ -302,7 +545,6 @@ mod tests {
             "WINDOLIVE_PROVIDER",
             "ollama:qwen3-vl:4b-instruct"
         )])));
-        assert!(NO_KEY.contains("setx"));
     }
 
     #[test]
@@ -325,11 +567,149 @@ mod tests {
         let path = settings_path(&dir);
         let _ = std::fs::remove_file(&path);
         assert_eq!(Settings::load(&path).drive, None);
-        Settings { drive: Some(true) }.save(&path).unwrap();
-        assert_eq!(Settings::load(&path).drive, Some(true));
+        Settings {
+            drive: Some(true),
+            hotkey: Some("F9".into()),
+            model: Some("gemini:gemini-4-argon".into()),
+            welcomed: true,
+        }
+        .save(&path)
+        .unwrap();
+        let back = Settings::load(&path);
+        assert_eq!(back.drive, Some(true));
+        assert_eq!(back.hotkey.as_deref(), Some("F9"));
+        assert!(back.welcomed);
+        // A file from 0.4.0 (drive only) still loads.
+        std::fs::write(&path, r#"{"drive":false}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path),
+            Settings {
+                drive: Some(false),
+                ..Default::default()
+            }
+        );
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pasted_key_is_cleaned_up() {
+        let k = "AIzaSyD-abcdefghijklmnop_1234";
+        for pasted in [
+            k.to_string(),
+            format!("  {k}\r\n"),
+            format!("\"{k}\""),
+            format!("setx GEMINI_API_KEY \"{k}\""),
+            format!("SETX GEMINI_API_KEY {k}"),
+            format!("$env:GEMINI_API_KEY=\"{k}\""),
+            format!("GEMINI_API_KEY={k}"),
+        ] {
+            assert_eq!(clean_key(&pasted, "GEMINI_API_KEY").as_deref(), Some(k), "{pasted:?}");
+        }
+        assert_eq!(clean_key("", "GEMINI_API_KEY"), None);
+        assert_eq!(clean_key("short", "GEMINI_API_KEY"), None);
+        assert_eq!(clean_key("has a space in the middle ok", "X"), None);
+        assert_eq!(clean_key("مفتاحمفتاحمفتاحمفتاحمفتاح", "X"), None, "not a key");
+    }
+
+    #[test]
+    fn saved_keys_win_over_setx_and_reach_the_brain() {
+        let mut keys = Keys::default();
+        assert!(keys.set("GEMINI_API_KEY", "  gemini-key-0123456789  "));
+        assert!(!keys.set("OPENAI_API_KEY", "x"));
+        let back = Keys::from_json(&keys.to_json());
+        assert_eq!(back, keys);
+        assert_eq!(Keys::from_json(b"garbage"), Keys::default());
+        let process = env(&[("GEMINI_API_KEY", "old"), ("OPENROUTER_API_KEY", "or")]);
+        let all = merged(&keys, &process);
+        assert_eq!(all("GEMINI_API_KEY").as_deref(), Some("gemini-key-0123456789"));
+        assert_eq!(all("OPENROUTER_API_KEY").as_deref(), Some("or"));
+        assert!(voice_ready(&all) && model_ready(&all));
+        drop(all);
+        assert_eq!(
+            keys.env_pairs(),
+            vec![("GEMINI_API_KEY".to_string(), "gemini-key-0123456789".to_string())]
+        );
+        keys.0.insert("PATH".into(), "evil".into());
+        assert_eq!(keys.env_pairs().len(), 1, "only provider keys reach the brain");
+        keys.remove("GEMINI_API_KEY");
+        assert_eq!(keys.get("GEMINI_API_KEY"), None);
+    }
+
+    #[test]
+    fn settings_says_what_a_key_does() {
+        let none = env(&[]);
+        let gemini = &PROVIDERS[0];
+        let openrouter = PROVIDERS.iter().find(|p| p.name == "OpenRouter").unwrap();
+        assert!(key_status(gemini, &Keys::default(), &none).contains("No key yet"));
+        assert!(key_status(gemini, &Keys::default(), &none).contains("also turns on voice"));
+        assert!(key_status(openrouter, &Keys::default(), &none).contains("Voice needs"));
+        let mut keys = Keys::default();
+        keys.set("GEMINI_API_KEY", "gemini-key-0123456789");
+        assert!(key_status(gemini, &keys, &none).starts_with("A key is saved"));
+        assert!(key_status(openrouter, &keys, &none).ends_with("Voice is ready."));
+        let setx = env(&[("OPENROUTER_API_KEY", "sk-or-1")]);
+        assert!(key_status(openrouter, &Keys::default(), &setx).contains("setx"));
+        for p in PROVIDERS {
+            assert!(p.url.starts_with("https://"), "{}", p.name);
+            assert!(MODEL_KEYS.contains(&p.env), "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn the_chosen_shortcut_is_tried_first_then_the_others() {
+        let labels = |o: Vec<Hotkey>| o.iter().map(|h| h.label).collect::<Vec<_>>();
+        assert_eq!(labels(hotkey_order(None)), ["Ctrl+Space", "Ctrl+Alt+Space", "F9"]);
+        assert_eq!(labels(hotkey_order(Some("F9"))), ["F9", "Ctrl+Space", "Ctrl+Alt+Space"]);
+        assert_eq!(labels(hotkey_order(Some("nope"))).len(), 3);
+        assert!(welcome("F9").contains("Hold F9"));
+        assert!(welcome("").contains("click the icon") || welcome("").contains("Click the Windolive icon"));
+        assert!(welcome("Ctrl+Space").contains("^"));
+    }
+
+    #[test]
+    fn the_planner_is_the_chosen_model_or_the_best_with_a_key() {
+        let gemini = env(&[("GEMINI_API_KEY", "g")]);
+        assert_eq!(planner(None, &gemini).as_deref(), Some("gemini:gemini-3.8-flash"));
+        assert_eq!(
+            planner(Some("gemini:gemini-4-argon"), &gemini).as_deref(),
+            Some("gemini:gemini-4-argon")
+        );
+        // A chosen model whose company has no key falls back to one that has.
+        assert_eq!(
+            planner(Some("openai:gpt-6-luna"), &gemini).as_deref(),
+            Some("gemini:gemini-3.8-flash")
+        );
+        let both = env(&[("GEMINI_API_KEY", "g"), ("OPENROUTER_API_KEY", "o")]);
+        assert_eq!(
+            planner(None, &both).as_deref(),
+            Some("openrouter:anthropic/claude-haiku-5.5")
+        );
+        // The person's own setx choice stands when nothing is chosen here.
+        let named = env(&[("GEMINI_API_KEY", "g"), ("WINDOLIVE_PROVIDER", "ollama:x")]);
+        assert_eq!(planner(None, &named), None);
+        assert_eq!(
+            planner(Some("gemini:gemini-3.8-flash"), &named).as_deref(),
+            Some("gemini:gemini-3.8-flash")
+        );
+        assert_eq!(planner(None, &env(&[])), None);
+        for p in PROVIDERS {
+            assert!(
+                !p.models.is_empty() && p.models[0].1.contains("recommended"),
+                "{}",
+                p.name
+            );
+        }
+    }
+
+    #[test]
+    fn arabic_reads_right_to_left() {
+        assert!(right_to_left("افتح المفكرة"));
+        assert!(!right_to_left("Working: «افتح»"));
+        assert!(right_to_left("  123 שלום"));
+        assert!(!right_to_left("open notepad"));
+        assert!(!right_to_left(""));
     }
 
     #[test]

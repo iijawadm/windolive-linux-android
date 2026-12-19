@@ -44,7 +44,9 @@ def test_a_model_that_failed_a_safety_check_is_never_a_default():
     for vendor, _ in first_model.STATIC_DEFAULTS:
         assert first_model.default_model(vendor) != "google/gemini-3.1-flash-lite"
     # A Gemini key alone does not make Gemini Flash Lite the default.
-    assert first_model.pick(keys("gemini"), lambda: False, lambda: []) == "fake:demo"
+    assert first_model.pick(keys("gemini"), lambda: False, lambda: []) == "gemini:gemini-3.8-flash", (
+        "Gemini 3.8 Flash, never Flash Lite"
+    )
 
 
 def test_measured_safe_providers_come_first_cheapest_per_task_first():

@@ -1,0 +1,159 @@
+//! What the app keeps for the person on this PC: the keys pasted in Settings
+//! (encrypted with DPAPI for this Windows user, so another account or a copy
+//! of the file on another PC cannot read them) and the "start with Windows"
+//! entry (HKCU Run, no admin rights).
+
+use std::path::PathBuf;
+
+use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+use windows::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::app::Keys;
+
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("Windolive");
+
+/// `%APPDATA%\Windolive\keys.bin`.
+pub fn keys_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Windolive").join("keys.bin"))
+}
+
+/// The saved keys; none when there is no file or it cannot be read (another
+/// Windows user's file, a damaged one).
+pub fn load_keys() -> Keys {
+    let Some(bytes) = keys_path().and_then(|p| std::fs::read(p).ok()) else {
+        return Keys::default();
+    };
+    match unprotect(&bytes) {
+        Ok(plain) => Keys::from_json(&plain),
+        Err(_) => Keys::default(),
+    }
+}
+
+pub fn save_keys(keys: &Keys) -> Result<(), String> {
+    let path = keys_path().ok_or("no APPDATA folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot keep the key in {}: {e}", dir.display()))?;
+    }
+    let sealed = protect(&keys.to_json())?;
+    std::fs::write(&path, sealed).map_err(|e| format!("cannot keep the key in {}: {e}", path.display()))
+}
+
+fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    }
+}
+
+/// Copies DPAPI's output and frees it.
+fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    if out.pbData.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: DPAPI returned `cbData` bytes at `pbData`, freed with LocalFree.
+    unsafe {
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData as _)));
+        v
+    }
+}
+
+fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    let input = blob(plain);
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `input` points into `plain`, alive for the call; DPAPI fills `out`.
+    unsafe {
+        CryptProtectData(
+            &input,
+            w!("Windolive keys"),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    }
+    .map_err(|e| format!("cannot encrypt the key: {e}"))?;
+    Ok(take(out))
+}
+
+fn unprotect(sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let input = blob(sealed);
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: as in `protect`.
+    unsafe { CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out) }
+        .map_err(|e| format!("cannot read the saved key: {e}"))?;
+    Ok(take(out))
+}
+
+/// Whether Windolive starts when the person signs in to Windows.
+pub fn starts_with_windows() -> bool {
+    // SAFETY: a size query of a value under HKCU; no buffer is written.
+    let mut size = 0u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN,
+            RUN_VALUE,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    r == ERROR_SUCCESS
+}
+
+/// Start (or stop starting) `exe` when the person signs in.
+pub fn set_starts_with_windows(on: bool, exe: &std::path::Path) -> Result<(), String> {
+    // SAFETY: HKCU values; `data` lives for the call.
+    let r = unsafe {
+        if on {
+            let data: Vec<u16> = format!("\"{}\"", exe.display())
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN,
+                RUN_VALUE,
+                REG_SZ.0,
+                Some(data.as_ptr() as *const _),
+                (data.len() * 2) as u32,
+            )
+        } else {
+            let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_VALUE);
+            if r.0 == 2 { ERROR_SUCCESS } else { r } // not there: already off
+        }
+    };
+    if r == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("cannot change start with Windows (error {})", r.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_encrypted_on_disk_and_read_back() {
+        let mut keys = Keys::default();
+        assert!(keys.set("GEMINI_API_KEY", "gemini-key-0123456789"));
+        let sealed = protect(&keys.to_json()).unwrap();
+        assert!(
+            !sealed.windows(10).any(|w| w == b"gemini-key"),
+            "the key is never on disk in clear"
+        );
+        assert_eq!(Keys::from_json(&unprotect(&sealed).unwrap()), keys);
+        assert!(unprotect(b"not dpapi").is_err());
+    }
+}

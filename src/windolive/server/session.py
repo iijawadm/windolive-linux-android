@@ -682,8 +682,8 @@ class Session:
                     f"No {exc.vendor_label} speech key. See Settings.",
                     "No speech key. See Settings.",
                 ),
-                f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                "a speech model on this Mac in Settings > Voice. You can still type.",
+                f"No key for {exc.vendor_label} speech to text. Add it in Settings (right-click the "
+                "Windolive icon next to the clock). You can still type.",
                 fallback=True,
             )
         except SpeechOff:

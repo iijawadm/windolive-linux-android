@@ -26,7 +26,7 @@
 
 **WINDOLIVE** is a voice-and-screen computer-use agent built for Windows. Say (or type) what you want, "open Notepad and write a shopping list", "find the invoice from March", "turn on dark mode", and WINDOLIVE watches the screen, plans each step with the model you choose, and acts through UI Automation or the mouse and keyboard, while a safety gate asks before anything you cannot undo.
 
-- 🎙️ **Hold Ctrl+Space and talk.** A small app next to the clock listens while you hold the keys, and a bar at the top of the screen shows what it heard and every step it takes. No console window.
+- 🎙️ **Hold Ctrl+Space and talk.** A small app next to the clock listens while you hold the keys, and a bar at the top of the screen shows what it heard and every step it takes. No console window, no PowerShell: paste your key in its Settings window.
 - 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
 - 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
 - ⚡ **Acts while it thinks.** The planner writes one command per line, and each line runs the moment it is complete. Quick yes/no judgments go to a fast decision model.
@@ -34,9 +34,9 @@
 - 🖱️ **Background mode.** Acts inside the target app through UI Automation while your own mouse stays where it is.
 - 🛑 **You are in charge.** Esc twice stops everything. Your mouse or keyboard takes over at once. Password fields are never read.
 - 🔌 **MCP server.** Let Claude Code, Codex or Cursor drive Windows through the same safety gate (`windolive mcp`).
-- 🔒 **No telemetry.** Keys stay in your environment. Timing logs stay on your PC.
+- 🔒 **No telemetry.** Keys stay on your PC, encrypted for your Windows account. Timing logs stay on your PC.
 
-> **Status: early.** The first time you use it, WINDOLIVE asks whether it may use your mouse and keyboard. Say yes and it clicks and types for you; say no and it only shows each step it would take. Esc twice stops it at any moment. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
+> **Status: early.** The first time you start it, WINDOLIVE's Settings asks for a key and whether it may use your mouse and keyboard. Say yes and it clicks and types for you; say no and it only shows each step it would take. Esc twice stops it at any moment. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
 
 ## Install
 
@@ -76,26 +76,23 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 
 ## Quick start
 
-**1. Add a key for a model** (once). Open PowerShell and run one of these with your own key:
+**1. Start WINDOLIVE** from the Start menu. The first time, its **Settings** window opens:
 
-```powershell
-setx OPENAI_API_KEY "sk-..."          # also turns on voice
-setx GEMINI_API_KEY "..."             # also turns on voice
-setx OPENROUTER_API_KEY "sk-or-..."   # any model; type your requests (no voice)
-```
+- pick the AI company (Google Gemini, OpenAI, OpenRouter, Anthropic or DeepSeek), click **Get a key**, and paste it. No PowerShell, no `setx`. The key is kept encrypted for your Windows account on this PC.
+- pick the model (the recommended one is first; Gemini 3.8 Flash by default for a Gemini key, Gemini 4 Argon if you want the smartest)
+- tick whether WINDOLIVE may click and type for you (off: it only shows each step)
+- pick the talk shortcut (Ctrl+Space, Ctrl+Alt+Space or F9) and whether it starts with Windows
 
-No key? Run a model on your own PC with [Ollama](https://ollama.com): `setx WINDOLIVE_PROVIDER "ollama:qwen3-vl:4b-instruct"`.
+**2. Look for its icon next to the clock.** WINDOLIVE has no window of its own. If you don't see the icon, click the **^** arrow by the clock (you can drag it onto the taskbar).
 
-**2. Start WINDOLIVE** from the Start menu. Its icon appears next to the clock (click the ^ arrow if you don't see it).
+**3. Hold Ctrl+Space, say what you want, let go.** For example: *"open Notepad and write a shopping list"*. The bar at the top of the screen shows what it heard and each step (the bar is hidden from screenshots on purpose, so the AI never reads it). Or click the icon and type your request.
 
-**3. Hold Ctrl+Space, say what you want, let go.** For example: *"open Notepad and write a shopping list"*. The bar at the top of the screen shows what it heard and each step. Or click the icon and type your request.
-
-- The first time, it asks whether it may use your mouse and keyboard, and names every service that will see your screen. Nothing is sent before you agree.
+- Before the first task, it names every service that will see your screen. Nothing is sent before you agree.
 - It asks again before anything you cannot undo (sending, deleting, paying).
 - **Esc twice** stops everything. Moving your mouse or typing also takes over.
-- Right-click the icon to switch real control on or off, open the log, or quit.
+- Right-click the icon for Settings, real control on or off, the log, or quit.
 
-Voice uses the speech-to-text of the key you set (OpenAI, Gemini or DeepSeek). To pick another, set `WINDOLIVE_STT`, for example `setx WINDOLIVE_STT "openai:gpt-4o-mini-transcribe"`.
+Voice uses the speech-to-text of a Gemini, OpenAI or DeepSeek key (an OpenRouter or Anthropic key alone has no speech-to-text: add one of those too). Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
 
 ### Command line
 
@@ -244,7 +241,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 - يشتغل مع أي نموذج: OpenAI و Claude و Gemini و OpenRouter و DeepSeek، أو نموذج محلي على جهازك عبر Ollama بدون إنترنت.
 - اضغط **Ctrl+Space** مع الاستمرار وقل وش تبي، وبعدين اترك الأزرار. شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
-- أول مرة يسألك: تسمح له يتحكم بالماوس والكيبورد؟ إذا قلت لا، يعرض لك الخطوات بس وما ينفذ شي.
+- في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
 - يسألك قبل أي شي ما ينتهي إلغاؤه: الإرسال والحذف والدفع وكلمات المرور. ضغطتين على Esc توقف كل شي.
 
@@ -254,14 +251,9 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 بعد التثبيت:
 
-1. افتح PowerShell وحط مفتاح نموذج مرة وحدة (مفتاح OpenAI أو Gemini يشغّل الصوت بعد):
-
-```powershell
-setx OPENAI_API_KEY "sk-..."
-```
-
-2. شغّل **WINDOLIVE** من قائمة ابدأ، بتطلع أيقونته جنب الساعة.
-3. اضغط **Ctrl+Space** مع الاستمرار وتكلّم، أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
+1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
+2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
+3. اضغط **Ctrl+Space** مع الاستمرار وتكلّم، وبعدين اترك الأزرار. أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
 
 إذا عجبك المشروع، نجمة ⭐ تساعد غيرك يلقاه.
 
