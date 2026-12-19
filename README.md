@@ -47,7 +47,15 @@ Download **`Windolive-windows-x64.msi`** from the [latest release](https://githu
 - the WINDOLIVE brain with its own signed python.org Python (nothing else to install)
 - a **WINDOLIVE** entry in the Start menu
 
-The MSI is not code-signed yet, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
+**"Windows protected your PC" / "Unknown publisher"?** That is expected: the MSI is not code-signed yet, and Windows SmartScreen shows this for any new unsigned app. Click **More info**, then **Run anyway**. The installer is built by GitHub Actions straight from this repository's source ([release workflow](.github/workflows/release.yml)), with build provenance attestations.
+
+To check the file you downloaded is the one GitHub built, compare its hash with `SHA256SUMS` from the same release:
+
+```powershell
+Get-FileHash .\Windolive-windows-x64.msi -Algorithm SHA256
+```
+
+Code signing is on the [roadmap](#roadmap).
 
 ### From source (PowerShell)
 
@@ -200,7 +208,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 
 - [ ] Drive mode (real mouse and keyboard) in the Windows client, with an in-app consent screen
 - [ ] Push-to-talk tray app with an on-screen companion
-- [ ] Code-signed MSI and `winget install windolive`
+- [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
 
 Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps other Windows users find it.
@@ -214,7 +222,11 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
 - يسألك قبل أي شي ما ينتهي إلغاؤه: الإرسال والحذف والدفع وكلمات المرور. ضغطتين على Esc توقف كل شي.
 
-التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله، ثم جرّب:
+التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله.
+
+إذا طلعت لك رسالة **"Windows protected your PC"** أو **"Unknown publisher"** فهذا طبيعي: البرنامج جديد وما عليه توقيع رقمي للحين، وويندوز يطلّع هالرسالة لأي برنامج جديد بدون توقيع. اضغط **More info** ثم **Run anyway**. الملف ينبني تلقائياً على GitHub من الكود اللي في هذا المستودع، وتقدر تتأكد منه بمقارنة ناتج `Get-FileHash` بالقيمة اللي في ملف `SHA256SUMS` في نفس الإصدار.
+
+بعد التثبيت جرّب:
 
 ```powershell
 windolive-windows --fake --text "show me a dry run"
