@@ -126,6 +126,11 @@ $Started = if (Test-Path -LiteralPath $AppLog) { [IO.File]::ReadAllText($AppLog)
 $Alive = -not $App.HasExited
 Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue
 Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
+if (-not $Alive -or $Started -match "panic") {
+  Write-Host "---- app.log (last 60 lines) ----"
+  ($Started -split "`r?`n" | Select-Object -Last 60) | ForEach-Object { Write-Host $_ }
+  Write-Host "---- end of app.log ----"
+}
 if (-not $Alive) { throw "the app exited at start (code $($App.ExitCode)). Log:`n$Started" }
 if ($Started -notmatch "Windolive app ") { throw "the app wrote no log at $AppLog" }
 if ($Started -match "cannot start|panic") { throw "the app could not start:`n$Started" }
