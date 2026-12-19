@@ -18,7 +18,7 @@
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.5.0-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.5.1-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
@@ -161,6 +161,13 @@ if ($SettingsShown) {
     if ($text -match "planner: gemini" -and $text -match "bar: (No microphone|Listening)") { break }
   }
 }
+# Starting it again from the Start menu while it runs opens its Settings
+# (no dead-end "already running" box) and the second start exits.
+$Second = Start-Process -FilePath $Want -PassThru
+Start-Sleep -Seconds 4
+$SecondExited = $Second.HasExited
+$Reopened = $SettingsShown -and [Wl.U]::IsWindowVisible($Settings)
+
 $Alive = -not $App.HasExited
 Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue
 Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
@@ -184,7 +191,9 @@ if ([IO.File]::ReadAllText($Keys) -match [regex]::Escape($FakeKey.Substring(0, 1
 if ($Started -match [regex]::Escape($FakeKey)) { throw "the key is in the log" }
 if ($Started -notmatch "planner: gemini:gemini-3.8-flash") { throw "the brain did not get the Gemini planner:`n$Started" }
 if ($Started -notmatch "bar: (No microphone|Listening)") { throw "the talk shortcut did nothing:`n$Started" }
-Write-Host "app: started, Settings saved an encrypted key, the talk shortcut answered"
+if (-not $SecondExited) { throw "a second start did not hand over to the running app" }
+if (-not $Reopened) { throw "a second start did not open Settings in the running app" }
+Write-Host "app: started, Settings saved an encrypted key, the talk shortcut answered, a second start opened Settings"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import windolive.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"

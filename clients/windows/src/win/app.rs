@@ -53,6 +53,11 @@ use crate::app::{self, Hotkey, Request, Settings};
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY: u32 = WM_APP + 2;
 const WM_DONE: u32 = WM_APP + 3;
+/// Another start of the same version asks the running one to open Settings.
+const WM_OPEN_SETTINGS: u32 = WM_APP + 4;
+/// The hidden main window's title names the version, so a newer start can
+/// tell an older Windolive is still running and take its place.
+const MAIN_TITLE: &str = concat!("Windolive ", env!("CARGO_PKG_VERSION"));
 
 const HOTKEY_ID: i32 = 1;
 const TIMER_TALK: usize = 1;
@@ -90,6 +95,8 @@ enum Tone {
 static BAR: Mutex<(String, Tone)> = Mutex::new((String::new(), Tone::Working));
 /// A task runs (the worker owns it).
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// The process id of the brain this app started (0: none).
+static BRAIN_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The UI thread's main window, for the worker's posts.
 static MAIN: OnceLock<isize> = OnceLock::new();
 static LOG: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
@@ -217,16 +224,34 @@ pub fn run() -> i32 {
     }
     // One Windolive at a time: a second one would start a second brain.
     // SAFETY: a named mutex; the handle lives until the process exits.
-    let _single: HANDLE = match unsafe { CreateMutexW(None, true, w!("Local\\WindoliveApp")) } {
-        Ok(h) if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS => h,
-        _ => {
-            message(
-                "Windolive is already running. Look for its icon next to the clock (you may need to click the ^ arrow).",
-                MB_ICONINFORMATION,
-            );
+    let mut single: Option<HANDLE> = None;
+    for attempt in 0..2 {
+        // SAFETY: a named mutex; the handle lives until the process exits.
+        match unsafe { CreateMutexW(None, true, w!("Local\\WindoliveApp")) } {
+            Ok(h) if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS => {
+                single = Some(h);
+                break;
+            }
+            Ok(h) => {
+                // SAFETY: our own handle to the mutex the other one owns.
+                unsafe {
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                }
+            }
+            Err(_) => {}
+        }
+        if attempt == 0 && hand_over_to_running() {
             return 0;
         }
-    };
+    }
+    if single.is_none() {
+        message(
+            "Windolive is already running. Look for its icon next to the clock (click the ^ arrow), \
+right-click it and choose Quit, then start Windolive again.",
+            MB_ICONINFORMATION,
+        );
+        return 0;
+    }
     log(&format!("Windolive app {}", env!("CARGO_PKG_VERSION")));
     TRACE.store(env("WINDOLIVE_APP_TRACE").as_deref() == Some("1"), Ordering::Relaxed);
     // No console: a panic's message goes to the log instead.
@@ -252,6 +277,17 @@ pub fn run() -> i32 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    // Quit: the worker may be in the middle of a task, so its brain (and
+    // anything the brain started) is stopped here, not left running.
+    let pid = BRAIN_PID.load(Ordering::SeqCst);
+    if pid != 0 {
+        use std::os::windows::process::CommandExt;
+        log(&format!("quit: stopping the brain ({pid})"));
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
     }
     0
 }
@@ -302,10 +338,11 @@ fn start() -> Result<(), String> {
                 return Err("cannot register the window class".into());
             }
         }
+        let main_title = wide(MAIN_TITLE);
         let main = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("WindoliveMain"),
-            TITLE,
+            PCWSTR(main_title.as_ptr()),
             WS_OVERLAPPED,
             0,
             0,
@@ -399,6 +436,38 @@ fn start() -> Result<(), String> {
         show_settings();
     }
     Ok(())
+}
+
+/// Windolive is already running. The same version opens its Settings (the
+/// person clicked the Start menu entry again: they want to see the app).
+/// An older one, still running after an update, is asked to quit, and
+/// this start waits for it and takes its place. Returns true when this
+/// start has nothing left to do.
+fn hand_over_to_running() -> bool {
+    // SAFETY: finds and messages a window of another process by class.
+    unsafe {
+        let Ok(other) = FindWindowW(w!("WindoliveMain"), PCWSTR::null()) else {
+            return false;
+        };
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(other, &mut buf).max(0) as usize;
+        let title = String::from_utf16_lossy(&buf[..n]);
+        if title == MAIN_TITLE {
+            let _ = PostMessageW(Some(other), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+            return true;
+        }
+        log(&format!("an older Windolive ({title}) is running: asking it to quit"));
+        let _ = PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0));
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(200));
+            if FindWindowW(w!("WindoliveMain"), PCWSTR::null()).is_err() {
+                // Its brain stops with it; give the port a moment.
+                std::thread::sleep(Duration::from_millis(800));
+                break;
+            }
+        }
+        false
+    }
 }
 
 /// Register the first free talk shortcut, the person's choice first.
@@ -849,6 +918,10 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             });
             LRESULT(0)
         }
+        WM_OPEN_SETTINGS => {
+            show_settings();
+            LRESULT(0)
+        }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
             hide_later(7000);
@@ -1100,6 +1173,7 @@ fn ensure_brain<'a>(
             );
         }
         let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
+        BRAIN_PID.store(ensured.started.as_ref().map_or(0, |b| b.pid()), Ordering::SeqCst);
         if let Some(b) = &ensured.started {
             for note in b.notes() {
                 log(&format!("brain: {note}"));

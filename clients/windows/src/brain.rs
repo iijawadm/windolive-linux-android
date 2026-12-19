@@ -144,6 +144,12 @@ impl StartedBrain {
         ))
     }
 
+    /// The brain's process id (the app stops it this way when it quits
+    /// while a task still holds the brain).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Stop the brain and collect the rest of its output. Safe to repeat.
     fn stop(&mut self) {
         drop(self.child.stdin.take());
