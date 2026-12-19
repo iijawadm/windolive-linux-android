@@ -28,6 +28,8 @@
 
 - 🗣️ **Live conversation.** Press Ctrl+Space once and just talk. WINDOLIVE answers out loud, sees your screen as it changes, and works on your PC while you watch the pointer move: act, look, check, correct, until the job is done. Talk over it to interrupt; press Ctrl+Space again to end. Runs on Gemini Live (or OpenAI Realtime).
 - 🚀 **Fast where it counts.** It reads the buttons and fields of the app in front through UI Automation and only falls back to a vision model when an app shows none. `open "Chrome"`, a link or a folder goes straight there instead of clicking through the Start menu. A strong model plans while a fast one checks, and only important steps (Return, Send, Save, opening something) are checked, never every click.
+- 🧠 **Remembers and learns.** Tell it "remember: use Chrome, not Edge" or correct it once, and it keeps that for every later conversation. After a job works, say "save this" and it saves how it did it; or choose **Teach a job** in the tray and do it once yourself while it watches (it never records what you type in a password field). Everything it remembers is one small file you can open and edit from the tray.
+- 🔄 **Updates itself, safely.** It downloads a new version only when it is signed with WINDOLIVE's update key, keeps a signed copy of the version you have, and installs on one click. If the new version does not start, it goes back to the old one by itself.
 - 🎙️ **Or push to talk.** Prefer one request at a time? Pick push to talk in Settings, hold Ctrl+Space, speak, let go. A bar at the top of the screen shows what it heard and every step. No console window, no PowerShell: paste your key in its Settings window.
 - 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
 - 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
@@ -234,9 +236,9 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Push-to-talk tray app (Ctrl+Space) with an on-screen bar
 - [x] Live two-way voice conversation (Gemini Live) that acts while you talk
 - [x] UI Automation first, direct `open`, split planner and checker (0.7.0)
-- [ ] Signed auto-update that rolls back to the previous version if an update fails
-- [ ] Memory of your preferences and of what worked before (a file you can read and edit)
-- [ ] Learn a task by watching you do it once
+- [x] Signed auto-update that rolls back to the previous version if an update fails (0.8.0)
+- [x] Memory of your preferences and of what worked before, in a file you can read and edit (0.8.0)
+- [x] Learn a task by watching you do it once (0.8.0)
 - [ ] Speech-to-text on your own PC (no key needed for voice)
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
@@ -251,6 +253,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **محادثة حيّة:** اضغط **Ctrl+Space** مرة وحدة وتكلّم عادي. يرد عليك بصوت، ويشوف شاشتك، ويشتغل على الجهاز وأنت تشوف الماوس يتحرك. تقدر تقاطعه وهو يتكلم، وتضغط Ctrl+Space مرة ثانية عشان تقفّل المحادثة. يشتغل على Gemini Live.
 - شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
 - **أسرع:** يقرأ أزرار البرنامج اللي قدامك مباشرة من ويندوز بدال ما يخمّن من صورة الشاشة، ويفتح البرامج والروابط والمجلدات على طول، ويتأكد بس بعد الخطوات المهمة (الإرسال والحفظ والفتح)، مو بعد كل ضغطة.
+- **يتذكّر ويتعلّم:** قل له "تذكّر: استخدم كروم مو إيدج" أو صحّح له غلطة مرة وحدة، ويتذكرها في كل مرة بعدها. ولما تخلص مهمة صح قل له "احفظ الطريقة". أو اختر **Teach a job** من الأيقونة وسوّ المهمة بنفسك مرة وهو يتفرّج، وما يسجّل أبداً اللي تكتبه في خانة كلمة السر. وكل اللي يتذكره في ملف واحد صغير تفتحه وتعدّله من الأيقونة.
+- **يحدّث نفسه بأمان:** ما ينزّل نسخة جديدة إلا إذا كانت موقّعة بمفتاح WINDOLIVE، ويحتفظ بنسخة موقّعة من نسختك الحالية، ويثبّت بضغطة وحدة. وإذا النسخة الجديدة ما اشتغلت يرجع للقديمة لحاله.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
