@@ -1,8 +1,25 @@
 # Windolive for Windows
 
 The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `windolive-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+backends. Two binaries talk to the brain over the loopback WebSocket:
+
+- `windolive-app` (the Start menu entry): a Windows-subsystem program, so no
+  console window. An icon next to the clock; hold Ctrl+Space (Ctrl+Alt+Space
+  when another program holds it) to record PCM16 24 kHz mono from the
+  microphone (waveIn through the wave mapper), sent to the brain as `audio_in`
+  frames and `input.audio.end`; or click the icon and type. A click-through
+  bar at the top of the screen, excluded from capture
+  (`WDA_EXCLUDEFROMCAPTURE`), shows what was heard and each step as it
+  finishes. Consent, confirmations and the one-time "may Windolive use your
+  mouse and keyboard" question are dialogs; the answer to the last one is kept
+  in `~/.windolive/app.json` and changed from the icon's menu. Yes runs tasks
+  in drive mode (SendInput), no in dry-run. It starts the bundled brain hidden
+  (`CREATE_NO_WINDOW`) and names the speech-to-text of a key you set
+  (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`) unless
+  `WINDOLIVE_STT` names one; the consent dialog names that company. Its log is
+  `%LOCALAPPDATA%\Windolive\app.log`. Decisions live in `src/app.rs` (tested
+  on any OS); the window code is `src/win/app.rs`.
+- `windolive-windows`, the command line client:
 
 ```
 windolive-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
@@ -119,7 +136,9 @@ particular apps, Windows versions and display configurations.
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `windolive-brain.cmd`
-to start it on loopback, and `windolive.cmd`, the Start menu entry. Only
+to start it on loopback, `bin\windolive-app.exe`, the Start menu entry (with
+the icon in `packaging/windolive.ico`, also shown in Apps and features), and
+`windolive.cmd`, the terminal launcher of earlier releases. Only
 `bin\` goes on PATH, so `bin\windolive-brain.cmd` runs the brain launcher one
 folder up: `windolive-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `windolive-windows` both work by name in a new terminal (public #1105).

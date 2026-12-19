@@ -33,7 +33,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.3.1",
+  [string] $Version = "0.4.0",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -59,14 +59,18 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=windolive --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p windolive-windows --bin windolive-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p windolive-windows --bin windolive-windows --bin windolive-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\windolive-windows.exe") -Destination (Join-Path $Stage "bin")
-& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\windolive-windows.exe")
-if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+# The command line client and the app (the Start menu entry: tray icon,
+# push to talk, no console window).
+foreach ($Exe in @("windolive-windows.exe", "windolive-app.exe")) {
+  Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\$Exe") -Destination (Join-Path $Stage "bin")
+  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\$Exe")
+  if ($LASTEXITCODE -ne 0) { throw "$Exe needs a Visual C++ runtime DLL (see above)" }
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -302,7 +306,8 @@ try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
   & $Wix build (Join-Path $Here "Windolive.wxs") -arch x64 -ext $UiExt `
-    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
+    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" `
+    -d "IconFile=$(Join-Path $Here 'windolive.ico')" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
   Pop-Location

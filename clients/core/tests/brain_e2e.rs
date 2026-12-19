@@ -268,6 +268,8 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         target: windolive_client_core::runner::FAKE_TARGET,
         consent: None,
         owner_token: None,
+        confirmer: None,
+        progress: None,
         user_events: Box::new(move || {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
@@ -393,5 +395,66 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
         out.iter()
             .any(|l| l == &format!("{} at {}", windolive_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
+    );
+}
+
+#[test]
+fn push_to_talk_is_transcribed_and_runs_as_a_task_with_live_progress() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windolive_client_core::runner::{RunHooks, parse_args, run_with_output};
+
+    let Some(b) = brain() else {
+        return;
+    };
+    let mut a = parse_args(&["--fake".into(), "--brain".into(), b.url.clone()]).unwrap();
+    // One second of a loud tone: speech to the brain's silence check. The
+    // fake brain's speech-to-text hears "search" in anything.
+    let pcm: Vec<u8> = (0..24_000)
+        .flat_map(|i| {
+            let s = (i as f64 * 440.0 * std::f64::consts::TAU / 24_000.0).sin() * 12_000.0;
+            (s as i16).to_le_bytes()
+        })
+        .collect();
+    a.speech = Some(pcm);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let hooks = RunHooks {
+        progress: Some(Box::new(move |line| sink.borrow_mut().push(line))),
+        ..RunHooks::fake()
+    };
+    let mut out = Vec::new();
+    run_with_output("windolive-test/0.1", &a, fakes::backends(None).0, hooks, |l| {
+        out.push(l)
+    })
+    .unwrap();
+    let seen = seen.borrow();
+    assert!(seen.iter().any(|l| l == "task: search"), "the spoken task: {seen:?}");
+    assert!(
+        seen.iter().any(|l| l.starts_with("step 1: would ")),
+        "steps show as they finish: {seen:?} {out:?}"
+    );
+}
+
+#[test]
+fn silence_is_not_a_request() {
+    use windolive_client_core::runner::{RunHooks, parse_args, run_with_output};
+
+    let Some(b) = brain() else {
+        return;
+    };
+    let mut a = parse_args(&["--fake".into(), "--brain".into(), b.url.clone()]).unwrap();
+    a.speech = Some(vec![0; 24_000]);
+    let err = run_with_output(
+        "windolive-test/0.1",
+        &a,
+        fakes::backends(None).0,
+        RunHooks::fake(),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(
+        err, "No speech heard",
+        "ends at once with the brain's words, not a timeout"
     );
 }

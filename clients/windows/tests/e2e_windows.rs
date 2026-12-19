@@ -426,3 +426,106 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// Drive mode for real: the agent's own clicks and keys (SendInput) put text
+/// into the fixture and press its button, the way the app's "real control"
+/// works. The planner uses coordinates (the app shares the full screen, where
+/// no element table exists), read here from the target's own table.
+#[test]
+fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
+    if !enabled() {
+        return;
+    }
+    let script = repo().join(".scratch").join("windows-e2e-drive-script.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
+    let (_brain, url) = brain(&script);
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("windolive-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let mut b = win::backends(Some(target), false).unwrap();
+    let trees = Rc::new(RefCell::new(Vec::new()));
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    b.ax = Box::new(RecordingAx {
+        inner: b.ax,
+        trees: trees.clone(),
+        reads: Rc::new(RefCell::new(Vec::new())),
+    });
+    b.capture = Box::new(RecordingCapture {
+        inner: b.capture,
+        frames: frames.clone(),
+    });
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "windolive-fixture".into(),
+    };
+    let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, b);
+    c.start(Duration::from_secs(10)).unwrap();
+    assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    let (_, w, h) = *frames.borrow().last().unwrap();
+    let tree = trees.borrow().last().unwrap().clone();
+    let (table, _) = privacy::element_table(&tree, target, [w, h]);
+    let center = |e: &AxElement| (e.x + e.w / 2, e.y + e.h / 2);
+    let field = table.iter().find(|e| e.role == "field").expect("a field");
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .expect("the button");
+    let (fx_, fy) = center(field);
+    let (bx, by) = center(button);
+    std::fs::write(
+        &script,
+        format!("click {fx_} {fy}\ntype \"hello drive\"\nclick {bx} {by}\ndone \"typed and pressed\"\n"),
+    )
+    .unwrap();
+
+    c.send_text("type hello drive into the name and press the button")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut last = Instant::now();
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "task did not finish: {:?} {:?}",
+            c.results,
+            c.log
+        );
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+            && t.state == "done"
+        {
+            break;
+        }
+        if last.elapsed() > Duration::from_millis(500) {
+            c.capture_once().unwrap();
+            last = Instant::now();
+        }
+    }
+    assert!(c.results.iter().all(|r| r.ok), "{:?} {:?}", c.results, c.log);
+    let via: Vec<String> = c
+        .results
+        .iter()
+        .map(|r| r.observed.as_ref().map(|o| o["via"].to_string()).unwrap_or_default())
+        .collect();
+    assert!(
+        via.iter().all(|v| v.contains("hid-events")),
+        "SendInput did the work: {via:?}"
+    );
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    assert_eq!(pressed, "pressed name=hello drive");
+    assert!(c.release_input().is_empty(), "nothing stays held");
+}

@@ -55,6 +55,14 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
         // A brain given an owner token serves only the app holding it.
         // The brain reads it once and removes it from its environment.
         .env(owner::TOKEN_ENV, token);
+    // The app has no console: without this, Windows opens a console window
+    // for the brain's Python. Its output still comes through the pipes.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 
@@ -217,6 +225,22 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> 
 
 /// [`ensure`] with the launcher's token for `url` (None: no launcher).
 pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<String>) -> Result<Ensured, String> {
+    ensure_inner(url, exe, wait, launcher, &[])
+}
+
+/// [`ensure`] for the Windows app: no launcher, and `env` added to a brain
+/// it starts (the speech-to-text the app named for push to talk).
+pub fn ensure_for_app(url: &str, exe: &Path, wait: Duration, env: &[(String, String)]) -> Result<Ensured, String> {
+    ensure_inner(url, exe, wait, None, env)
+}
+
+fn ensure_inner(
+    url: &str,
+    exe: &Path,
+    wait: Duration,
+    launcher: Option<String>,
+    env: &[(String, String)],
+) -> Result<Ensured, String> {
     let unverified = || Ensured {
         started: None,
         url: url.to_string(),
@@ -245,7 +269,9 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let mut cmd = command(&python, addr, &token);
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),

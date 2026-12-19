@@ -1,0 +1,12 @@
+//! `windolive-app.exe`: the Windows app (Start menu entry). No console.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+fn main() {
+    #[cfg(windows)]
+    std::process::exit(windolive_windows::win::app::run());
+    #[cfg(not(windows))]
+    {
+        eprintln!("windolive-app runs on Windows only; on this OS use windolive-windows --fake");
+        std::process::exit(2);
+    }
+}

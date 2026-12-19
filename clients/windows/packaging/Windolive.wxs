@@ -4,8 +4,9 @@
   Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
   files and passes the three variables below.
   Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Windolive" runs windolive.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
+  entry "Windolive" (with the Windolive icon) runs bin\windolive-app.exe: an
+  icon next to the clock, push to talk (Ctrl+Space) and a small bar on screen,
+  no console window. windolive.cmd stays for people who want the terminal. The installer shows the license, progress, and a last page that says
   where Windolive went and how to start it. Apps and features lists it.
 
   Built on the public msi job, which also installs it, checks the Start menu
@@ -28,12 +29,15 @@
          fails the build (WIX0091, duplicate property). -->
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/mustafabushra/WINDOLIVE" />
     <Property Id="ARPHELPLINK" Value="https://github.com/mustafabushra/WINDOLIVE/issues" />
+    <!-- The icon of the Start menu entry and of Apps and features. -->
+    <Icon Id="WindoliveIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="WindoliveIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Windolive" />
     </StandardDirectory>
 
-    <!-- Everything build-msi.ps1 staged: bin\, brain\, windolive.cmd, windolive-brain.cmd, LICENSE.txt. -->
+    <!-- Everything build-msi.ps1 staged: bin\ (the app and the command line client), brain\, windolive.cmd, windolive-brain.cmd, LICENSE.txt. -->
     <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
@@ -43,15 +47,16 @@
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
-         Start menu in a per-machine install). cmd.exe runs the launcher, so
-         no new program ships for it. A shortcut's component needs a registry
-         key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+         Start menu in a per-machine install): the app, with its icon. A
+         shortcut's component needs a registry key path under HKCU (ICE43),
+         as in WiX's own Start menu example. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="B494E61B-4EAF-456F-A259-57E8DEB5EA9B">
         <Shortcut Id="WindoliveStart"
                   Name="Windolive"
-                  Description="Start the Windolive brain and give it tasks"
-                  Target="[INSTALLFOLDER]windolive.cmd"
+                  Description="Talk to Windows: hold Ctrl+Space and say what to do"
+                  Target="[INSTALLFOLDER]bin\windolive-app.exe"
+                  Icon="WindoliveIcon"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Windolive" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -68,7 +73,7 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Windolive is installed in [INSTALLFOLDER]. Start it from the Start menu: Windolive."
+                 Value="Windolive is in [INSTALLFOLDER]. Start it from the Start menu, then hold Ctrl+Space and speak."
                  After="CostFinalize"
                  Sequence="ui" />
   </Package>

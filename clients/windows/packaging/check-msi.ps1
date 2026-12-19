@@ -7,7 +7,8 @@
   installs the MSI silently and checks:
   - Apps and features lists Windolive (an uninstall entry named Windolive, with
     its version and the uninstall command);
-  - the Start menu entry "Windolive" points at windolive.cmd in the install folder;
+  - the Start menu entry "Windolive" points at bin\windolive-app.exe, with an icon,
+    and the app starts (no console) and stays up;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and windolive-brain.cmd and windolive-windows.exe
@@ -17,7 +18,7 @@
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.3.1-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.4.0-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
@@ -65,7 +66,7 @@ if ($Entry.Publisher -ne "Windolive") { throw "Apps and features: publisher '$($
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("windolive.cmd", "windolive-brain.cmd", "bin\windolive-brain.cmd", "bin\windolive-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("windolive.cmd", "windolive-brain.cmd", "bin\windolive-brain.cmd", "bin\windolive-windows.exe", "bin\windolive-app.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -107,9 +108,26 @@ if ($Launcher -match "[^\r]`n") { throw "windolive.cmd was installed with LF-onl
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "windolive.cmd"
+$Want = Join-Path $InstallDir "bin\windolive-app.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
-Write-Host "Start menu: Windolive -> $($Link.TargetPath)"
+if (-not $Link.IconLocation -or $Link.IconLocation -like ",*") { throw "the Start menu entry has no icon" }
+Write-Host "Start menu: Windolive -> $($Link.TargetPath) (icon $($Link.IconLocation))"
+
+# The app starts, writes its log and stays up (a start-up failure shows a
+# dialog and logs "cannot start"). No key is set here, so it waits on its
+# "needs a key" dialog: stopped after the check.
+$AppLog = Join-Path $env:LOCALAPPDATA "Windolive\app.log"
+Remove-Item -LiteralPath $AppLog -ErrorAction SilentlyContinue
+$App = Start-Process -FilePath $Want -PassThru
+Start-Sleep -Seconds 8
+$Started = if (Test-Path -LiteralPath $AppLog) { [IO.File]::ReadAllText($AppLog) } else { "" }
+$Alive = -not $App.HasExited
+Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue
+Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
+if (-not $Alive) { throw "the app exited at start (code $($App.ExitCode)). Log:`n$Started" }
+if ($Started -notmatch "Windolive app ") { throw "the app wrote no log at $AppLog" }
+if ($Started -match "cannot start") { throw "the app could not start:`n$Started" }
+Write-Host "app: started and stayed up"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import windolive.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"

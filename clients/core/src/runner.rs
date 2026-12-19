@@ -19,7 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +33,12 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// A push-to-talk recording (PCM16 24 kHz mono) to send instead of
+    /// `text`: the brain transcribes it. Only the Windows app sets it.
+    pub speech: Option<Vec<u8>>,
+    /// The person allowed drive mode (the app's one-time consent). The
+    /// command line never sets it: `--mode drive` is refused there.
+    pub drive_consent: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +50,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        speech: None,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -92,7 +100,9 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, or a
 /// scripted demo model was asked to act outside dry-run.
-const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+/// Push to talk that started no task (nothing heard, no speech service, a
+/// transcription failure) is one too.
+const REFUSED_REQUEST: [&str; 5] = ["missing_key", "dry_run_only", "audio", "audio_empty", "audio_busy"];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we
@@ -167,6 +177,12 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Asks the person about each `confirm.request` (the app's dialog).
+    /// None: confirmations are denied, as in any headless run.
+    pub confirmer: Option<Confirmer>,
+    /// Gets each thing worth showing while the task runs: what was heard,
+    /// the brain's status, each step as it finishes (the app's overlay).
+    pub progress: Option<Box<dyn FnMut(String)>>,
 }
 
 impl RunHooks {
@@ -178,6 +194,8 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirmer: None,
+            progress: None,
         }
     }
 }
@@ -206,7 +224,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || a.speech.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -215,6 +233,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -236,6 +255,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(confirmer) = hooks.confirmer.take() {
+        c.set_confirmer(confirmer);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -248,16 +270,19 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if a.text.is_none() && a.speech.is_none() {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
+        // The clicks and keys that answered the consent dialog are not a
+        // takeover of the task that follows.
+        c.forget_user_input()?;
     }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
@@ -268,9 +293,25 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
+    match (&a.speech, &a.text) {
+        (Some(pcm), _) => c.send_speech(pcm)?,
+        (None, Some(text)) => c.send_text(text)?,
+        (None, None) => unreachable!("checked above"),
+    }
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let mut progress = hooks.progress.take();
+    let mut shown = 0;
+    let outcome = wait_for_task(
+        &mut c,
+        Duration::from_secs(a.seconds),
+        || start.elapsed(),
+        |c, event| {
+            let Some(show) = progress.as_mut() else { return };
+            for line in progress_lines(c, event, a.mode, &mut shown) {
+                show(line);
+            }
+        },
+    );
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -304,9 +345,38 @@ pub fn run_with_output(
     outcome
 }
 
-/// Session log lines for the terminal, each with `prefix`. A run whose
-/// target stays hidden logs the same refusal on every capture, so repeats
-/// in a row print once with a count.
+/// What the app's overlay shows for one pump: the task the brain started
+/// (for speech, what it heard), its status labels, a refusal, and each step
+/// that finished since the last call (`shown` counts those).
+pub fn progress_lines<T: Transport>(
+    c: &Client<T>,
+    event: Option<&BrainEvent>,
+    mode: Mode,
+    shown: &mut usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    match event {
+        Some(BrainEvent::TaskUpdated(t)) if t.state == "active" || t.state == "queued" => {
+            out.push(format!("task: {}", t.title))
+        }
+        Some(BrainEvent::Label(l)) if !l.label.trim().is_empty() => out.push(format!("status: {}", l.label)),
+        Some(BrainEvent::Error(e)) => out.push(format!("error: {}", e.message)),
+        Some(BrainEvent::Say(s)) => out.push(format!("say: {}", s.text)),
+        _ => {}
+    }
+    for (i, r) in c.results.iter().enumerate().skip(*shown) {
+        let line = c
+            .lines
+            .iter()
+            .find(|(id, _)| id == &r.cmd_id)
+            .map(|(_, l)| l.as_str())
+            .unwrap_or_default();
+        out.push(step_line(i + 1, line, mode, r.ok, r.error.as_deref()));
+    }
+    *shown = c.results.len();
+    out
+}
+
 /// One result as a person reads it: "step 2: would click at 640, 360".
 /// A failure keeps `ok=false` and the reason, so scripts can still find it.
 pub fn step_line(n: usize, line: &str, mode: Mode, ok: bool, error: Option<&str>) -> String {
@@ -367,6 +437,9 @@ pub fn describe_line(line: &str) -> String {
     }
 }
 
+/// Session log lines for the terminal, each with `prefix`. A run whose
+/// target stays hidden logs the same refusal on every capture, so repeats
+/// in a row print once with a count.
 pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut runs: Vec<(String, usize)> = Vec::new();
     for line in log {
@@ -391,6 +464,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    mut on_event: impl FnMut(&Client<T>, Option<&BrainEvent>),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -403,6 +477,7 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        on_event(c, event.as_ref());
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -764,7 +839,7 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_, _| {});
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
     }
@@ -800,7 +875,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_, _| {});
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);

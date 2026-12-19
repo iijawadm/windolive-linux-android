@@ -1,7 +1,7 @@
 """Check the built Windows MSI and its client before anyone installs them. Stdlib only.
 
     python3 scripts/ci/check_msi.py tables <Windolive-x.y.z-x64.msi>
-    python3 scripts/ci/check_msi.py imports <windolive-windows.exe>
+    python3 scripts/ci/check_msi.py imports <windolive-windows.exe | windolive-app.exe>
 
 The v0.2.0 MSI installed no launcher (no windolive.cmd, no bin\\windolive-brain.cmd),
 no Start menu entry, and showed no setup pages: a progress bar that closed
@@ -13,7 +13,7 @@ clean Windows does not have.
 what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
-  - the Start menu entry "Windolive" running windolive.cmd;
+  - the Start menu entry "Windolive" running the app (bin\\windolive-app.exe);
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
@@ -41,6 +41,7 @@ REQUIRED_FILES = (
     "windolive-brain.cmd",
     "bin\\windolive-brain.cmd",
     "bin\\windolive-windows.exe",
+    "bin\\windolive-app.exe",
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
@@ -200,8 +201,8 @@ def problems(tables: dict[str, Table]) -> list[str]:
     if "Shortcut" not in tables:
         out.append("no Shortcut table: no Start menu entry")
     else:
-        launcher = shipped.get("windolive.cmd")
-        targets = {"[installfolder]windolive.cmd"} | ({f"[#{launcher}]".lower()} if launcher else set())
+        app = shipped.get("bin\\windolive-app.exe")
+        targets = {"[installfolder]bin\\windolive-app.exe"} | ({f"[#{app}]".lower()} if app else set())
         entry = [
             s
             for s in tables["Shortcut"]
@@ -210,7 +211,7 @@ def problems(tables: dict[str, Table]) -> list[str]:
             and s.get("Target", "").lower() in targets
         ]
         if not entry:
-            out.append("Shortcut table: no Start menu entry Windolive running windolive.cmd")
+            out.append("Shortcut table: no Start menu entry Windolive running bin\\windolive-app.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

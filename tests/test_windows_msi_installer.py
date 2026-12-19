@@ -44,14 +44,21 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_a_start_menu_entry_runs_the_app_with_its_icon():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Windolive" and link.get("Target") == "[INSTALLFOLDER]windolive.cmd"
+    assert link.get("Name") == "Windolive" and link.get("Target") == "[INSTALLFOLDER]bin\\windolive-app.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
+    # The Windolive icon on the entry and in Apps and features.
+    (icon,) = pkg.findall(f"{W}Icon")
+    assert link.get("Icon") == icon.get("Id") and icon.get("SourceFile") == "$(var.IconFile)"
+    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
+    assert props["ARPPRODUCTICON"] == icon.get("Id")
+    assert "-d \"IconFile=$(Join-Path $Here 'windolive.ico')\"" in SCRIPT
+    assert (PKG / "windolive.ico").read_bytes()[:4] == b"\0\0\1\0"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
@@ -144,7 +151,7 @@ def test_windolive_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK", "ARPPRODUCTICON"}, "the check sees our properties"
 
 
 def test_the_build_pins_the_ui_extension_and_passes_the_license():
@@ -154,10 +161,11 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\windolive-windows.exe"]
+def test_the_build_ships_the_client_and_the_app_both_checked():
+    # The command line client and the app, each checked for a VC++ runtime import.
+    assert "--bin windolive-windows --bin windolive-app" in SCRIPT
+    assert 'foreach ($Exe in @("windolive-windows.exe", "windolive-app.exe"))' in SCRIPT
+    assert 'check_msi.py") imports (Join-Path $Stage "bin\\$Exe")' in SCRIPT
     assert 'foreach ($Launcher in @("windolive.cmd", "windolive-brain.cmd", "bin\\windolive-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
@@ -323,7 +331,9 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Windolive"',
         "Start Menu\\Programs\\Windolive.lnk",
-        'Join-Path $InstallDir "windolive.cmd"',
+        'Join-Path $InstallDir "bin\\windolive-app.exe"',
+        "the Start menu entry has no icon",
+        "the app exited at start",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",

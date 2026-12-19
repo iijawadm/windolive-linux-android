@@ -1059,3 +1059,60 @@ fn dry_run_ignores_the_users_mouse_and_keys_but_not_esc_twice() {
     assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
     assert!(!c.stopped());
 }
+
+#[test]
+fn speech_goes_in_100_ms_audio_frames_then_ends() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    // 250 ms: two whole frames and a half one.
+    c.send_speech(&vec![1u8; 2 * 6000]).unwrap();
+    let mut seqs = Vec::new();
+    for _ in 0..3 {
+        let d = brain.expect("media");
+        assert_eq!(d["kind"], json!(2), "audio_in");
+        seqs.push(d["seq"].as_u64().unwrap());
+    }
+    assert_eq!(seqs, [1, 2, 3]);
+    brain.expect("input.audio.end");
+    assert!(c.send_speech(&[0u8; 3]).is_err(), "half a sample is refused");
+}
+
+#[test]
+fn the_apps_dialog_answers_confirmations_and_its_clicks_are_no_takeover() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _h) = drive_session();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    c.set_confirmer(Box::new(move |summary| {
+        log.borrow_mut().push(summary.to_string());
+        true
+    }));
+    // The click that answered the dialog, then nothing.
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(*asked.borrow(), ["press return (send)"]);
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert!(!c.stopped(), "answering the dialog did not take over the task");
+}
+
+#[test]
+fn an_esc_in_the_dialog_still_counts_toward_esc_twice() {
+    let (mut c, mut brain, _h) = drive_session();
+    c.set_confirmer(Box::new(|_| false));
+    c.set_user_monitor(monitor(vec![vec![esc(1.0)], vec![esc(1.3)]]));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "delete the file", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+}

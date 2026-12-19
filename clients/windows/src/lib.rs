@@ -20,6 +20,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app;
 pub mod background;
 pub mod brain;
 pub mod frame;
@@ -133,6 +134,24 @@ pub fn explain(error: String) -> String {
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
+    let gate = Gate::terminal(a.yes).sharing(disclosure(a));
+    run_on_desktop(a, owner_token, gate, None, None, output)
+}
+
+/// A run with the real backends, as the command line and the app start it:
+/// `gate` asks for the consent before the first frame (the terminal or the
+/// app's dialog), `confirmer` answers the brain's confirmations (None:
+/// denied), `progress` gets what happens as it happens (the app's bar).
+/// The caller ran `win::init` on this thread.
+#[cfg(windows)]
+pub fn run_on_desktop(
+    a: &Args,
+    owner_token: Option<String>,
+    gate: Gate,
+    confirmer: Option<windolive_client_core::session::Confirmer>,
+    progress: Option<Box<dyn FnMut(String)>>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == windolive_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -141,9 +160,10 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
-        // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate),
         owner_token,
+        confirmer,
+        progress,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -151,10 +171,9 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
 #[cfg(not(windows))]
 fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
-        target: FAKE_TARGET,
-        user_events: Box::new(Vec::new),
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
+        ..RunHooks::fake()
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

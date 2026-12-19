@@ -46,7 +46,7 @@ def good() -> dict:
         "Component": [
             c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"))
         ]
-        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)],
+        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY), c("cApp", BIN)],
         "File": [
             f("fLaunch", "cLaunch", "abcd.cmd|windolive.cmd"),
             f("fBrain", "cBrain", "efgh.cmd|windolive-brain.cmd"),
@@ -54,13 +54,14 @@ def good() -> dict:
             f("fBinBrain", "cBinBrain", "ijkl.cmd|windolive-brain.cmd"),
             f("fExe", "cExe", "mnop.exe|windolive-windows.exe"),
             f("fPy", "cPy", "python.exe"),
+            f("fApp", "cApp", "qrst.exe|windolive-app.exe"),
         ],
         "Shortcut": [
             {
                 "Shortcut": "WindoliveStart",
                 "Directory_": "ProgramMenuFolder",
                 "Name": "Windolive",
-                "Target": "[INSTALLFOLDER]windolive.cmd",
+                "Target": "[INSTALLFOLDER]bin\\windolive-app.exe",
             }
         ],
         "Environment": [{"Environment": "WindolivePath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
@@ -117,6 +118,9 @@ def test_the_v020_package_fails_on_every_missing_piece():
         (lambda t: t["File"].pop(5), "brain\\python\\python.exe"),
         (lambda t: t["Component"][0].update(Directory_=BIN), "no windolive.cmd"),
         (lambda t: t["Shortcut"][0].update(Target="[INSTALLFOLDER]windolive-brain.cmd"), "no Start menu entry"),
+        # The old Start menu entry, a console window: no longer enough.
+        (lambda t: t["Shortcut"][0].update(Target="[INSTALLFOLDER]windolive.cmd"), "no Start menu entry"),
+        (lambda t: t["File"].pop(6), "no bin\\windolive-app.exe"),
         (lambda t: t["Shortcut"][0].update(Directory_="DesktopFolder"), "no Start menu entry"),
         (lambda t: t["Environment"][0].update(Value="[INSTALLFOLDER]"), "PATH"),
         (lambda t: t["InstallUISequence"].pop(), "ExitDialog"),
@@ -133,7 +137,7 @@ def test_each_missing_piece_fails(change, needle):
 
 def test_a_shortcut_to_the_file_key_and_a_dot_folder_pass():
     t = good()
-    t["Shortcut"][0]["Target"] = "[#fLaunch]"
+    t["Shortcut"][0]["Target"] = "[#fApp]"
     # "." adds no folder; "target:source" keeps the target.
     t["Directory"].append({"Directory": "dSame", "Directory_Parent": "INSTALLFOLDER", "DefaultDir": ".:src"})
     t["Component"][0]["Directory_"] = "dSame"
@@ -322,6 +326,7 @@ def test_the_build_links_the_c_runtime_in_and_checks_the_client():
     flags = re.search(r'\$env:RUSTFLAGS = "([^"]*)"', script).group(1)
     assert "-C target-feature=+crt-static" in flags
     copied = script.index('-Destination (Join-Path $Stage "bin")')
-    check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\windolive-windows.exe")')
+    check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\$Exe")')
+    assert 'foreach ($Exe in @("windolive-windows.exe", "windolive-app.exe"))' in script
     assert copied < check < script.index("4/4 MSI")
-    assert 'throw "the client needs a Visual C++ runtime DLL' in script[check:]
+    assert 'throw "$Exe needs a Visual C++ runtime DLL' in script[check:]

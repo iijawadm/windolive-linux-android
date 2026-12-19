@@ -154,7 +154,18 @@ pub struct Client<T: Transport> {
     pub lines: Vec<(String, String)>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// Asks the person about a `confirm.request` (the Windows app's dialog).
+    /// None: `cfg.confirm` answers (headless runs deny).
+    confirmer: Option<Confirmer>,
+    /// Sequence number of the push-to-talk audio chunks sent.
+    audio_seq: u32,
 }
+
+/// Shows a confirmation's summary to the person; true when they approve.
+pub type Confirmer = Box<dyn FnMut(&str) -> bool>;
+
+/// PCM16 24 kHz mono bytes per audio chunk sent to the brain (100 ms).
+pub const AUDIO_CHUNK_BYTES: usize = 4800;
 
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
@@ -184,6 +195,8 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             lines: Vec::new(),
             refusals: Vec::new(),
+            confirmer: None,
+            audio_seq: 0,
         }
     }
 
@@ -291,6 +304,26 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// One push to talk: the recording (PCM16 24 kHz mono, little endian) in
+    /// 100 ms binary frames, then `input.audio.end`. The brain transcribes it
+    /// and starts the task, as if it was typed.
+    pub fn send_speech(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.len() % 2 != 0 {
+            return Err("speech must be whole PCM16 samples".into());
+        }
+        for chunk in pcm.chunks(AUDIO_CHUNK_BYTES) {
+            self.audio_seq = self.audio_seq.wrapping_add(1);
+            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
+            self.t.send_binary(frame)?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Who answers `confirm.request` from now on (the app's dialog).
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -433,7 +466,16 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = match self.confirmer.as_mut() {
+                    Some(ask) if !self.stopped => {
+                        let yes = ask(&r.summary);
+                        // The clicks and keys that answered the dialog are the
+                        // answer, not a takeover; Esc twice still stops.
+                        self.forget_user_input()?;
+                        yes
+                    }
+                    _ => self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped,
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -615,6 +657,22 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Forget what the user did while a dialog of ours was open (their
+    /// answer to it, not a takeover), except Esc presses, which still count
+    /// toward Esc twice.
+    pub fn forget_user_input(&mut self) -> Result<(), String> {
+        let events = match self.monitor.as_mut() {
+            Some(m) => m(),
+            None => return Ok(()),
+        };
+        for e in events {
+            if matches!(e.kind, crate::safety::UserEventKind::KeyDown { escape: true }) {
+                self.on_user_event(e)?;
+            }
+        }
+        Ok(())
     }
 
     /// Feed everything the user did since the last poll to the session.

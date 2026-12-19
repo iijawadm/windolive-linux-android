@@ -26,6 +26,7 @@
 
 **WINDOLIVE** is a voice-and-screen computer-use agent built for Windows. Say (or type) what you want, "open Notepad and write a shopping list", "find the invoice from March", "turn on dark mode", and WINDOLIVE watches the screen, plans each step with the model you choose, and acts through UI Automation or the mouse and keyboard, while a safety gate asks before anything you cannot undo.
 
+- 🎙️ **Hold Ctrl+Space and talk.** A small app next to the clock listens while you hold the keys, and a bar at the top of the screen shows what it heard and every step it takes. No console window.
 - 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
 - 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
 - ⚡ **Acts while it thinks.** The planner writes one command per line, and each line runs the moment it is complete. Quick yes/no judgments go to a fast decision model.
@@ -35,7 +36,7 @@
 - 🔌 **MCP server.** Let Claude Code, Codex or Cursor drive Windows through the same safety gate (`windolive mcp`).
 - 🔒 **No telemetry.** Keys stay in your environment. Timing logs stay on your PC.
 
-> **Status: preview.** WINDOLIVE starts in **dry-run**: it plans every click and key and shows them, and touches nothing. Background and Guide modes are ready to try; Drive mode (the real mouse) is coming to the Windows client. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
+> **Status: early.** The first time you use it, WINDOLIVE asks whether it may use your mouse and keyboard. Say yes and it clicks and types for you; say no and it only shows each step it would take. Esc twice stops it at any moment. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
 
 ## Install
 
@@ -43,9 +44,9 @@
 
 Download **`Windolive-windows-x64.msi`** from the [latest release](https://github.com/mustafabushra/WINDOLIVE/releases/latest) and run it. It installs:
 
-- `windolive-windows`, the client, on your PATH
+- the **WINDOLIVE app** with its icon in the Start menu: it sits next to the clock, no console window
 - the WINDOLIVE brain with its own signed python.org Python (nothing else to install)
-- a **WINDOLIVE** entry in the Start menu
+- `windolive-windows`, the command line client, on your PATH
 
 **"Windows protected your PC" / "Unknown publisher"?** That is expected: the MSI is not code-signed yet, and Windows SmartScreen shows this for any new unsigned app. Click **More info**, then **Run anyway**. The installer is built by GitHub Actions straight from this repository's source ([release workflow](.github/workflows/release.yml)), with build provenance attestations.
 
@@ -74,6 +75,29 @@ Keep the checkout path short (like `C:\windolive`): the Rust build can hit Windo
 Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinned WiX 5).
 
 ## Quick start
+
+**1. Add a key for a model** (once). Open PowerShell and run one of these with your own key:
+
+```powershell
+setx OPENAI_API_KEY "sk-..."          # also turns on voice
+setx GEMINI_API_KEY "..."             # also turns on voice
+setx OPENROUTER_API_KEY "sk-or-..."   # any model; type your requests (no voice)
+```
+
+No key? Run a model on your own PC with [Ollama](https://ollama.com): `setx WINDOLIVE_PROVIDER "ollama:qwen3-vl:4b-instruct"`.
+
+**2. Start WINDOLIVE** from the Start menu. Its icon appears next to the clock (click the ^ arrow if you don't see it).
+
+**3. Hold Ctrl+Space, say what you want, let go.** For example: *"open Notepad and write a shopping list"*. The bar at the top of the screen shows what it heard and each step. Or click the icon and type your request.
+
+- The first time, it asks whether it may use your mouse and keyboard, and names every service that will see your screen. Nothing is sent before you agree.
+- It asks again before anything you cannot undo (sending, deleting, paying).
+- **Esc twice** stops everything. Moving your mouse or typing also takes over.
+- Right-click the icon to switch real control on or off, open the log, or quit.
+
+Voice uses the speech-to-text of the key you set (OpenAI, Gemini or DeepSeek). To pick another, set `WINDOLIVE_STT`, for example `setx WINDOLIVE_STT "openai:gpt-4o-mini-transcribe"`.
+
+### Command line
 
 **1. Try it with no key and no network.** The demo model is scripted and runs offline:
 
@@ -113,7 +137,7 @@ windolive-windows --private notepad --mode background --text "write a short shop
 | `dry-run` (default) | Plans every step and shows it. Clicks and types nothing. |
 | `background` | Acts inside the app named by `--private` through UI Automation. Your mouse and keyboard stay yours. |
 | `guide` | Explains, points and draws on screen. Never acts. |
-| `drive` | Real mouse and keyboard. Needs a consent screen the Windows client does not have yet, so it is refused for now. |
+| `drive` | Real mouse and keyboard. Turned on in the app (its one-time question, or right-click the icon); the command line refuses it. |
 
 The Python CLI also runs on Windows: `windolive run --provider fake:demo --decider local --text hi` (dry-run unless you pass `--live`).
 
@@ -206,8 +230,9 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 
 ## Roadmap
 
-- [ ] Drive mode (real mouse and keyboard) in the Windows client, with an in-app consent screen
-- [ ] Push-to-talk tray app with an on-screen companion
+- [x] Drive mode (real mouse and keyboard) in the Windows app, with a one-time consent
+- [x] Push-to-talk tray app (Ctrl+Space) with an on-screen bar
+- [ ] Speech-to-text on your own PC (no key needed for voice)
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
 
@@ -218,7 +243,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 **WINDOLIVE** وكيل ذكاء اصطناعي مفتوح المصدر لويندوز: تكلّمه أو تكتب له المهمة، فيشوف الشاشة ويخطط الخطوات وينفذها بنفسه داخل تطبيقاتك.
 
 - يشتغل مع أي نموذج: OpenAI و Claude و Gemini و OpenRouter و DeepSeek، أو نموذج محلي على جهازك عبر Ollama بدون إنترنت.
-- يبدأ بوضع التجربة (dry-run): يعرض كل نقرة وكتابة ولا ينفذ شي إلا إذا اخترت وضع ينفذ.
+- اضغط **Ctrl+Space** مع الاستمرار وقل وش تبي، وبعدين اترك الأزرار. شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
+- أول مرة يسألك: تسمح له يتحكم بالماوس والكيبورد؟ إذا قلت لا، يعرض لك الخطوات بس وما ينفذ شي.
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
 - يسألك قبل أي شي ما ينتهي إلغاؤه: الإرسال والحذف والدفع وكلمات المرور. ضغطتين على Esc توقف كل شي.
 
@@ -226,11 +252,16 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 إذا طلعت لك رسالة **"Windows protected your PC"** أو **"Unknown publisher"** فهذا طبيعي: البرنامج جديد وما عليه توقيع رقمي للحين، وويندوز يطلّع هالرسالة لأي برنامج جديد بدون توقيع. اضغط **More info** ثم **Run anyway**. الملف ينبني تلقائياً على GitHub من الكود اللي في هذا المستودع، وتقدر تتأكد منه بمقارنة ناتج `Get-FileHash` بالقيمة اللي في ملف `SHA256SUMS` في نفس الإصدار.
 
-بعد التثبيت جرّب:
+بعد التثبيت:
+
+1. افتح PowerShell وحط مفتاح نموذج مرة وحدة (مفتاح OpenAI أو Gemini يشغّل الصوت بعد):
 
 ```powershell
-windolive-windows --fake --text "show me a dry run"
+setx OPENAI_API_KEY "sk-..."
 ```
+
+2. شغّل **WINDOLIVE** من قائمة ابدأ، بتطلع أيقونته جنب الساعة.
+3. اضغط **Ctrl+Space** مع الاستمرار وتكلّم، أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
 
 إذا عجبك المشروع، نجمة ⭐ تساعد غيرك يلقاه.
 
