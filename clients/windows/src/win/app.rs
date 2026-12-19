@@ -854,18 +854,23 @@ fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
         }
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, rgb(240, 244, 250));
+        // Never an empty slice: its pointer is dangling, and DrawTextW reads
+        // it even for zero characters (the first start crashed here, painting
+        // the bar before it had anything to say).
         let mut text: Vec<u16> = text.encode_utf16().collect();
-        let mut area = RECT {
-            left: scaled(hwnd, 40),
-            right: rc.right - scaled(hwnd, 16),
-            ..rc
-        };
-        DrawTextW(
-            dc,
-            &mut text,
-            &mut area,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
+        if !text.is_empty() {
+            let mut area = RECT {
+                left: scaled(hwnd, 40),
+                right: rc.right - scaled(hwnd, 16),
+                ..rc
+            };
+            DrawTextW(
+                dc,
+                &mut text,
+                &mut area,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
         let _ = EndPaint(hwnd, &ps);
     }
     LRESULT(0)
