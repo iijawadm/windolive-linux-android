@@ -1499,6 +1499,15 @@ class Session:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(cfg.decider, cfg)
+                if getattr(cfg, "verifier", ""):
+                    # A fast vision model checks results and picks between
+                    # look-alike buttons; the safety gate keeps the decider.
+                    try:
+                        decider = get_decider(cfg.verifier, cfg)
+                    except Exception as exc:
+                        log(
+                            f"Live: verifier {redact(cfg.verifier)} unavailable ({type(exc).__name__}); using the decider"
+                        )
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(
                     ax,

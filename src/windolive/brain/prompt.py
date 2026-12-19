@@ -137,6 +137,17 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# The Windows app opens apps, folders and links itself (clients/windows/src/launch.rs).
+_WIN_START_LINE = (
+    "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+)
+_WIN_OPEN_LINES = """- Take the shortest way. To start or switch to an app write open "Name" (open "Chrome", open "Excel", open "Notepad"); to go to a website write open "https://..." (it opens in the user's browser); for a folder open "Downloads". Never click through the Start menu or the taskbar for that.
+- Inside an app, prefer its keyboard shortcuts to clicking menus: ctrl+l the address bar, ctrl+t a new tab, ctrl+f find, ctrl+s save, ctrl+n new."""
+WIN_OPEN_COMMAND_LINE = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (start or switch to an app, or open a folder: open "Chrome", open "Downloads")\n'
+)
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -286,6 +297,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if app_client and not guide and platform == "windows":
+        prompt = prompt.replace(_WIN_START_LINE, _WIN_OPEN_LINES).replace(
+            "wait MS ", WIN_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

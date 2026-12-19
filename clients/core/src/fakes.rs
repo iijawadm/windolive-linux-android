@@ -107,6 +107,8 @@ impl Accessibility for FakeAccessibility {
 /// that Windows cuts short; the fake then releases, as a real backend must.
 #[derive(Default)]
 pub struct FakeInput {
+    /// What `open` was asked for.
+    pub opened: Rc<RefCell<Vec<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     /// Every release, with what it let go of.
@@ -117,6 +119,10 @@ pub struct FakeInput {
 impl Input for FakeInput {
     fn name(&self) -> &'static str {
         "fake"
+    }
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        self.opened.borrow_mut().push(target.to_string());
+        Ok("open")
     }
     fn post(
         &mut self,
@@ -191,6 +197,7 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     /// The app the fake reports in front (full screen).
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -220,6 +227,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
         front: ax.front.clone(),
+        opened: input.opened.clone(),
     };
     (
         Backends {

@@ -41,8 +41,10 @@ Tools:
 - act(lines): run Windolive command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    open "Chrome"      open "https://adsmanager.facebook.com"      open "Downloads"
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Windolive locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  Take the shortest way: open "App" starts or switches to an app, open "https://..." goes straight to a site, and keyboard shortcuts (ctrl+l, ctrl+t, ctrl+f) beat clicking through menus.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).

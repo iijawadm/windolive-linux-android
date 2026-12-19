@@ -96,6 +96,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "ask_unknown_focus",
+        "verifier",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -220,6 +221,10 @@ class Config:
     # before risky steps"): the risk score decides such a press, and a
     # target named send, delete, pay or a chat composer's Return still asks.
     ask_unknown_focus: bool = True
+    # Live mode's checker: answers check() ("did that work?") from the screen
+    # and picks between similar buttons. "" = the decider. The Windows app
+    # names a fast vision model here, while the safety gate keeps the decider.
+    verifier: str = ""
     # First tier of the risk check: `press #N` on, or `type #N` of one plain
     # line into, an ordinary named text field of the accessibility table
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).

@@ -84,8 +84,11 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: true,
         url: "https://aistudio.google.com/apikey",
         models: &[
-            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (recommended)"),
-            ("gemini:gemini-4-argon", "Gemini 4 Argon (smartest, slower, costs more)"),
+            (
+                "gemini:gemini-4-argon",
+                "Gemini 4 Argon (recommended: plans the big jobs; Live does the quick ones)",
+            ),
+            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (faster, less careful)"),
             (
                 "gemini:gemini-3.5-flash-lite",
                 "Gemini 3.5 Flash-Lite (fastest, cheapest, makes more mistakes)",
@@ -507,6 +510,38 @@ pub struct Settings {
     /// slower behaviour). Off: only risky steps ask.
     #[serde(default)]
     pub careful: bool,
+    /// 0.7.0's split brain was applied once (see [`upgrade`]).
+    #[serde(default)]
+    pub split_brain: bool,
+}
+
+/// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
+/// Flash, picked by default in 0.5 and 0.6) becomes Gemini 4 Argon, which
+/// now plans only the big jobs while Live does the quick ones. A model the
+/// person chose on purpose stays. True when `settings` changed.
+pub fn upgrade(settings: &mut Settings) -> bool {
+    if settings.split_brain {
+        return false;
+    }
+    settings.split_brain = true;
+    if settings.model.as_deref() == Some("gemini:gemini-3.8-flash") {
+        settings.model = Some("gemini:gemini-4-argon".into());
+    }
+    true
+}
+
+/// The fast checker for Live (did that step work? which of these buttons?):
+/// a quick vision model of a company with a key. The safety gate keeps its
+/// own checker. None: Live uses the safety checker for this too.
+pub fn verifier(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    if set("GEMINI_API_KEY") || set("GOOGLE_API_KEY") {
+        return Some("gemini-decision");
+    }
+    if set("OPENAI_API_KEY") {
+        return Some("openai:gpt-6-luna");
+    }
+    None
 }
 
 impl Settings {
@@ -697,6 +732,7 @@ mod tests {
             welcomed: true,
             talk: Some("hold".into()),
             careful: true,
+            split_brain: true,
         }
         .save(&path)
         .unwrap();
@@ -797,15 +833,15 @@ mod tests {
     #[test]
     fn the_planner_is_the_chosen_model_or_the_best_with_a_key() {
         let gemini = env(&[("GEMINI_API_KEY", "g")]);
-        assert_eq!(planner(None, &gemini).as_deref(), Some("gemini:gemini-3.8-flash"));
+        assert_eq!(planner(None, &gemini).as_deref(), Some("gemini:gemini-4-argon"));
         assert_eq!(
-            planner(Some("gemini:gemini-4-argon"), &gemini).as_deref(),
-            Some("gemini:gemini-4-argon")
+            planner(Some("gemini:gemini-3.8-flash"), &gemini).as_deref(),
+            Some("gemini:gemini-3.8-flash")
         );
         // A chosen model whose company has no key falls back to one that has.
         assert_eq!(
             planner(Some("openai:gpt-6-luna"), &gemini).as_deref(),
-            Some("gemini:gemini-3.8-flash")
+            Some("gemini:gemini-4-argon")
         );
         let both = env(&[("GEMINI_API_KEY", "g"), ("OPENROUTER_API_KEY", "o")]);
         assert_eq!(
@@ -952,5 +988,24 @@ mod tests {
         );
         assert_eq!(g.chunk(&quiet, true, t0 + BARGE_IN_HOLD * 2), Mic::Drop);
         assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
+    }
+    #[test]
+    fn the_split_brain_upgrade_moves_only_the_old_default() {
+        let mut old = Settings {
+            model: Some("gemini:gemini-3.8-flash".into()),
+            ..Settings::default()
+        };
+        assert!(upgrade(&mut old));
+        assert_eq!(old.model.as_deref(), Some("gemini:gemini-4-argon"));
+        assert!(!upgrade(&mut old), "once");
+        let mut chosen = Settings {
+            model: Some("gemini:gemini-3.5-flash-lite".into()),
+            ..Settings::default()
+        };
+        upgrade(&mut chosen);
+        assert_eq!(chosen.model.as_deref(), Some("gemini:gemini-3.5-flash-lite"));
+        let gemini = |n: &str| (n == "GEMINI_API_KEY").then(|| "AIza-test-key-1234567890".to_string());
+        assert_eq!(verifier(&gemini), Some("gemini-decision"));
+        assert_eq!(verifier(&|_: &str| None), None);
     }
 }

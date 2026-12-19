@@ -189,7 +189,7 @@ if ($Started -notmatch "a Google Gemini key was saved") { throw "Save did not ke
 if (-not (Test-Path -LiteralPath $Keys)) { throw "no saved keys at $Keys" }
 if ([IO.File]::ReadAllText($Keys) -match [regex]::Escape($FakeKey.Substring(0, 12))) { throw "the key is in clear at $Keys" }
 if ($Started -match [regex]::Escape($FakeKey)) { throw "the key is in the log" }
-if ($Started -notmatch "planner: gemini:gemini-3.8-flash") { throw "the brain did not get the Gemini planner:`n$Started" }
+if ($Started -notmatch "planner: gemini:gemini-4-argon") { throw "the brain did not get the Gemini planner:`n$Started" }
 if ($Started -notmatch "bar: (No microphone|Listening)") { throw "the talk shortcut did nothing:`n$Started" }
 if (-not $SecondExited) { throw "a second start did not hand over to the running app" }
 if (-not $Reopened) { throw "a second start did not open Settings in the running app" }

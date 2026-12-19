@@ -406,6 +406,16 @@ fn start() -> Result<(), String> {
             SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
         }
         let settings = settings_window(instance, font)?;
+        // 0.7.0, once: the planner becomes the strong model (split brain).
+        if let Some(path) = settings_path() {
+            let mut saved = Settings::load(&path);
+            if path.is_file() && app::upgrade(&mut saved) {
+                log(&format!("settings: split brain, planner {:?}", saved.model));
+                if let Err(e) = saved.save(&path) {
+                    log(&e);
+                }
+            }
+        }
         let chosen = load_settings().hotkey;
         let hotkey = register_hotkey(main, chosen.as_deref());
         let (jobs, rx) = channel();
@@ -1325,6 +1335,10 @@ fn ensure_brain<'a>(
         }
         let (name, value) = app::ask_unknown_focus(&load_settings());
         extra.push((name.to_string(), value.to_string()));
+        if let Some(spec) = app::verifier(&all) {
+            log(&format!("live checker: {spec}"));
+            extra.push(("WINDOLIVE_VERIFIER".to_string(), spec.to_string()));
+        }
         if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
             log(&format!("planner: {spec}"));
             extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
