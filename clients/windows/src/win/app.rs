@@ -37,7 +37,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_SPACE,
+    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_CONTROL,
+    VK_MENU, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
@@ -686,12 +687,28 @@ fn talk_start(hwnd: HWND) {
 }
 
 fn talk_tick(hwnd: HWND) {
+    // Recording lasts until every key of the shortcut is up. A request sent
+    // while Ctrl is still down tells the brain Ctrl is held, and its first
+    // "press space" would then be Ctrl+Space: the app's own shortcut.
     // SAFETY: reads the key state.
-    let held = unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) } as u16 & 0x8000 != 0;
+    let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
+    let space = down(VK_SPACE.0);
+    let held = space || down(VK_CONTROL.0) || down(VK_MENU.0);
+    // Speech ends when Space goes up; a modifier still down only delays the send.
+    UI.with(|ui| {
+        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut()) {
+            if !space && !rec.space_up {
+                rec.space_up = true;
+                rec.stop_capture();
+            }
+        }
+    });
     let finished = UI.with(|ui| {
         let mut ui = ui.borrow_mut();
         let rec = ui.as_mut()?.recorder.as_mut()?;
-        rec.poll();
+        if !rec.space_up {
+            rec.poll();
+        }
         let too_long = rec.started.elapsed() >= Duration::from_millis(app::MAX_SPEECH_MS);
         if held && !too_long {
             return None;
@@ -1045,6 +1062,8 @@ struct Recorder {
     queue: VecDeque<(Box<WAVEHDR>, Vec<u8>)>,
     pcm: Vec<u8>,
     started: Instant,
+    /// Space went up: speech is over, the send waits for Ctrl and Alt.
+    space_up: bool,
 }
 
 const BUFFERS: usize = 10;
@@ -1071,6 +1090,7 @@ impl Recorder {
             handle,
             queue: VecDeque::new(),
             pcm: Vec::new(),
+            space_up: false,
             started: Instant::now(),
         };
         for _ in 0..BUFFERS {
@@ -1124,13 +1144,18 @@ impl Recorder {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    /// Stops recording and keeps what was heard. Safe to call again.
+    fn stop_capture(&mut self) {
         // SAFETY: stops the device; reset returns every queued buffer as done.
         unsafe {
             waveInStop(self.handle);
             waveInReset(self.handle);
         }
         self.take(false);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.stop_capture();
         std::mem::take(&mut self.pcm)
     }
 }
