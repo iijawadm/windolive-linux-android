@@ -1,6 +1,7 @@
-# On a v* tag: build the Windows installer, then a DRAFT release with it,
-# SHA256SUMS, an SBOM and build provenance attestations. Never publishes: a
-# maintainer reads the draft and publishes it.
+# On a v* tag, or when a release is published from the GitHub page: build the
+# Windows installer and attach it to the release with SHA256SUMS, an SBOM and
+# build provenance attestations. A pushed tag makes a DRAFT release that a
+# maintainer publishes; a release published from the page gets the files added.
 #   WINDOLIVE-windows-x64.msi   clients/windows/packaging/build-msi.ps1 (bundles the
 #                               pinned python.org embeddable Python, signed by the PSF)
 name: Release
@@ -8,6 +9,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -125,7 +128,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # Uploads only into a draft: a release that is already published is never changed.
+        # A pushed tag gets a draft. A release published from the GitHub page
+        # (event: release) gets the files added to it.
         # The notes are docs/release-notes/<tag>.md when the tree has it (written
         # for the release), else GitHub's generated list of merged pull requests.
         run: |
@@ -137,6 +141,9 @@ jobs:
               gh release upload "$TAG" dist/* --clobber
               if [ -f "$notes" ]; then gh release edit "$TAG" --notes-file "$notes"; fi
               ;;
-            none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "Windolive $TAG" ;;
-            *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
+            none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "WINDOLIVE $TAG" ;;
+            *)
+              if [ "$GITHUB_EVENT_NAME" = release ]; then gh release upload "$TAG" dist/* --clobber
+              else echo "::error::$TAG is already published; not uploading"; exit 1; fi
+              ;;
           esac
