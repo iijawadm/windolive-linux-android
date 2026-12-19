@@ -44,3 +44,20 @@ def test_a_risky_score_still_asks_when_turned_off():
 def test_the_setting_is_read_from_the_environment(monkeypatch):
     monkeypatch.setenv("WINDOLIVE_ASK_UNKNOWN_FOCUS", "false")
     assert load_config().ask_unknown_focus is False
+
+
+def test_return_after_typing_into_an_unknown_field_still_asks():
+    # Field report: a misheard request was typed into the chat app that had
+    # focus and sent. Typing alone is fine; the Return that sends it asks.
+    gate = SafetyGate(FakeDecider({"risk": 1}), platform="windows", live=True, ask_unknown_focus=False)
+    gate.typed_line = "=chatgpt"
+    v = asyncio.run(gate.assess(parse_line("press return"), None, "Task: x"))
+    assert v.action == "confirm" and "focused element is unknown" in v.reason
+    for line in [r'type "=chatgpt\n"']:
+        gate.typed_line = ""
+        v = asyncio.run(gate.assess(parse_line(line), None, "Task: x"))
+        assert v.action == "confirm", line
+    # A field the agent clicked first is known: its Return runs.
+    gate.typed_line = "weather"
+    v = asyncio.run(gate.assess(parse_line("press return"), None, "Task: x", under='edit "Search"'))
+    assert v.action == "allow", v.reason

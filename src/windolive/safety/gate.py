@@ -2198,7 +2198,11 @@ class SafetyGate:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
-            unknown = self.ask_unknown_focus
+            # Off ("ask only before risky steps"), Return still asks after
+            # text was typed into a field nobody named: that is how a
+            # misheard request ends up sent in whatever chat had focus.
+            sends_typed = presses_return(cmd) and (bool(self.typed_line.strip()) or self.typed_overflow)
+            unknown = self.ask_unknown_focus or sends_typed
             if unknown and not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
             if not floor and presses_return(cmd):
