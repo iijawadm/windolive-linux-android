@@ -242,9 +242,14 @@ pub fn right_to_left(text: &str) -> bool {
 }
 
 /// The first window's text: where the app lives and how to use it.
-pub fn welcome(hotkey: &str) -> String {
+pub fn welcome(hotkey: &str, live: bool) -> String {
     let talk = if hotkey.is_empty() {
         "Click the Windolive icon and type what you want done.".to_string()
+    } else if live {
+        format!(
+            "Press {hotkey} once and just talk: Windolive answers out loud and works on the PC while you watch. \
+Press {hotkey} again to end. Or click the icon and type."
+        )
     } else {
         format!("Hold {hotkey}, say what you want done, then let go. Or click the icon and type it.")
     };
@@ -339,6 +344,114 @@ pub fn voice_ready(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(STT_ENV).is_some_and(|v| !v.trim().is_empty() && v.trim() != "off") || speech_service(env).is_some()
 }
 
+/// How long `bytes` of PCM16 mono at [`SAMPLE_RATE`] play.
+pub fn pcm_duration(bytes: usize) -> std::time::Duration {
+    std::time::Duration::from_micros((bytes / 2) as u64 * 1_000_000 / SAMPLE_RATE as u64)
+}
+
+/// Loud enough to be the person talking over the agent, not the agent's
+/// own voice coming back from the speakers (PCM16 RMS).
+pub const BARGE_IN_RMS: f64 = 2600.0;
+
+/// How long the microphone stays open after the person broke in.
+pub const BARGE_IN_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+pub fn rms(pcm: &[u8]) -> f64 {
+    let n = pcm.len() / 2;
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: f64 = pcm
+        .chunks_exact(2)
+        .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])).powi(2))
+        .sum();
+    (sum / n as f64).sqrt()
+}
+
+/// What the microphone sends while Live is on. Without echo cancelling the
+/// speakers would answer themselves, so while the agent talks only a loud
+/// voice gets through (and opens the microphone for a moment); otherwise
+/// everything is sent.
+#[derive(Debug, Default)]
+pub struct MicGate {
+    open_until: Option<std::time::Instant>,
+}
+
+/// What to do with one chunk of microphone audio.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mic {
+    Send,
+    /// The person talked over the agent: stop its voice, then send.
+    BargeIn,
+    Drop,
+}
+
+impl MicGate {
+    pub fn chunk(&mut self, pcm: &[u8], agent_talking: bool, now: std::time::Instant) -> Mic {
+        if !agent_talking {
+            return Mic::Send;
+        }
+        if self.open_until.is_some_and(|t| now < t) {
+            return Mic::Send;
+        }
+        if rms(pcm) >= BARGE_IN_RMS {
+            self.open_until = Some(now + BARGE_IN_HOLD);
+            return Mic::BargeIn;
+        }
+        Mic::Drop
+    }
+}
+
+/// The shortcut's two ways of talking, as Settings lists them.
+pub const TALK_CHOICES: [(&str, &str); 2] = [
+    ("live", "Live conversation: press once, talk, press again to end"),
+    ("hold", "Push to talk: hold the shortcut while you speak"),
+];
+
+/// How the shortcut works now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Talk {
+    /// A Live conversation with this live model (`None`: the brain's default).
+    Live(Option<String>),
+    Hold,
+}
+
+/// The live model a key allows: Gemini Live first, then OpenAI Realtime.
+pub fn live_provider(env: &dyn Fn(&str) -> Option<String>) -> Option<Option<String>> {
+    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    if set("GEMINI_API_KEY") || set("GOOGLE_API_KEY") {
+        return Some(None); // the brain's default: Gemini Live, with fallbacks
+    }
+    if set("OPENAI_API_KEY") {
+        return Some(Some("openai-realtime".into()));
+    }
+    None
+}
+
+/// Live unless the person chose push to talk, or no key can run Live.
+pub fn talk(settings: &Settings, env: &dyn Fn(&str) -> Option<String>) -> Talk {
+    if settings.talk.as_deref() == Some("hold") {
+        return Talk::Hold;
+    }
+    live_provider(env).map_or(Talk::Hold, Talk::Live)
+}
+
+/// Said when Live is chosen but no key can run it.
+pub const NO_LIVE: &str = "Live conversation needs a Gemini or OpenAI key. Add one in Settings.";
+
+/// The brain's setting for Enter or Space with an unknown target.
+pub fn ask_unknown_focus(settings: &Settings) -> (&'static str, &'static str) {
+    (
+        "WINDOLIVE_ASK_UNKNOWN_FOCUS",
+        if settings.careful { "true" } else { "false" },
+    )
+}
+
+/// The bar while Live is on.
+pub fn live_bar(hotkey: &str) -> String {
+    format!("Live: I'm listening. Talk to me. ({hotkey} or Esc twice to end)")
+}
+
 /// Keys the brain's planner can use. None set (and no planner named):
 /// nothing can plan, so the app says how to add one before the first task.
 pub const MODEL_KEYS: [&str; 9] = [
@@ -386,6 +499,14 @@ pub struct Settings {
     /// Settings was saved once: it no longer opens by itself at start.
     #[serde(default)]
     pub welcomed: bool,
+    /// How the shortcut talks ([`TALK_CHOICES`]); None: Live when a key
+    /// for a live model is there.
+    #[serde(default)]
+    pub talk: Option<String>,
+    /// Ask before every Enter or Space whose target is unknown (the old,
+    /// slower behaviour). Off: only risky steps ask.
+    #[serde(default)]
+    pub careful: bool,
 }
 
 impl Settings {
@@ -425,7 +546,9 @@ pub fn overlay_line(progress: &str) -> Option<String> {
             "No speech heard. Is the mic on? (Windows Settings > Privacy > Microphone)".to_string()
         }
         "error" => rest.to_string(),
-        "say" => rest.to_string(),
+        "say" | "agent" => rest.to_string(),
+        "you" => format!("You: {rest}"),
+        "live" => return None,
         k if k.starts_with("step ") => {
             let mut s = rest.to_string();
             if let Some(first) = s.get(..1) {
@@ -572,6 +695,8 @@ mod tests {
             hotkey: Some("F9".into()),
             model: Some("gemini:gemini-4-argon".into()),
             welcomed: true,
+            talk: Some("hold".into()),
+            careful: true,
         }
         .save(&path)
         .unwrap();
@@ -663,9 +788,10 @@ mod tests {
         assert_eq!(labels(hotkey_order(None)), ["Ctrl+Space", "Ctrl+Alt+Space", "F9"]);
         assert_eq!(labels(hotkey_order(Some("F9"))), ["F9", "Ctrl+Space", "Ctrl+Alt+Space"]);
         assert_eq!(labels(hotkey_order(Some("nope"))).len(), 3);
-        assert!(welcome("F9").contains("Hold F9"));
-        assert!(welcome("").contains("click the icon") || welcome("").contains("Click the Windolive icon"));
-        assert!(welcome("Ctrl+Space").contains("^"));
+        assert!(welcome("F9", false).contains("Hold F9"));
+        assert!(welcome("F9", true).contains("Press F9 once"));
+        assert!(welcome("", true).contains("Click the Windolive icon"));
+        assert!(welcome("Ctrl+Space", false).contains("^"));
     }
 
     #[test]
@@ -759,5 +885,72 @@ mod tests {
         let png = ico_image(ICON, 30).unwrap();
         assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 32);
         assert_eq!(ico_image(b"not an icon", 16), None);
+    }
+    #[test]
+    fn live_is_the_default_when_a_key_can_run_it() {
+        let none = |_: &str| None;
+        let gemini = |n: &str| (n == "GEMINI_API_KEY").then(|| "AIza-test-key-1234567890".to_string());
+        let openai = |n: &str| (n == "OPENAI_API_KEY").then(|| "sk-test-key-1234567890".to_string());
+        let s = Settings::default();
+        assert_eq!(talk(&s, &gemini), Talk::Live(None));
+        assert_eq!(talk(&s, &openai), Talk::Live(Some("openai-realtime".into())));
+        assert_eq!(talk(&s, &none), Talk::Hold, "no live key: push to talk");
+        let hold = Settings {
+            talk: Some("hold".into()),
+            ..Settings::default()
+        };
+        assert_eq!(talk(&hold, &gemini), Talk::Hold, "the person's choice wins");
+    }
+
+    #[test]
+    fn only_risky_steps_ask_unless_careful() {
+        assert_eq!(ask_unknown_focus(&Settings::default()).1, "false");
+        let careful = Settings {
+            careful: true,
+            ..Settings::default()
+        };
+        assert_eq!(ask_unknown_focus(&careful).1, "true");
+    }
+
+    #[test]
+    fn the_conversation_shows_on_the_bar() {
+        assert_eq!(overlay_line("you: open notepad").as_deref(), Some("You: open notepad"));
+        assert_eq!(
+            overlay_line("agent: Opening Notepad").as_deref(),
+            Some("Opening Notepad")
+        );
+        assert_eq!(overlay_line("live: on"), None);
+    }
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let dir = std::env::temp_dir().join(format!("wl-settings-{}", std::process::id()));
+        let path = dir.join("app.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"drive":true,"welcomed":true}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.drive, s.talk, s.careful), (Some(true), None, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agents_own_voice_does_not_answer_itself() {
+        let t0 = std::time::Instant::now();
+        let quiet: Vec<u8> = std::iter::repeat_n(500i16.to_le_bytes(), 2400).flatten().collect();
+        let loud: Vec<u8> = (0..2400)
+            .flat_map(|i| (if i % 2 == 0 { 9000i16 } else { -9000 }).to_le_bytes())
+            .collect();
+        let mut g = MicGate::default();
+        assert_eq!(g.chunk(&quiet, false, t0), Mic::Send, "the agent is quiet: all of it");
+        assert_eq!(g.chunk(&quiet, true, t0), Mic::Drop, "its echo stays out");
+        assert_eq!(g.chunk(&loud, true, t0), Mic::BargeIn);
+        let later = t0 + std::time::Duration::from_millis(500);
+        assert_eq!(
+            g.chunk(&quiet, true, later),
+            Mic::Send,
+            "open for the rest of the sentence"
+        );
+        assert_eq!(g.chunk(&quiet, true, t0 + BARGE_IN_HOLD * 2), Mic::Drop);
+        assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
     }
 }

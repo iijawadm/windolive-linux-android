@@ -95,6 +95,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "ask_unknown_focus",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -214,6 +215,11 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
+    # Space or Return with no named focus asks first (the gate cannot tell a
+    # search field from a Send button). False (the Windows app's "ask only
+    # before risky steps"): the risk score decides such a press, and a
+    # target named send, delete, pay or a chat composer's Return still asks.
+    ask_unknown_focus: bool = True
     # First tier of the risk check: `press #N` on, or `type #N` of one plain
     # line into, an ordinary named text field of the accessibility table
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).

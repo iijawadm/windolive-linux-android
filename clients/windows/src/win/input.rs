@@ -244,6 +244,22 @@ impl WinInput {
                 owned_by(front, target),
             )?;
         }
+        // Full screen: the pointer glides where it goes, so the person sees
+        // it move. Private mode keeps the exact path checked above.
+        let glided;
+        let events = if target.is_none() {
+            let mut cursor = POINT::default();
+            // SAFETY: a plain read.
+            let ok = unsafe { GetCursorPos(&mut cursor) }.is_ok();
+            glided = if ok {
+                keys::glide(events, (cursor.x as f64, cursor.y as f64))
+            } else {
+                events.to_vec()
+            };
+            &glided[..]
+        } else {
+            events
+        };
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_batch(front_layout);
         // Checked again before each typed character after the first (#939

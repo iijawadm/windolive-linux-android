@@ -52,6 +52,7 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+Answer in the language the user speaks (Arabic when they speak Arabic). Work in a loop: act, look at the new screen, check the result, and correct a wrong step yourself until the goal is reached. For a long job (many steps, reading and comparing numbers, writing a report), delegate it with task and tell the user in a few words that you are on it.
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12

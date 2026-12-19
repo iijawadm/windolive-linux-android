@@ -159,7 +159,15 @@ pub struct Client<T: Transport> {
     confirmer: Option<Confirmer>,
     /// Sequence number of the push-to-talk audio chunks sent.
     audio_seq: u32,
+    /// Plays the agent's voice in Live mode (the app's speaker). `None` in
+    /// the call: drop what is still queued (the user talked over it).
+    voice: Option<VoiceSink>,
+    /// Live mode is on (the brain said so).
+    pub live: bool,
 }
+
+/// Takes the agent's voice (PCM16 24 kHz mono); `None` flushes it.
+pub type VoiceSink = Box<dyn FnMut(Option<&[u8]>)>;
 
 /// Shows a confirmation's summary to the person; true when they approve.
 pub type Confirmer = Box<dyn FnMut(&str) -> bool>;
@@ -197,6 +205,8 @@ impl<T: Transport> Client<T> {
             refusals: Vec::new(),
             confirmer: None,
             audio_seq: 0,
+            voice: None,
+            live: false,
         }
     }
 
@@ -321,6 +331,42 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
+    /// Live mode: one chunk of the microphone (PCM16 24 kHz mono), sent as
+    /// it is heard. The brain's live model decides when the user is done.
+    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.len() % 2 != 0 {
+            return Err("audio must be whole PCM16 samples".into());
+        }
+        for chunk in pcm.chunks(AUDIO_CHUNK_BYTES) {
+            self.audio_seq = self.audio_seq.wrapping_add(1);
+            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
+            self.t.send_binary(frame)?;
+        }
+        Ok(())
+    }
+
+    /// Start Live mode: a two-way voice conversation with a live model
+    /// (`None`: the brain's default). `speak`: the agent answers out loud.
+    pub fn live_start(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        self.send(ev::LIVE_START, &json!({ "provider": provider, "speak": speak }))
+    }
+
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.flush_voice();
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Where the agent's voice goes from now on (the app's speaker).
+    pub fn set_voice(&mut self, sink: VoiceSink) {
+        self.voice = Some(sink);
+    }
+
+    fn flush_voice(&mut self) {
+        if let Some(v) = self.voice.as_mut() {
+            v(None);
+        }
+    }
+
     /// Who answers `confirm.request` from now on (the app's dialog).
     pub fn set_confirmer(&mut self, confirmer: Confirmer) {
         self.confirmer = Some(confirmer);
@@ -435,7 +481,16 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                // The agent's voice; anything else from the brain is ignored.
+                // After Esc twice nothing more is played.
+                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b) {
+                    if let (Some(v), false) = (self.voice.as_mut(), self.stopped) {
+                        v(Some(pcm));
+                    }
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -508,7 +563,22 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(l) => {
+                self.live = l.on;
+                if !l.on {
+                    self.flush_voice();
+                }
+                if let Some(e) = &l.error {
+                    self.log.push(format!("live: {e}"));
+                }
+            }
+            BrainEvent::LiveActivity(a) => {
+                // The user talked over the agent: stop its voice now.
+                if a.interrupted {
+                    self.flush_voice();
+                }
+            }
+            BrainEvent::LiveTranscript(_) | BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -796,6 +866,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.flush_voice();
                 NackScope::Escape
             }
         };

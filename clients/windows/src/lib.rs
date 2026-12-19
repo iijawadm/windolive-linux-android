@@ -168,6 +168,31 @@ pub fn run_on_desktop(
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
+/// A Live conversation with the real backends (the app's Live mode): as
+/// [`run_on_desktop`], with the microphone and speaker in `live`.
+#[cfg(windows)]
+pub fn live_on_desktop(
+    a: &Args,
+    owner_token: Option<String>,
+    gate: Gate,
+    confirmer: Option<windolive_client_core::session::Confirmer>,
+    progress: Option<Box<dyn FnMut(String)>>,
+    live: runner::LiveHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let backends = win::backends(None, false)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        target: FAKE_TARGET,
+        user_events: Box::new(move || monitor.drain()),
+        consent: Some(gate),
+        owner_token,
+        confirmer,
+        progress,
+    };
+    runner::run_live(CLIENT_NAME, a, backends, hooks, live, output)
+}
+
 #[cfg(not(windows))]
 fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {

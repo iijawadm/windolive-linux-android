@@ -2,6 +2,7 @@
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
 pub mod app;
+pub mod audio;
 pub mod ax;
 pub mod capture;
 pub mod input;

@@ -1116,3 +1116,51 @@ fn an_esc_in_the_dialog_still_counts_toward_esc_twice() {
     assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
     assert!(c.stopped());
 }
+
+#[test]
+fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _h) = session(Mode::Drive, false);
+    let played: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let sink = played.clone();
+    c.set_voice(Box::new(move |pcm: Option<&[u8]>| {
+        sink.borrow_mut().push(pcm.map(<[u8]>::len))
+    }));
+    c.live_start(None, true).unwrap();
+    let start = brain.expect("live.start");
+    assert_eq!(start["speak"], json!(true));
+    assert!(!c.live);
+    brain.say(
+        "live.state",
+        json!({"on": true, "provider": "fake", "audio_rate": 24000}),
+    );
+    c.pump(T).unwrap();
+    assert!(c.live);
+    // 150 ms of microphone: two frames, no end of speech (the live model decides).
+    c.send_audio_chunk(&vec![0u8; 7200]).unwrap();
+    assert_eq!(brain.expect("media")["kind"], json!(2));
+    assert_eq!(brain.expect("media")["kind"], json!(2));
+    assert!(brain.idle(), "no input.audio.end in Live");
+    // The agent's voice reaches the speaker.
+    let voice = media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1u8; 960]);
+    brain.0.send_binary(voice.clone()).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(*played.borrow(), vec![Some(960)]);
+    // The person talked over it: what is queued stops now.
+    brain.say(
+        "live.activity",
+        json!({"who": "agent", "active": false, "interrupted": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(played.borrow().last(), Some(&None));
+    let transcript = json!({"role": "user", "text": "افتح المفكرة", "final": true});
+    brain.say("live.transcript", transcript);
+    let e = c.pump(T).unwrap();
+    assert!(matches!(e, Some(BrainEvent::LiveTranscript(t)) if t.done && t.text == "افتح المفكرة"));
+    c.live_stop().unwrap();
+    brain.expect("live.stop");
+    brain.say("live.state", json!({"on": false, "provider": "fake"}));
+    c.pump(T).unwrap();
+    assert!(!c.live);
+}

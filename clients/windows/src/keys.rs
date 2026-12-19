@@ -282,6 +282,50 @@ impl<'a> TypingWatch<'a> {
     }
 }
 
+/// Steps of a visible pointer glide, and the pause after each (about 0.2 s).
+pub const GLIDE_STEPS: usize = 14;
+pub const GLIDE_STEP_MS: u64 = 12;
+
+/// The pointer glides to each spot instead of jumping, so the person sees
+/// where the agent is going (as a person moves a mouse). Each move becomes
+/// a short eased path from where the pointer was; a move of a few pixels,
+/// and a drag (button held), stay as they are.
+pub fn glide(events: &[PlannedEvent], from: (f64, f64)) -> Vec<PlannedEvent> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut at = from;
+    let mut pressed = false;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                let (dx, dy) = (x - at.0, y - at.1);
+                if !pressed && dx.hypot(dy) > 8.0 {
+                    for i in 1..GLIDE_STEPS {
+                        let t = i as f64 / GLIDE_STEPS as f64;
+                        let ease = 1.0 - (1.0 - t).powi(3);
+                        out.push(PlannedEvent::MouseMove {
+                            x: (at.0 + dx * ease).round(),
+                            y: (at.1 + dy * ease).round(),
+                        });
+                        out.push(PlannedEvent::Sleep { ms: GLIDE_STEP_MS });
+                    }
+                }
+                out.push(e.clone());
+                at = (*x, *y);
+            }
+            PlannedEvent::MouseDown { .. } => {
+                pressed = true;
+                out.push(e.clone());
+            }
+            PlannedEvent::MouseUp { .. } => {
+                pressed = false;
+                out.push(e.clone());
+            }
+            _ => out.push(e.clone()),
+        }
+    }
+    out
+}
+
 /// One SendInput INPUT record, before it becomes the Win32 struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
@@ -1446,5 +1490,35 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+    #[test]
+    fn the_pointer_glides_to_a_click_but_not_while_dragging() {
+        let click = [
+            PlannedEvent::MouseMove { x: 500.0, y: 300.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let out = glide(&click, (100.0, 100.0));
+        let moves: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves.len(), GLIDE_STEPS);
+        assert_eq!(*moves.last().unwrap(), (500.0, 300.0), "ends exactly on the spot");
+        assert!(moves.windows(2).all(|w| w[1].0 >= w[0].0), "always toward it");
+        assert!(matches!(out[out.len() - 2], PlannedEvent::MouseDown { .. }));
+        // Already there: no glide. A drag: the held move stays one move.
+        assert_eq!(glide(&click, (500.0, 300.0)), click.to_vec());
+        let drag = [
+            PlannedEvent::MouseMove { x: 10.0, y: 10.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 400.0, y: 10.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let out = glide(&drag, (10.0, 10.0));
+        assert_eq!(out, drag.to_vec());
     }
 }

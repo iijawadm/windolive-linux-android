@@ -79,6 +79,8 @@ const ID_S_DRIVE: i32 = 205;
 const ID_S_HOTKEY: i32 = 206;
 const ID_S_LOGIN: i32 = 207;
 const ID_S_INTRO: i32 = 208;
+const ID_S_TALK: i32 = 209;
+const ID_S_CAREFUL: i32 = 210;
 
 const TITLE: PCWSTR = w!("Windolive");
 
@@ -95,6 +97,10 @@ enum Tone {
 static BAR: Mutex<(String, Tone)> = Mutex::new((String::new(), Tone::Working));
 /// A task runs (the worker owns it).
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// A Live conversation is on (the worker runs it).
+static LIVE_ON: AtomicBool = AtomicBool::new(false);
+/// The person pressed the shortcut again: end the Live conversation.
+static LIVE_STOP: AtomicBool = AtomicBool::new(false);
 /// The process id of the brain this app started (0: none).
 static BRAIN_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The UI thread's main window, for the worker's posts.
@@ -109,6 +115,8 @@ enum Job {
     /// Keys or the model changed in Settings: start the brain again with them.
     Restart,
     Run(Request, bool),
+    /// A Live conversation with this live model; `bool`: real control.
+    Live(Option<String>, bool),
 }
 
 struct Ui {
@@ -793,6 +801,38 @@ fn talk_start(hwnd: HWND) {
     }
 }
 
+/// Start a Live conversation (the shortcut, in Live mode).
+fn live_start(provider: Option<String>) {
+    if BUSY.load(Ordering::SeqCst) {
+        show(
+            "Still working on the last task. Press Esc twice to stop it.",
+            Tone::Problem,
+        );
+        hide_later(4000);
+        return;
+    }
+    if load_settings().drive.is_none() {
+        show("First choose in Settings, then press the keys again.", Tone::Problem);
+        hide_later(8000);
+        show_settings();
+        return;
+    }
+    let drive = drive_allowed();
+    BUSY.store(true, Ordering::SeqCst);
+    LIVE_STOP.store(false, Ordering::SeqCst);
+    LIVE_ON.store(true, Ordering::SeqCst);
+    show("Connecting the live conversation…", Tone::Listening);
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            // SAFETY: a timer on our own window.
+            unsafe {
+                let _ = KillTimer(Some(ui.main), TIMER_HIDE);
+            }
+            let _ = ui.jobs.send(Job::Live(provider, drive));
+        }
+    });
+}
+
 fn talk_tick(hwnd: HWND) {
     // Recording lasts until every key of the shortcut is up. A request sent
     // while Ctrl is still down tells the brain Ctrl is held, and its first
@@ -871,9 +911,18 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
     let taskbar_created = UI.with(|ui| ui.borrow().as_ref().map(|u| u.taskbar_created));
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+            if LIVE_ON.load(Ordering::SeqCst) {
+                // Pressed again: end the conversation.
+                LIVE_STOP.store(true, Ordering::SeqCst);
+                show("Ending the conversation…", Tone::Working);
+                return LRESULT(0);
+            }
+            let talk = with_env(|e| app::talk(&load_settings(), e));
             let recording = UI.with(|ui| ui.borrow().as_ref().is_some_and(|u| u.recorder.is_some()));
-            if !recording {
-                talk_start(hwnd);
+            match talk {
+                app::Talk::Live(provider) => live_start(provider),
+                app::Talk::Hold if !recording => talk_start(hwnd),
+                app::Talk::Hold => {}
             }
             LRESULT(0)
         }
@@ -1099,6 +1148,31 @@ fn worker(rx: Receiver<Job>) {
                 continue;
             }
             Job::Run(request, drive) => (request, drive),
+            Job::Live(provider, drive) => {
+                let result = ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive));
+                LIVE_ON.store(false, Ordering::SeqCst);
+                if let Err(e) = &result {
+                    log(&format!("error: {e}"));
+                    if let Some(b) = brain.as_mut().and_then(|b| b.started.as_mut())
+                        && let Some(why) = b.exited()
+                    {
+                        log(&why);
+                        brain = None;
+                    }
+                }
+                let (text, tone) = match &result {
+                    Ok(()) => ("Conversation ended".to_string(), Tone::Done),
+                    Err(e) => (app::fit(e.lines().next().unwrap_or("Live mode stopped")), Tone::Problem),
+                };
+                show(&text, tone);
+                if let Some(&main) = MAIN.get() {
+                    // SAFETY: posting to our own window.
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(main as _)), WM_DONE, WPARAM(0), LPARAM(0));
+                    }
+                }
+                continue;
+            }
         };
         let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
             let a = app::args(&ensured.url, request, drive);
@@ -1150,6 +1224,84 @@ fn worker(rx: Receiver<Job>) {
     }
 }
 
+/// One Live conversation on the worker thread: the microphone streams to
+/// the brain's live model, its voice plays on the speakers, the bar shows
+/// the conversation, and real control follows the Settings choice.
+fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
+    use std::rc::Rc;
+    let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
+    a.text = None;
+    let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
+    let confirmer: windolive_client_core::session::Confirmer = Box::new(|summary: &str| {
+        yes(
+            &format!("Windolive wants to: {summary}\n\nAllow this step?"),
+            MB_ICONWARNING,
+        )
+    });
+    let hotkey = hotkey_label().to_string();
+    let progress: Box<dyn FnMut(String)> = Box::new(move |line: String| {
+        log(&line);
+        if line == "live: on" {
+            show(&app::live_bar(&hotkey), Tone::Listening);
+        } else if let Some(text) = app::overlay_line(&line) {
+            let tone = if line.starts_with("error:") {
+                Tone::Problem
+            } else {
+                Tone::Working
+            };
+            show(&text, tone);
+        }
+    });
+    let player = match super::audio::Player::open() {
+        Ok(p) => Some(Rc::new(RefCell::new(p))),
+        Err(e) => {
+            log(&e);
+            None
+        }
+    };
+    let mut recorder = Recorder::start()?;
+    let speaker = player.clone();
+    let voice: windolive_client_core::session::VoiceSink = Box::new(move |pcm: Option<&[u8]>| {
+        if let Some(p) = &speaker {
+            match pcm {
+                Some(pcm) => p.borrow_mut().play(pcm),
+                None => p.borrow_mut().flush(),
+            }
+        }
+    });
+    let mut mic_gate = app::MicGate::default();
+    let mic = Box::new(move || {
+        let pcm = recorder.drain();
+        let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
+        match mic_gate.chunk(&pcm, talking, Instant::now()) {
+            app::Mic::Send => pcm,
+            app::Mic::BargeIn => {
+                if let Some(p) = &player {
+                    p.borrow_mut().flush();
+                }
+                pcm
+            }
+            app::Mic::Drop => Vec::new(),
+        }
+    });
+    let live = windolive_client_core::runner::LiveHooks {
+        provider,
+        speak: true,
+        mic,
+        voice,
+        keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
+    };
+    crate::live_on_desktop(
+        &a,
+        ensured.owner_token.clone(),
+        gate,
+        Some(confirmer),
+        Some(progress),
+        live,
+        |line| log(&line),
+    )
+}
+
 fn ensure_brain<'a>(
     exe: &std::path::Path,
     brain: &'a mut Option<crate::brain::Ensured>,
@@ -1162,6 +1314,8 @@ fn ensure_brain<'a>(
             log(&format!("push to talk uses {company} speech-to-text ({spec})"));
             extra.push((app::STT_ENV.to_string(), spec));
         }
+        let (name, value) = app::ask_unknown_focus(&load_settings());
+        extra.push((name.to_string(), value.to_string()));
         if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
             log(&format!("planner: {spec}"));
             extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
@@ -1263,6 +1417,12 @@ impl Recorder {
         self.take(true);
     }
 
+    /// What was heard since the last call (Live streams it).
+    fn drain(&mut self) -> Vec<u8> {
+        self.poll();
+        std::mem::take(&mut self.pcm)
+    }
+
     fn take(&mut self, requeue: bool) {
         for _ in 0..self.queue.len() {
             let done = self.queue.front().is_some_and(|(h, _)| h.dwFlags & WHDR_DONE != 0);
@@ -1325,6 +1485,8 @@ struct SettingsUi {
     model: HWND,
     drive: HWND,
     hotkey: HWND,
+    talk: HWND,
+    careful: HWND,
     login: HWND,
 }
 
@@ -1332,7 +1494,7 @@ fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, Strin
     // SAFETY: windows of this thread; strings live for each call.
     unsafe {
         let k = |px: i32| px * GetDpiForSystem().max(96) as i32 / 96;
-        let (w, h) = (k(600), k(560));
+        let (w, h) = (k(600), k(660));
         let sx = GetSystemMetrics(SM_CXSCREEN);
         let sy = GetSystemMetrics(SM_CYSCREEN);
         let window = CreateWindowExW(
@@ -1411,20 +1573,30 @@ fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, Strin
             ID_S_DRIVE,
             [16, 262, 564, 52],
         );
-        label("Talk shortcut (hold it while you speak):", [16, 330, 300, 24]);
-        let hotkey = control(w!("COMBOBOX"), "", combo, none, ID_S_HOTKEY, [320, 326, 260, 200]);
+        label("Talk shortcut:", [16, 330, 150, 24]);
+        let hotkey = control(w!("COMBOBOX"), "", combo, none, ID_S_HOTKEY, [170, 326, 410, 200]);
+        label("How to talk:", [16, 370, 150, 24]);
+        let talk = control(w!("COMBOBOX"), "", combo, none, ID_S_TALK, [170, 366, 410, 200]);
+        let careful = control(
+            w!("BUTTON"),
+            "Ask me before every Enter or Space, not only before sending, deleting or paying (slower)",
+            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
+            none,
+            ID_S_CAREFUL,
+            [16, 404, 564, 44],
+        );
         let login = control(
             w!("BUTTON"),
             "Start Windolive when I sign in to Windows",
             WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
             none,
             ID_S_LOGIN,
-            [16, 368, 564, 28],
+            [16, 456, 564, 28],
         );
         label(
             "Keys are kept encrypted for your Windows account on this PC, and are only sent to the company \
 they belong to.",
-            [16, 404, 564, 44],
+            [16, 492, 564, 44],
         );
         control(
             w!("BUTTON"),
@@ -1432,7 +1604,7 @@ they belong to.",
             WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
             none,
             IDOK.0,
-            [350, 462, 110, 34],
+            [350, 560, 110, 34],
         );
         control(
             w!("BUTTON"),
@@ -1440,7 +1612,7 @@ they belong to.",
             WS_TABSTOP,
             none,
             IDCANCEL.0,
-            [470, 462, 110, 34],
+            [470, 560, 110, 34],
         );
         for p in app::PROVIDERS {
             let name = wide(p.name);
@@ -1449,6 +1621,10 @@ they belong to.",
         for h in app::HOTKEYS {
             let name = wide(h.label);
             SendMessageW(hotkey, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        for (_, label) in app::TALK_CHOICES {
+            let name = wide(label);
+            SendMessageW(talk, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
         }
         Ok(SettingsUi {
             window,
@@ -1459,6 +1635,8 @@ they belong to.",
             model,
             drive,
             hotkey,
+            talk,
+            careful,
             login,
         })
     }
@@ -1522,7 +1700,8 @@ fn show_settings() {
         let ui = ui.borrow();
         let Some(ui) = ui.as_ref() else { return };
         let s = &ui.settings;
-        set_text(s.intro, &app::welcome(hotkey));
+        let live = matches!(with_env(|e| app::talk(&settings, e)), app::Talk::Live(_));
+        set_text(s.intro, &app::welcome(hotkey, live));
         // The company of the chosen model, else the first with a key, else Gemini.
         let all = app::merged(&keys, &env);
         let has = |p: &app::Provider| all(p.env).is_some_and(|v| !v.trim().is_empty());
@@ -1550,6 +1729,9 @@ fn show_settings() {
         check(s.login, !settings.welcomed || store::starts_with_windows());
         let hk = app::HOTKEYS.iter().position(|h| h.label == hotkey).unwrap_or(0);
         select(s.hotkey, hk);
+        // Live unless push to talk was chosen (Live needs its key, said on Save).
+        select(s.talk, usize::from(settings.talk.as_deref() == Some("hold")));
+        check(s.careful, settings.careful);
         // SAFETY: windows of this thread.
         unsafe {
             let _ = ShowWindow(s.window, SW_SHOW);
@@ -1576,7 +1758,7 @@ fn window_text(hwnd: HWND) -> String {
 fn save_settings() {
     let Some(path) = settings_path() else { return };
     let mut settings = Settings::load(&path);
-    let (provider, pasted, model, drive, hotkey, login, main) = UI.with(|ui| {
+    let (provider, pasted, model, drive, hotkey, login, talk, careful, main) = UI.with(|ui| {
         let ui = ui.borrow();
         let ui = ui.as_ref().expect("settings belong to the app");
         let s = &ui.settings;
@@ -1587,6 +1769,10 @@ fn save_settings() {
             checked(s.drive),
             selected(s.hotkey).and_then(|i| app::HOTKEYS.get(i)).copied(),
             checked(s.login),
+            selected(s.talk)
+                .and_then(|i| app::TALK_CHOICES.get(i))
+                .map(|(id, _)| id.to_string()),
+            checked(s.careful),
             ui.main,
         )
     });
@@ -1620,6 +1806,13 @@ numbers, no spaces) and paste it again.",
     }
     settings.drive = Some(drive);
     settings.welcomed = true;
+    if talk.is_some() {
+        settings.talk = talk;
+    }
+    if careful != settings.careful {
+        settings.careful = careful;
+        restart = true; // the brain reads it at start
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = store::set_starts_with_windows(login, &exe) {
         log(&e);
@@ -1672,8 +1865,13 @@ numbers, no spaces) and paste it again.",
         );
     } else {
         let label = hotkey_label();
+        let live = with_env(|e| app::talk(&settings, e));
         let how = if label.is_empty() {
             "Saved. Click the Windolive icon next to the clock and type a request.".to_string()
+        } else if matches!(live, app::Talk::Live(_)) {
+            format!("Saved. Press {label} once and talk to me. Press it again to end.")
+        } else if settings.talk.as_deref() != Some("hold") {
+            format!("Saved. {} Hold {label} to talk for now.", app::NO_LIVE)
         } else {
             format!("Saved. Hold {label}, say what you want done, then let go.")
         };

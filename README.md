@@ -26,7 +26,8 @@
 
 **WINDOLIVE** is a voice-and-screen computer-use agent built for Windows. Say (or type) what you want, "open Notepad and write a shopping list", "find the invoice from March", "turn on dark mode", and WINDOLIVE watches the screen, plans each step with the model you choose, and acts through UI Automation or the mouse and keyboard, while a safety gate asks before anything you cannot undo.
 
-- 🎙️ **Hold Ctrl+Space and talk.** A small app next to the clock listens while you hold the keys, and a bar at the top of the screen shows what it heard and every step it takes. No console window, no PowerShell: paste your key in its Settings window.
+- 🗣️ **Live conversation.** Press Ctrl+Space once and just talk. WINDOLIVE answers out loud, sees your screen as it changes, and works on your PC while you watch the pointer move: act, look, check, correct, until the job is done. Talk over it to interrupt; press Ctrl+Space again to end. Runs on Gemini Live (or OpenAI Realtime).
+- 🎙️ **Or push to talk.** Prefer one request at a time? Pick push to talk in Settings, hold Ctrl+Space, speak, let go. A bar at the top of the screen shows what it heard and every step. No console window, no PowerShell: paste your key in its Settings window.
 - 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
 - 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
 - ⚡ **Acts while it thinks.** The planner writes one command per line, and each line runs the moment it is complete. Quick yes/no judgments go to a fast decision model.
@@ -81,18 +82,19 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 - pick the AI company (Google Gemini, OpenAI, OpenRouter, Anthropic or DeepSeek), click **Get a key**, and paste it. No PowerShell, no `setx`. The key is kept encrypted for your Windows account on this PC.
 - pick the model (the recommended one is first; Gemini 3.8 Flash by default for a Gemini key, Gemini 4 Argon if you want the smartest)
 - tick whether WINDOLIVE may click and type for you (off: it only shows each step)
-- pick the talk shortcut (Ctrl+Space, Ctrl+Alt+Space or F9) and whether it starts with Windows
+- pick the talk shortcut (Ctrl+Space, Ctrl+Alt+Space or F9), how to talk (Live conversation or push to talk) and whether it starts with Windows
+- by default it only stops to ask before risky steps (sending, deleting, paying). Tick "Ask me before every Enter or Space" if you want it more careful
 
 **2. Look for its icon next to the clock.** WINDOLIVE has no window of its own. If you don't see the icon, click the **^** arrow by the clock (you can drag it onto the taskbar).
 
-**3. Hold Ctrl+Space, say what you want, let go.** For example: *"open Notepad and write a shopping list"*. The bar at the top of the screen shows what it heard and each step (the bar is hidden from screenshots on purpose, so the AI never reads it). Or click the icon and type your request.
+**3. Press Ctrl+Space and talk.** For example: *"open Notepad and write a shopping list"*. It answers out loud and does it; keep talking to change the plan, press Ctrl+Space again to end. (With push to talk: hold Ctrl+Space, speak, let go.) The bar at the top of the screen shows what it heard and each step (the bar is hidden from screenshots on purpose, so the AI never reads it). Or click the icon and type your request.
 
 - Before the first task, it names every service that will see your screen. Nothing is sent before you agree.
 - It asks again before anything you cannot undo (sending, deleting, paying).
 - **Esc twice** stops everything. Moving your mouse or typing also takes over.
 - Right-click the icon for Settings, real control on or off, the log, or quit.
 
-Voice uses the speech-to-text of a Gemini, OpenAI or DeepSeek key (an OpenRouter or Anthropic key alone has no speech-to-text: add one of those too). Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
+Live conversation needs a Gemini or OpenAI key. Push to talk uses the speech-to-text of a Gemini, OpenAI or DeepSeek key (an OpenRouter or Anthropic key alone has no speech-to-text: add one of those too). Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
 
 ### Command line
 
@@ -229,6 +231,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 
 - [x] Drive mode (real mouse and keyboard) in the Windows app, with a one-time consent
 - [x] Push-to-talk tray app (Ctrl+Space) with an on-screen bar
+- [x] Live two-way voice conversation (Gemini Live) that acts while you talk
 - [ ] Speech-to-text on your own PC (no key needed for voice)
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
@@ -240,10 +243,12 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 **WINDOLIVE** وكيل ذكاء اصطناعي مفتوح المصدر لويندوز: تكلّمه أو تكتب له المهمة، فيشوف الشاشة ويخطط الخطوات وينفذها بنفسه داخل تطبيقاتك.
 
 - يشتغل مع أي نموذج: OpenAI و Claude و Gemini و OpenRouter و DeepSeek، أو نموذج محلي على جهازك عبر Ollama بدون إنترنت.
-- اضغط **Ctrl+Space** مع الاستمرار وقل وش تبي، وبعدين اترك الأزرار. شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
+- **محادثة حيّة:** اضغط **Ctrl+Space** مرة وحدة وتكلّم عادي. يرد عليك بصوت، ويشوف شاشتك، ويشتغل على الجهاز وأنت تشوف الماوس يتحرك. تقدر تقاطعه وهو يتكلم، وتضغط Ctrl+Space مرة ثانية عشان تقفّل المحادثة. يشتغل على Gemini Live.
+- شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
+- ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
-- يسألك قبل أي شي ما ينتهي إلغاؤه: الإرسال والحذف والدفع وكلمات المرور. ضغطتين على Esc توقف كل شي.
+- ضغطتين على Esc توقف كل شي.
 
 التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله.
 
@@ -253,7 +258,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
 2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
-3. اضغط **Ctrl+Space** مع الاستمرار وتكلّم، وبعدين اترك الأزرار. أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
+3. اضغط **Ctrl+Space** مرة وتكلّم، واضغطه مرة ثانية لما تخلص. (لو تبي الطريقة القديمة: اختر Push to talk في الإعدادات، واضغط مع الاستمرار وتكلّم.) أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
 
 إذا عجبك المشروع، نجمة ⭐ تساعد غيرك يلقاه.
 

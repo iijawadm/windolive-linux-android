@@ -19,7 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor};
+use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor, VoiceSink};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,72 +227,10 @@ pub fn run_with_output(
     if (a.text.is_some() || a.speech.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
-    let mut cfg = ClientConfig::new(client_name);
-    // A brain this launch started proves its token before anything is sent
-    // (Session::start fails otherwise); any other brain is named unverified.
-    cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
-    let verified = cfg.owner_token.is_some();
-    cfg.mode = a.mode;
-    cfg.drive_consent = a.drive_consent;
-    if let Some(name) = &a.private {
-        // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
-            match backends.capture.displays().as_slice() {
-                [] => return Err("no display".into()),
-                [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
-            }
-        } else {
-            1
-        };
-        cfg.scope = CaptureScope::Private {
-            display,
-            binding: hooks.target,
-            name: name.clone(),
-        };
-    }
-    let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
-    let mut c = Client::new(cfg, t, backends);
-    c.set_user_monitor(hooks.user_events);
-    if let Some(confirmer) = hooks.confirmer.take() {
-        c.set_confirmer(confirmer);
-    }
-    let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
-    if verified {
-        output("brain verified: it is the brain this launch started".into());
-    } else {
-        output(format!("{NOT_VERIFIED} at {}", a.brain));
-    }
-    output(disclosure::line(&created, &disclosure::env_base_url));
-    // No request, no frame: a bare launch (the Linux menu entry, the Windows
-    // Start menu check) only checks the connection and sends no frame. The
-    // binaries give such a run the fake backends, so no screen backend (on
-    // Wayland, the screen-share dialog) is even opened.
-    if a.text.is_none() && a.speech.is_none() {
-        output(NO_SCREEN_SENT.into());
+    let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
+    let Some(mut c) = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, true)? else {
         return Ok(());
-    }
-    // Real runs: the user accepts the recipients before the first frame.
-    if let Some(gate) = &mut hooks.consent {
-        // A brain on another machine receives the screen itself.
-        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
-        recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
-        // The clicks and keys that answered the consent dialog are not a
-        // takeover of the task that follows.
-        c.forget_user_input()?;
-    }
-    let sent = c.capture_once()?;
-    for line in log_lines("capture", c.log.drain(..)) {
-        output(line);
-    }
-    if !sent {
-        // A refused first capture (Private-mode plan or guard) used to leave
-        // no trace: the run exited 0 with nothing on screen (#793).
-        output("first capture sent no frame".into());
-    }
+    };
     match (&a.speech, &a.text) {
         (Some(pcm), _) => c.send_speech(pcm)?,
         (None, Some(text)) => c.send_text(text)?,
@@ -343,6 +281,213 @@ pub fn run_with_output(
         output(line);
     }
     outcome
+}
+
+/// What a Live conversation needs from the app: the microphone, the
+/// speaker, and when to end.
+pub struct LiveHooks {
+    /// The live model (`None`: the brain's default).
+    pub provider: Option<String>,
+    /// The agent answers out loud.
+    pub speak: bool,
+    /// The microphone heard since the last call (PCM16 24 kHz mono).
+    pub mic: Box<dyn FnMut() -> Vec<u8>>,
+    /// Plays the agent's voice; `None` drops what is queued.
+    pub voice: VoiceSink,
+    /// False: the person ended the conversation.
+    pub keep_going: Box<dyn FnMut() -> bool>,
+}
+
+/// How long Live may take to connect before the run gives up.
+pub const LIVE_START_WAIT: Duration = Duration::from_secs(30);
+
+/// Said when the live model never answered `live.start`.
+pub const LIVE_NO_START: &str = "Live mode did not start: the live model did not answer";
+
+/// A Live conversation: the microphone streams to the brain's live model,
+/// which answers out loud, sees the screen about once a second and acts
+/// through the same safety gate as a typed request. It runs until the
+/// person ends it, the brain ends it, or Esc twice.
+pub fn run_live(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    mut hooks: RunHooks,
+    mut live: LiveHooks,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
+    let mut c = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, false)?
+        .expect("a live run always shares the screen");
+    c.set_voice(live.voice);
+    c.live_start(live.provider.as_deref(), live.speak)?;
+    let mut progress = hooks.progress.take();
+    let mut show = |line: String| {
+        if let Some(p) = progress.as_mut() {
+            p(line.clone());
+        }
+        output(line);
+    };
+    let started = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut shown = 0;
+    let mut was_on = false;
+    let outcome = loop {
+        c.poll_user()?;
+        if c.stopped() {
+            break Ok(());
+        }
+        if !(live.keep_going)() {
+            break Ok(());
+        }
+        // Heard before Live is on, or after it ended: dropped, never sent.
+        let pcm = (live.mic)();
+        if c.live && !pcm.is_empty() {
+            c.send_audio_chunk(&pcm)?;
+        }
+        let event = c.pump(Duration::from_millis(40))?;
+        for line in live_lines(event.as_ref()) {
+            show(line);
+        }
+        for line in progress_lines(&c, event.as_ref(), a.mode, &mut shown) {
+            show(line);
+        }
+        if let Some(BrainEvent::LiveState(l)) = &event {
+            match (l.on, &l.error) {
+                (false, Some(e)) => break Err(format!("Live mode stopped: {e}")),
+                (false, None) if was_on => break Ok(()),
+                (on, _) => was_on |= on,
+            }
+        }
+        if !was_on && started.elapsed() > LIVE_START_WAIT {
+            break Err(LIVE_NO_START.into());
+        }
+        if last_frame.elapsed() >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    };
+    if c.live {
+        // Best effort: the brain also ends Live when the session closes.
+        let _ = c.live_stop();
+        let _ = c.pump(Duration::from_millis(200));
+    }
+    let released = c.release_input();
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        output(format!("released: {}", released.join(", ")));
+    }
+    for line in log_lines("log", c.log.drain(..)) {
+        output(line);
+    }
+    outcome
+}
+
+/// What a Live event shows: the conversation as it goes.
+pub fn live_lines(event: Option<&BrainEvent>) -> Vec<String> {
+    match event {
+        Some(BrainEvent::LiveState(l)) if l.on => vec!["live: on".into()],
+        Some(BrainEvent::LiveTranscript(t)) if t.done && !t.text.trim().is_empty() => match t.role.as_str() {
+            "user" => vec![format!("you: {}", t.text.trim())],
+            _ => vec![format!("agent: {}", t.text.trim())],
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The session's settings for this run: mode, scope, owner proof.
+fn session_config(
+    client_name: &str,
+    a: &Args,
+    backends: &Backends,
+    hooks: &RunHooks,
+) -> Result<(ClientConfig, bool), String> {
+    let mut cfg = ClientConfig::new(client_name);
+    // A brain this launch started proves its token before anything is sent
+    // (Session::start fails otherwise); any other brain is named unverified.
+    cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
+    let verified = cfg.owner_token.is_some();
+    cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
+    if let Some(name) = &a.private {
+        // Select once. Capture still checks the bound instance on every frame.
+        let display = if cfg.platform.as_deref() == Some("windows") {
+            match backends.capture.displays().as_slice() {
+                [] => return Err("no display".into()),
+                [only] => only.id,
+                displays => private_display(hooks.target, displays, &backends.capture.windows())
+                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+            }
+        } else {
+            1
+        };
+        cfg.scope = CaptureScope::Private {
+            display,
+            binding: hooks.target,
+            name: name.clone(),
+        };
+    }
+    Ok((cfg, verified))
+}
+
+/// Connect, prove the brain, say what is shared, and (after the consent
+/// step) send the first frame. `None`: a bare launch with nothing to do
+/// (`needs_screen` false and no request), so nothing was captured.
+#[allow(clippy::too_many_arguments)]
+fn open_session(
+    _client_name: &str,
+    a: &Args,
+    cfg: ClientConfig,
+    verified: bool,
+    backends: Backends,
+    hooks: &mut RunHooks,
+    output: &mut impl FnMut(String),
+    bare_ok: bool,
+) -> Result<Option<Client<WsTransport>>, String> {
+    let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
+    let mut c = Client::new(cfg, t, backends);
+    c.set_user_monitor(std::mem::replace(&mut hooks.user_events, Box::new(Vec::new)));
+    if let Some(confirmer) = hooks.confirmer.take() {
+        c.set_confirmer(confirmer);
+    }
+    let created = c.start(Duration::from_secs(5))?;
+    output(format!("session {} with {}", created.session, created.brain));
+    if verified {
+        output("brain verified: it is the brain this launch started".into());
+    } else {
+        output(format!("{NOT_VERIFIED} at {}", a.brain));
+    }
+    output(disclosure::line(&created, &disclosure::env_base_url));
+    // No request, no frame: a bare launch (the Linux menu entry, the Windows
+    // Start menu check) only checks the connection and sends no frame. The
+    // binaries give such a run the fake backends, so no screen backend (on
+    // Wayland, the screen-share dialog) is even opened.
+    if bare_ok && a.text.is_none() && a.speech.is_none() {
+        output(NO_SCREEN_SENT.into());
+        return Ok(None);
+    }
+    // Real runs: the user accepts the recipients before the first frame.
+    if let Some(gate) = &mut hooks.consent {
+        // A brain on another machine receives the screen itself.
+        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+        recipients.extend(disclosure::brain_recipient(&a.brain));
+        gate.check(&recipients, &mut *output)?;
+        // The clicks and keys that answered the consent dialog are not a
+        // takeover of the task that follows.
+        c.forget_user_input()?;
+    }
+    let sent = c.capture_once()?;
+    for line in log_lines("capture", c.log.drain(..)) {
+        output(line);
+    }
+    if !sent {
+        // A refused first capture (Private-mode plan or guard) used to leave
+        // no trace: the run exited 0 with nothing on screen (#793).
+        output("first capture sent no frame".into());
+    }
+    Ok(Some(c))
 }
 
 /// What the app's overlay shows for one pump: the task the brain started
