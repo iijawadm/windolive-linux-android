@@ -56,6 +56,39 @@ const REFUSED: [&str; 8] = [
     "regedit",
 ];
 
+/// Words that mark a shell, script host or system editor, whatever the
+/// rest of the name ("PowerShell 7 (x64)", "Developer Command Prompt for
+/// VS", "Ubuntu" under WSL is caught by "wsl" and "bash" only if named so).
+const RISKY_WORDS: [&str; 14] = [
+    "cmd",
+    "command prompt",
+    "powershell",
+    "pwsh",
+    "terminal",
+    "wscript",
+    "cscript",
+    "mshta",
+    "regedit",
+    "registry editor",
+    "wsl",
+    "bash",
+    "git bash",
+    "native tools",
+];
+
+/// A name that starts or is a shell (see RISKY_WORDS): never opened or
+/// switched to, so a misheard request cannot land in a command line.
+fn risky(name: &str) -> bool {
+    let name = normalize(name);
+    RISKY_WORDS.iter().any(|w| {
+        name == *w
+            || name.starts_with(&format!("{w} "))
+            || name.ends_with(&format!(" {w}"))
+            || name.contains(&format!(" {w} "))
+            || (w.len() >= 5 && name.contains(w))
+    })
+}
+
 /// Spoken or common names for apps whose shortcut is named differently.
 const ALIASES: [(&str, &str); 8] = [
     ("edge", "microsoft edge"),
@@ -147,7 +180,7 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
     if want == "settings" || want == "windows settings" {
         return Ok(Launch::Link("ms-settings:".into()));
     }
-    if REFUSED.contains(&want.as_str()) {
+    if REFUSED.contains(&want.as_str()) || risky(&want) {
         return Err(format!(
             "denied: Windolive does not open {target} (shells and script hosts)"
         ));
@@ -165,7 +198,13 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
         exe == want || want.split(' ').any(|w| w.len() >= 4 && exe == w) || score(&want, &exe) == 3
     });
     if let Some(i) = exe_hit {
-        return Ok(Launch::Switch(i));
+        return if risky(&running[i].0) || risky(&running[i].1) {
+            Err(format!(
+                "denied: Windolive does not open {target} (shells and script hosts)"
+            ))
+        } else {
+            Ok(Launch::Switch(i))
+        };
     }
     let best = shortcuts
         .iter()
@@ -174,7 +213,13 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
         .filter(|(s, _, _)| *s >= 2)
         .max();
     if let Some((_, _, i)) = best {
-        return Ok(Launch::Shortcut(i));
+        return if risky(&shortcuts[i]) {
+            Err(format!(
+                "denied: Windolive does not open {target} (shells and script hosts)"
+            ))
+        } else {
+            Ok(Launch::Shortcut(i))
+        };
     }
     if let Some((_, exe)) = SYSTEM_APPS.iter().find(|(names, _)| names.contains(&want.as_str())) {
         return Ok(Launch::System(exe));
@@ -183,7 +228,13 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
         .iter()
         .position(|(_, title)| want.len() >= 4 && score(&want, &normalize(title)) >= 2);
     if let Some(i) = title_hit {
-        return Ok(Launch::Switch(i));
+        return if risky(&running[i].0) || risky(&running[i].1) {
+            Err(format!(
+                "denied: Windolive does not open {target} (shells and script hosts)"
+            ))
+        } else {
+            Ok(Launch::Switch(i))
+        };
     }
     Err(format!(
         "bad_command: no app named {target:?} in the Start menu; open it another way (the Start button)"
@@ -207,7 +258,7 @@ mod tests {
             resolve("https://adsmanager.facebook.com", &[], &[]),
             Ok(Launch::Link("https://adsmanager.facebook.com".into()))
         );
-        assert!(resolve("mailto:a@b.c?subject=Hi%20there", &[], &[]).is_ok());
+        assert!(resolve("mailto:a@example.com?subject=Hi%20there", &[], &[]).is_ok());
         assert!(resolve("https://a.b/with space", &[], &[]).is_err());
         assert_eq!(resolve("Settings", &[], &[]), Ok(Launch::Link("ms-settings:".into())));
         for bad in [
@@ -219,6 +270,26 @@ mod tests {
         ] {
             assert!(resolve(bad, &[], &[]).is_err(), "{bad}");
         }
+        // A short or partial name must not reach a shell through a fuzzy match.
+        let start = names(&[
+            "Windows PowerShell",
+            "PowerShell 7 (x64)",
+            "Developer Command Prompt for VS 2022",
+            "Git Bash",
+            "Registry Editor",
+            "Paint",
+        ]);
+        for ask in ["power", "PowerShell 7", "developer command", "git", "registry", "pwsh"] {
+            assert!(resolve(ask, &[], &start).unwrap_err().starts_with("denied"), "{ask}");
+        }
+        assert!(resolve("paint", &[], &start).is_ok());
+        let term = run(&[("WindowsTerminal", "Administrator: Windows PowerShell")]);
+        assert!(
+            resolve("windowsterminal", &term, &[])
+                .unwrap_err()
+                .starts_with("denied")
+        );
+        assert!(resolve("administrator", &term, &[]).unwrap_err().starts_with("denied"));
         for shell in ["cmd", "PowerShell", "Windows Terminal", "regedit.exe"] {
             assert!(
                 resolve(shell, &[], &names(&["Windows PowerShell"]))

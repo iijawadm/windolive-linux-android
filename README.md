@@ -27,6 +27,7 @@
 **WINDOLIVE** is a voice-and-screen computer-use agent built for Windows. Say (or type) what you want, "open Notepad and write a shopping list", "find the invoice from March", "turn on dark mode", and WINDOLIVE watches the screen, plans each step with the model you choose, and acts through UI Automation or the mouse and keyboard, while a safety gate asks before anything you cannot undo.
 
 - 🗣️ **Live conversation.** Press Ctrl+Space once and just talk. WINDOLIVE answers out loud, sees your screen as it changes, and works on your PC while you watch the pointer move: act, look, check, correct, until the job is done. Talk over it to interrupt; press Ctrl+Space again to end. Runs on Gemini Live (or OpenAI Realtime).
+- 🚀 **Fast where it counts.** It reads the buttons and fields of the app in front through UI Automation and only falls back to a vision model when an app shows none. `open "Chrome"`, a link or a folder goes straight there instead of clicking through the Start menu. A strong model plans while a fast one checks, and only important steps (Return, Send, Save, opening something) are checked, never every click.
 - 🎙️ **Or push to talk.** Prefer one request at a time? Pick push to talk in Settings, hold Ctrl+Space, speak, let go. A bar at the top of the screen shows what it heard and every step. No console window, no PowerShell: paste your key in its Settings window.
 - 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
 - 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
@@ -206,7 +207,7 @@ Tools include `windolive_observe`, `windolive_run_task`, `windolive_act`, `windo
 ## Safety
 
 - **Dry-run by default.** Nothing is clicked or typed until you choose a mode that acts.
-- **Asks before what you cannot undo.** Sending, deleting, purchases, payments and entering credentials ask first. Windows shell commands that delete, format or download-and-run are refused.
+- **Asks before what you cannot undo.** Sending, deleting, purchases, payments and entering credentials ask first. Windows shell commands that delete, format or download-and-run are refused, and `open` never starts or switches to a shell (cmd, PowerShell, Terminal, WSL, script hosts), even from a misheard or partial name.
 - **Esc twice stops everything** in every mode, and held keys are let go.
 - **Your input wins.** Touching the mouse or keyboard while it acts stops the batch.
 - **Passwords stay out.** Password field values are never read, sent or acted on.
@@ -232,6 +233,10 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Drive mode (real mouse and keyboard) in the Windows app, with a one-time consent
 - [x] Push-to-talk tray app (Ctrl+Space) with an on-screen bar
 - [x] Live two-way voice conversation (Gemini Live) that acts while you talk
+- [x] UI Automation first, direct `open`, split planner and checker (0.7.0)
+- [ ] Signed auto-update that rolls back to the previous version if an update fails
+- [ ] Memory of your preferences and of what worked before (a file you can read and edit)
+- [ ] Learn a task by watching you do it once
 - [ ] Speech-to-text on your own PC (no key needed for voice)
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
@@ -245,6 +250,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - يشتغل مع أي نموذج: OpenAI و Claude و Gemini و OpenRouter و DeepSeek، أو نموذج محلي على جهازك عبر Ollama بدون إنترنت.
 - **محادثة حيّة:** اضغط **Ctrl+Space** مرة وحدة وتكلّم عادي. يرد عليك بصوت، ويشوف شاشتك، ويشتغل على الجهاز وأنت تشوف الماوس يتحرك. تقدر تقاطعه وهو يتكلم، وتضغط Ctrl+Space مرة ثانية عشان تقفّل المحادثة. يشتغل على Gemini Live.
 - شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي.
+- **أسرع:** يقرأ أزرار البرنامج اللي قدامك مباشرة من ويندوز بدال ما يخمّن من صورة الشاشة، ويفتح البرامج والروابط والمجلدات على طول، ويتأكد بس بعد الخطوات المهمة (الإرسال والحفظ والفتح)، مو بعد كل ضغطة.
+- ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
