@@ -1,0 +1,18 @@
+[package]
+name = "windolive-gate"
+description = "Windolive brain safety gate in Rust: deny text and key-combination rules, verdict for verdict with the Python gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+windolive-lines.workspace = true
+windolive-pycompat.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,233 @@
+<p align="center">
+  <img src="assets/windolive-logo.svg" alt="WINDOLIVE" width="560">
+</p>
+
+<p align="center">
+  <a href="https://github.com/mustafabushra/WINDOLIVE/actions/workflows/ci.yml"><img src="https://github.com/mustafabushra/WINDOLIVE/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/client-Rust-orange?logo=rust" alt="Rust client">
+  <img src="https://img.shields.io/badge/brain-Python%203.11%2B-3776AB?logo=python&logoColor=white" alt="Python brain">
+  <a href="https://github.com/mustafabushra/WINDOLIVE/stargazers"><img src="https://img.shields.io/github/stars/mustafabushra/WINDOLIVE?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center"><b>The open-source AI agent for Windows that you talk to. It sees your screen and does the clicking.</b></p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#use-any-model">Any model</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="#بالعربي">بالعربي</a>
+</p>
+
+---
+
+**WINDOLIVE** is a voice-and-screen computer-use agent built for Windows. Say (or type) what you want, "open Notepad and write a shopping list", "find the invoice from March", "turn on dark mode", and WINDOLIVE watches the screen, plans each step with the model you choose, and acts through UI Automation or the mouse and keyboard, while a safety gate asks before anything you cannot undo.
+
+- 🪟 **Windows-native.** A Rust client on Windows.Graphics.Capture, UI Automation, `SendInput` and low-level hooks. Per-monitor DPI aware. No Visual C++ runtime needed.
+- 🧠 **Any model.** OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a model on your own PC (Ollama, LM Studio, vLLM). One `vendor:model` string.
+- ⚡ **Acts while it thinks.** The planner writes one command per line, and each line runs the moment it is complete. Quick yes/no judgments go to a fast decision model.
+- 🎯 **Private mode.** Bind WINDOLIVE to one app (`--private notepad`): it sees only that app's windows and can act only there.
+- 🖱️ **Background mode.** Acts inside the target app through UI Automation while your own mouse stays where it is.
+- 🛑 **You are in charge.** Esc twice stops everything. Your mouse or keyboard takes over at once. Password fields are never read.
+- 🔌 **MCP server.** Let Claude Code, Codex or Cursor drive Windows through the same safety gate (`windolive mcp`).
+- 🔒 **No telemetry.** Keys stay in your environment. Timing logs stay on your PC.
+
+> **Status: preview.** WINDOLIVE starts in **dry-run**: it plans every click and key and shows them, and touches nothing. Background and Guide modes are ready to try; Drive mode (the real mouse) is coming to the Windows client. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
+
+## Install
+
+### Windows installer (MSI)
+
+Download **`Windolive-windows-x64.msi`** from the [latest release](https://github.com/mustafabushra/WINDOLIVE/releases/latest) and run it. It installs:
+
+- `windolive-windows`, the client, on your PATH
+- the WINDOLIVE brain with its own signed python.org Python (nothing else to install)
+- a **WINDOLIVE** entry in the Start menu
+
+The MSI is not code-signed yet, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
+
+### From source (PowerShell)
+
+Needs [Git](https://git-scm.com), [Python 3.11+](https://www.python.org/downloads/windows/) and [Rust](https://rustup.rs).
+
+```powershell
+git clone https://github.com/mustafabushra/WINDOLIVE C:\windolive
+cd C:\windolive
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+cargo build --release --locked --manifest-path clients\Cargo.toml -p windolive-windows
+```
+
+Keep the checkout path short (like `C:\windolive`): the Rust build can hit Windows' 260-character path limit in deep folders.
+
+Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinned WiX 5).
+
+## Quick start
+
+**1. Try it with no key and no network.** The demo model is scripted and runs offline:
+
+```powershell
+windolive-windows --fake --text "show me a dry run"
+```
+
+`--fake` uses a test image instead of your screen, so nothing is captured.
+
+**2. Pick a real model.** Set a key in the same terminal, for example:
+
+```powershell
+$env:OPENROUTER_API_KEY = "sk-or-..."      # or OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY
+$env:WINDOLIVE_PROVIDER = "openrouter:anthropic/claude-haiku-5.5"
+```
+
+No key? Run a local model with [Ollama](https://ollama.com) and use `ollama:<model>`: nothing leaves your PC.
+
+**3. Give it a task on your real screen:**
+
+```powershell
+windolive-windows --text "open Notepad and type hello from WINDOLIVE"
+```
+
+Before the first frame, WINDOLIVE names every hosted service that will see your screen and waits for you to agree. Then it plans the task and shows each step.
+
+**4. Let it act inside one app** (Background mode, your pointer stays put):
+
+```powershell
+windolive-windows --private notepad --mode background --text "write a short shopping list"
+```
+
+**Modes:**
+
+| Mode | What it does |
+|---|---|
+| `dry-run` (default) | Plans every step and shows it. Clicks and types nothing. |
+| `background` | Acts inside the app named by `--private` through UI Automation. Your mouse and keyboard stay yours. |
+| `guide` | Explains, points and draws on screen. Never acts. |
+| `drive` | Real mouse and keyboard. Needs a consent screen the Windows client does not have yet, so it is refused for now. |
+
+The Python CLI also runs on Windows: `windolive run --provider fake:demo --decider local --text hi` (dry-run unless you pass `--live`).
+
+## How it works
+
+```mermaid
+flowchart LR
+    S[Screen stream<br/>Windows.Graphics.Capture] --> P
+    V[Your voice or text] --> D
+    D{Decision model<br/>for me? done? risky?} --> P
+    P[Planner model<br/>one command per line] -->|each line as it is written| G
+    D --> G
+    G[Safety gate<br/>rules, risk, confirmation] --> E[Executor<br/>UI Automation / SendInput]
+    E --> W[Windows]
+    W -->|fresh frames| S
+    U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or take over| E
+```
+
+Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
+
+| Part | Language | Job |
+|---|---|---|
+| **Brain** (`src/windolive`) | Python | Planner, decision model, safety gate, tasks, speech-to-text, MCP server |
+| **Client** (`clients/windows`) | Rust | Screen capture, UI Automation tree, input, Esc-twice hooks, consent |
+
+The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
+
+## Use any model
+
+| Provider string | Uses |
+|---|---|
+| `openai:<model>` | OpenAI Responses API, streamed |
+| `anthropic:<model>` | Anthropic Messages API, streamed |
+| `gemini:<model>` | Google Gemini, streamed |
+| `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
+| `openrouter:<model id>` | any model on OpenRouter |
+| `deepseek:<model>` | DeepSeek, streamed |
+| `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `chatgpt:` | your ChatGPT plan through the Codex CLI you signed in with, no API key |
+| `fake:demo` | scripted demo, offline, no key |
+
+Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. See [.env.example](.env.example).
+
+## Command grammar
+
+The planner writes one of these per line; the client runs each one as soon as it arrives:
+
+```
+move X Y            click X Y [left|right|middle] [xN]     double X Y
+drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
+press KEY[+KEY]     hold KEY | release KEY                  wait MS
+press #N            type #N "text"      focus #N             (UI Automation element N)
+open "Notepad"      say "short reply"   done "summary"
+point X Y ["label"] circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H   (Guide mode)
+```
+
+Simple requests like "scroll down", "next tab", "zoom in" or "type hello" skip the model entirely and run in about a millisecond, through the same safety gate.
+
+## Use it from other agents (MCP)
+
+```powershell
+claude mcp add windolive -- windolive mcp
+```
+
+Tools include `windolive_observe`, `windolive_run_task`, `windolive_act`, `windolive_decide` and `windolive_stop`. Every command goes through the same safety gate.
+
+## Safety
+
+- **Dry-run by default.** Nothing is clicked or typed until you choose a mode that acts.
+- **Asks before what you cannot undo.** Sending, deleting, purchases, payments and entering credentials ask first. Windows shell commands that delete, format or download-and-run are refused.
+- **Esc twice stops everything** in every mode, and held keys are let go.
+- **Your input wins.** Touching the mouse or keyboard while it acts stops the batch.
+- **Passwords stay out.** Password field values are never read, sent or acted on.
+- **Private mode fails closed.** No window of the target app means no frame, never a full-screen fallback.
+
+Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+
+## Development
+
+Every test runs offline on any OS: the Windows APIs have fakes that never touch the real screen, pointer or keyboard.
+
+```bash
+make venv            # the brain in .venv
+make test            # brain tests and every Rust client test (end to end against the real brain)
+make check-windows   # type-check the real Windows backends from Linux or macOS
+make client-demo     # the Windows client with fake backends against a demo brain
+```
+
+On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end to end against a fixture app on a real desktop (capture, UI Automation, hooks) and builds, installs and removes the MSI. See [clients/windows/README.md](clients/windows/README.md) for every Windows API the client uses and [CONTRIBUTING.md](CONTRIBUTING.md) to send a change.
+
+## Roadmap
+
+- [ ] Drive mode (real mouse and keyboard) in the Windows client, with an in-app consent screen
+- [ ] Push-to-talk tray app with an on-screen companion
+- [ ] Code-signed MSI and `winget install windolive`
+- [ ] Multi-monitor sessions that follow the app across screens
+
+Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps other Windows users find it.
+
+## بالعربي
+
+**WINDOLIVE** وكيل ذكاء اصطناعي مفتوح المصدر لويندوز: تكلّمه أو تكتب له المهمة، فيشوف الشاشة ويخطط الخطوات وينفذها بنفسه داخل تطبيقاتك.
+
+- يشتغل مع أي نموذج: OpenAI و Claude و Gemini و OpenRouter و DeepSeek، أو نموذج محلي على جهازك عبر Ollama بدون إنترنت.
+- يبدأ بوضع التجربة (dry-run): يعرض كل نقرة وكتابة ولا ينفذ شي إلا إذا اخترت وضع ينفذ.
+- الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
+- يسألك قبل أي شي ما ينتهي إلغاؤه: الإرسال والحذف والدفع وكلمات المرور. ضغطتين على Esc توقف كل شي.
+
+التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله، ثم جرّب:
+
+```powershell
+windolive-windows --fake --text "show me a dry run"
+```
+
+إذا عجبك المشروع، نجمة ⭐ تساعد غيرك يلقاه.
+
+## Credits
+
+WINDOLIVE is a Windows-focused fork of [Freefall](https://github.com/walidboulanouar/freefall) by the Freefall contributors, released under the MIT License. The brain, the safety gate and the original Windows client come from that project; WINDOLIVE carries them forward as a Windows-first product.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+[![Star History Chart](https://api.star-history.com/svg?repos=mustafabushra/WINDOLIVE&type=Date)](https://star-history.com/#mustafabushra/WINDOLIVE&Date)
