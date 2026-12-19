@@ -309,6 +309,10 @@ class Config:
     # Live memory (data_dir/memory.json): facts the user asked to keep and
     # saved ways of doing a job, added to the Live prompt. False: none.
     memory: bool = True
+    # Live "smart" mode: the voice model only talks; every job on the
+    # computer goes to the planner, which looks at a fresh screenshot before
+    # each step and checks the result after it (slower, much less guessing).
+    live_smart: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

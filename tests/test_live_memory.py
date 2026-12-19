@@ -114,3 +114,36 @@ def test_auto_learn_saves_each_request_without_being_asked(tmp_path):
     a.request, a.worked = "", ['open "Chrome"', "press enter"]
     asyncio.run(a._auto_learn())
     assert len(a.memory.load()["ways"]) == 1
+
+
+def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
+    from windolive.live.agent import SMART_PROMPT, SMART_TOOLS
+
+    names = {t.name for t in SMART_TOOLS}
+    assert "act" not in names and "find" not in names and "task" in names
+    assert "delegate" in SMART_PROMPT
+
+    started = []
+
+    class S:
+        job = None
+
+        async def start(self, text, user=False):
+            started.append(text)
+            return {"task_id": 1, "state": "running"}
+
+    a = LiveAgent.__new__(LiveAgent)
+    a.s = S()
+    a.smart = True
+    a.tasks = set()
+    a.memory = Memory.in_data_dir(tmp_path)
+    a.memory.remember("My browser is Chrome")
+
+    async def go():
+        r = await a.tool_task("delegate", "open Google Sketch")
+        for t in list(a.tasks):
+            t.cancel()
+        return r
+
+    assert asyncio.run(go())["ok"]
+    assert started[0].startswith("open Google Sketch") and "My browser is Chrome" in started[0]

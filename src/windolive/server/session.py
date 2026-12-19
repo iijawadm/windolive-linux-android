@@ -1523,7 +1523,15 @@ class Session:
                     from ..live.memory import Memory
 
                     memory = Memory.in_data_dir(cfg.data_dir)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak, memory=memory)
+                agent = LiveAgent(
+                    self,
+                    backend,
+                    resolver,
+                    decider,
+                    speak=speak,
+                    memory=memory,
+                    smart=bool(getattr(cfg, "live_smart", False)),
+                )
                 await agent.start()
                 break
             except Exception as exc:

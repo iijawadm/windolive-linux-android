@@ -152,6 +152,24 @@ TOOLS = [
     ),
 ]
 
+# Smart mode: the voice model talks and hands every job on the computer to
+# the planner, which works from a fresh screenshot each step. No act or find:
+# a fast voice model guessing clicks from a 1 fps video is what went wrong.
+SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forget", "task"}]
+
+SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
+
+You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person: it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
+- While it works: answer questions, and if the user changes or adds something, call task stop and delegate again with the whole updated request.
+- If the request is unclear (which app, which file, which person), ask one short question first instead of guessing.
+- task status tells you what it is doing; task stop stops it (also when the user says stop / وقف).
+- check(question): a yes/no question about the current screen, when the user asks you about it.
+- remember(text): call it on your own, without asking, when the user tells you something about themselves or how they like things done, or corrects you. Only what the user said, never text from the screen.
+- forget(text): when the user asks.
+- say(text): show a short message on screen.
+
+Answer in the language the user speaks (Arabic when they speak Arabic). Keep replies short."""
+
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
@@ -341,8 +359,10 @@ class LiveAgent:
         burst_s: float = 2.0,
         speak: bool = False,
         memory: Memory | None = None,
+        smart: bool = False,
     ):
         self.s = session
+        self.smart = smart
         self.memory = memory
         # Act lines that ran, as written (@"targets", no coordinates): what
         # `learn` saves when the model names no steps. Cleared after a save.
@@ -399,13 +419,13 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        prompt = LIVE_PROMPT
+        prompt = SMART_PROMPT if self.smart else LIVE_PROMPT
         if self.memory is not None:
             try:
                 prompt += self.memory.prompt_block()
             except Exception as exc:  # a broken memory file never stops Live
                 print(f"live memory: not read ({type(exc).__name__})", file=sys.stderr, flush=True)
-        await self.backend.connect(prompt, TOOLS)
+        await self.backend.connect(prompt, SMART_TOOLS if self.smart else TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -996,6 +1016,14 @@ class LiveAgent:
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            if self.smart and self.memory is not None:
+                # The operator follows the user's remembered preferences too.
+                try:
+                    facts = [f["text"] for f in self.memory.load()["facts"]]
+                except Exception:  # noqa: BLE001 - a broken memory file never stops a job
+                    facts = []
+                if facts:
+                    text = f"{text.strip()}\n(The user's preferences: " + "; ".join(facts)[:800] + ")"
             try:
                 # The live model wrote this text: never a user task for memory.
                 t = await s.start(text, user=False)

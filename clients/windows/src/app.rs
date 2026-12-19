@@ -109,12 +109,12 @@ pub const PROVIDERS: [Provider; 5] = [
         url: "https://openrouter.ai/keys",
         models: &[
             (
-                "openrouter:anthropic/claude-haiku-5.5",
-                "Claude Haiku 5.5 (recommended)",
+                "openrouter:anthropic/claude-sonnet-5.5",
+                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
             ),
             (
-                "openrouter:anthropic/claude-sonnet-5.5",
-                "Claude Sonnet 5.5 (smarter, costs more)",
+                "openrouter:anthropic/claude-haiku-5.5",
+                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
             ),
             ("openrouter:google/gemini-3.8-flash", "Gemini 3.8 Flash"),
         ],
@@ -125,8 +125,14 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: false,
         url: "https://console.anthropic.com/settings/keys",
         models: &[
-            ("anthropic:claude-haiku-5-5", "Claude Haiku 5.5 (recommended)"),
-            ("anthropic:claude-sonnet-5-5", "Claude Sonnet 5.5 (smarter, costs more)"),
+            (
+                "anthropic:claude-sonnet-5-5",
+                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
+            ),
+            (
+                "anthropic:claude-haiku-5-5",
+                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
+            ),
         ],
     },
     Provider {
@@ -846,7 +852,7 @@ mod tests {
         let both = env(&[("GEMINI_API_KEY", "g"), ("OPENROUTER_API_KEY", "o")]);
         assert_eq!(
             planner(None, &both).as_deref(),
-            Some("openrouter:anthropic/claude-haiku-5.5")
+            Some("openrouter:anthropic/claude-sonnet-5.5")
         );
         // The person's own setx choice stands when nothing is chosen here.
         let named = env(&[("GEMINI_API_KEY", "g"), ("WINDOLIVE_PROVIDER", "ollama:x")]);
