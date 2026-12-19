@@ -11,6 +11,7 @@ WINDOLIVE has no telemetry and no account. The project collects no data.
   vLLM) nothing leaves your computer.
 - **Keys** are read from environment variables when needed and never written
   to disk or logs.
+- **Update check.** Only when you run `windolive update`: one anonymous request to the GitHub releases API, with no machine or user id.
 - **Local files.** Timing logs and task history stay on your computer.
 - **Provider policies.** Data you send to a model provider is handled under
   that provider's own privacy policy.
