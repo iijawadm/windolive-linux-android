@@ -65,7 +65,8 @@ TEST_FEED_ENV = "WINDOLIVE_UPDATE_TEST_FEED"
 TEST_KEYS_ENV = "WINDOLIVE_UPDATE_TEST_KEYS"
 
 SEMVER = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})")
-TAG = re.compile(r"v" + SEMVER.pattern)
+# A release published from the GitHub page may be tagged 1.2.3 or v1.2.3.
+TAG = re.compile(r"v?" + SEMVER.pattern)
 ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
@@ -329,7 +330,7 @@ def parse_manifest(raw: bytes) -> Manifest:
     if data["schema"] != 1 or isinstance(data["schema"], bool):
         raise UpdateError(f"{bad} (schema {data['schema']!r}, this build reads 1).")
     version, tag = data["version"], data["tag"]
-    if not isinstance(version, str) or not SEMVER.fullmatch(version) or tag != f"v{version}":
+    if not isinstance(version, str) or not SEMVER.fullmatch(version) or tag not in (f"v{version}", version):
         raise UpdateError(f"{bad} (version {version!r}, tag {tag!r}).")
     for k in ("published", "notes_url"):
         if not isinstance(data[k], str):
@@ -479,7 +480,15 @@ def download(
     found = _find(feed, current, platform, keys, timeout)
     if isinstance(found, dict):
         raise UpdateError(found["message"])
-    a = found.asset
+    final = _stream(feed, found.manifest.tag, found.asset, to_dir, timeout, progress)
+    return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
+
+
+def _stream(
+    feed: Feed, tag: str, a: Asset, to_dir: str | Path, timeout: float, progress: Callable[[int, int], None] | None
+) -> Path:
+    """Stream one release file into `to_dir` with the signed size as a hard
+    cap; keep it only when its SHA-256 matches the signed manifest."""
     out_dir = Path(to_dir)
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = out_dir / a.name
@@ -488,7 +497,7 @@ def download(
     try:
         digest = hashlib.sha256()
         got = 0
-        conn, resp = _open(feed, feed.asset_url(found.manifest.tag, a.name), "application/octet-stream", timeout)
+        conn, resp = _open(feed, feed.asset_url(tag, a.name), "application/octet-stream", timeout)
         try:
             with os.fdopen(fd, "wb") as fh:
                 fd = -1
@@ -526,7 +535,39 @@ def download(
                 os.unlink(part)
             except FileNotFoundError:
                 pass
-    return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
+    return final
+
+
+def fetch_version(
+    version: str, to_dir: str | Path, platform: str | None = None, feed: Feed | None = None, timeout: float = TIMEOUT
+) -> dict:
+    """Download the installer of exactly `version` (the one running now), by
+    its own signed manifest: the copy an update goes back to if the new
+    version does not start. Never used to move to another version."""
+    feed = feed or default_feed()
+    parse_version(version)
+    platform = platform or platform_id()
+    keys = load_keys(feed.keys_file)
+    if not keys:
+        raise UpdateError("This build has no update key, so it cannot verify updates.")
+    last: UpdateError | None = None
+    for tag in (f"v{version}", version):
+        try:
+            manifest_raw = fetch(feed, feed.asset_url(tag, MANIFEST_NAME), MAX_MANIFEST_BYTES, timeout=timeout)
+            sig = fetch(feed, feed.asset_url(tag, SIGNATURE_NAME), MAX_SIGNATURE_BYTES, timeout=timeout)
+        except UpdateError as exc:
+            last = exc
+            continue
+        verify_signature(manifest_raw, sig, keys)
+        m = parse_manifest(manifest_raw)
+        if m.version != version or m.tag != tag:
+            raise UpdateError(f"The signed manifest of {tag} is for {m.version}, so it was refused.")
+        asset = m.assets.get(platform)
+        if asset is None:
+            raise UpdateError(f"Windolive {version} has no build for this computer ({platform}).")
+        final = _stream(feed, tag, asset, to_dir, timeout, None)
+        return {"status": "downloaded", "version": version, "path": str(final), "sha256": asset.sha256}
+    raise last or UpdateError(f"No signed release of {version} was found.")
 
 
 # --------------------------------------------------------------------- CLI
@@ -538,6 +579,8 @@ def cmd_update(args) -> int:
     try:
         if args.update_cmd == "check":
             out = check(current, args.platform)
+        elif args.update_cmd == "fetch":
+            out = fetch_version(current, args.to, args.platform)
         else:
             report = None
             if getattr(args, "progress", False):
@@ -584,12 +627,13 @@ def add_parser(sub) -> None:
     for name, text in (
         ("check", "say whether a verified newer release exists (one GET)"),
         ("download", "download the installer and verify it; prints its path"),
+        ("fetch", "download this version's own signed installer (the copy an update rolls back to)"),
     ):
         sp = usub.add_parser(name, help=text)
         sp.add_argument("--json", action="store_true", help="print one JSON object")
         sp.add_argument("--current", help="the installed version (default: this brain's)")
         sp.add_argument("--platform", choices=PLATFORMS, help="default: this computer")
-        if name == "download":
+        if name in ("download", "fetch"):
             sp.add_argument("--to", required=True, metavar="DIR", help="folder for the verified file (created 0700)")
             sp.add_argument("--progress", action="store_true", help="JSON progress lines on stderr")
         sp.set_defaults(func=cmd_update)

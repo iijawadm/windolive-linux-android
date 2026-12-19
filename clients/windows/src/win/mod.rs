@@ -12,6 +12,7 @@ pub mod monitor;
 pub mod probe;
 pub mod store;
 pub mod teach;
+pub mod update;
 
 use windolive_client_core::backend::Backends;
 use windolive_client_core::privacy::TargetBinding;

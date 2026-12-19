@@ -72,6 +72,7 @@ const ID_LOG: usize = 13;
 const ID_QUIT: usize = 14;
 const ID_TEACH: usize = 15;
 const ID_MEMORY: usize = 16;
+const ID_UPDATE: usize = 17;
 const ID_EDIT: i32 = 100;
 // Settings window controls.
 const ID_S_PROVIDER: i32 = 200;
@@ -105,6 +106,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static LIVE_ON: AtomicBool = AtomicBool::new(false);
 /// The person pressed the shortcut again: end the Live conversation.
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
+/// A verified update with its rollback copy, waiting for "Update now".
+static PENDING: Mutex<Option<super::update::Ready>> = Mutex::new(None);
 /// The ask box is asking for the name of a job to teach, not a request.
 static ASK_TEACH: AtomicBool = AtomicBool::new(false);
 /// The process id of the brain this app started (0: none).
@@ -430,6 +433,11 @@ fn start() -> Result<(), String> {
             .spawn(move || worker(rx))
             .map_err(|e| format!("worker: {e}"))?;
         let _ = jobs.send(Job::Warm);
+        start_update_checks();
+        if let Some(r) = super::update::take_result() {
+            show(&r, Tone::Done);
+            hide_later_any(15000);
+        }
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
@@ -733,6 +741,10 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING, ID_TEACH, w!("Teach a job (watch me do it once)…"));
         }
         let _ = AppendMenuW(menu, MF_STRING, ID_MEMORY, w!("What Windolive remembers…"));
+        if let Some(v) = PENDING.lock().ok().and_then(|p| p.as_ref().map(|r| r.version.clone())) {
+            let label = wide(&format!("Update now to {v}"));
+            let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings (key, model, shortcut)…"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open the log"));
@@ -769,6 +781,31 @@ fn command(hwnd: HWND, id: usize) {
             }
         }
         ID_MEMORY => open_memory(),
+        ID_UPDATE => {
+            if BUSY.load(Ordering::SeqCst) {
+                show(
+                    "Still working on the last task. Press Esc twice to stop it.",
+                    Tone::Problem,
+                );
+                hide_later(4000);
+                return;
+            }
+            let ready = PENDING.lock().ok().and_then(|p| p.clone());
+            if let Some(r) = ready {
+                match super::update::launch(&r, env!("CARGO_PKG_VERSION")) {
+                    Ok(()) => {
+                        log(&format!("update: handing over to the updater for {}", r.version));
+                        // SAFETY: our own window; quitting lets the install replace this app.
+                        unsafe {
+                            let _ = DestroyWindow(hwnd);
+                        }
+                    }
+                    Err(e) => {
+                        message(&format!("The update could not start: {e}"), MB_ICONERROR);
+                    }
+                }
+            }
+        }
         ID_DRIVE => {
             if let Some(path) = settings_path() {
                 let mut s = Settings::load(&path);
@@ -1204,7 +1241,11 @@ fn worker(rx: Receiver<Job>) {
             }
             Job::Warm => {
                 match ensure_brain(&exe, &mut brain) {
-                    Ok(b) => log(&format!("brain: ready at {}", b.url)),
+                    Ok(b) => {
+                        log(&format!("brain: ready at {}", b.url));
+                        // A waiting updater learns this version works.
+                        super::update::mark_healthy(env!("CARGO_PKG_VERSION"));
+                    }
                     Err(e) => log(&format!("brain: {e}")),
                 }
                 continue;
@@ -2152,4 +2193,44 @@ fn hide_later_any(ms: u32) {
             let _ = PostMessageW(Some(HWND(main as _)), WM_HIDE_LATER, WPARAM(ms as usize), LPARAM(0));
         }
     }
+}
+
+/// In the background: 2 minutes after start, then every 12 hours, look for a
+/// signed newer release and download it with the copy to go back to.
+/// WINDOLIVE_NO_UPDATE=1 turns it off.
+fn start_update_checks() {
+    if env("WINDOLIVE_NO_UPDATE").as_deref() == Some("1") {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("windolive-updates".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(120));
+        loop {
+            let exe = std::env::current_exe().unwrap_or_default();
+            if let Some(python) = crate::brain::bundled_python(&exe) {
+                match super::update::prepare(&python, env!("CARGO_PKG_VERSION")) {
+                    Ok(Some(r)) => {
+                        log(&format!(
+                            "update: {} downloaded and verified, with the rollback copy",
+                            r.version
+                        ));
+                        let v = r.version.clone();
+                        if let Ok(mut p) = PENDING.lock() {
+                            *p = Some(r);
+                        }
+                        if !BUSY.load(Ordering::SeqCst) {
+                            show(
+                                &format!("Windolive {v} is ready. Right-click the icon and choose Update now."),
+                                Tone::Done,
+                            );
+                            hide_later_any(15000);
+                        }
+                        return;
+                    }
+                    Ok(None) => log("update: up to date"),
+                    Err(e) => log(&format!("update: {e}")),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(12 * 3600));
+        }
+    });
 }

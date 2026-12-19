@@ -15,7 +15,10 @@ import sys
 from pathlib import Path
 
 INSTALLERS = ("Windolive-macOS.dmg", "Windolive-linux-x86_64.AppImage", "Windolive-windows-x64.msi")
-ALLOWED = frozenset(INSTALLERS + ("windolive.rb", "windolive-sbom.spdx.json", "SHA256SUMS"))
+ALLOWED = frozenset(
+    INSTALLERS
+    + ("windolive.rb", "windolive-sbom.spdx.json", "SHA256SUMS", "windolive-update.json", "windolive-update.json.sig")
+)
 
 
 def sha256(path: Path) -> str:

@@ -444,3 +444,50 @@ def test_check_makes_no_request_without_being_called(monkeypatch):
     build_parser().parse_args(["doctor"])
     assert calls == []
     assert os.environ.get(update.TEST_FEED_ENV) is None
+
+
+# ---------------------------------------------------------------- rollback copy
+def test_fetch_version_gets_the_running_versions_own_signed_installer(gh, feed_dir, key, tmp_path):
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    release(feed_dir, "0.4.0", priv)
+    out = update.fetch_version("0.3.0", tmp_path / "rollback", "macos-arm64", feed(gh, keys))
+    assert out["status"] == "downloaded" and out["version"] == "0.3.0"
+    assert Path(out["path"]).read_bytes() == DMG
+    with pytest.raises(UpdateError):
+        update.fetch_version("0.9.0", tmp_path / "rollback", "macos-arm64", feed(gh, keys))  # no such release
+
+
+def test_a_tag_without_v_is_the_same_version():
+    assert update.tag_version("0.8.0") == (0, 8, 0)
+    m = json.loads(_m())
+    m["tag"] = m["version"]
+    assert update.parse_manifest(json.dumps(m).encode()).tag == m["version"]
+
+
+def test_release_signing_script_matches_the_reader(tmp_path, monkeypatch):
+    import base64
+    import importlib.util
+
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    spec = importlib.util.spec_from_file_location(
+        "sign_update", Path(__file__).parent.parent / "scripts" / "release" / "sign_update.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    k = Ed25519PrivateKey.generate()
+    raw = k.private_bytes(s.Encoding.Raw, s.PrivateFormat.Raw, s.NoEncryption())
+    pub = k.public_key().public_bytes(s.Encoding.Raw, s.PublicFormat.Raw)
+    (tmp_path / "Windolive-windows-x64.msi").write_bytes(b"msi" * 100)
+    monkeypatch.setenv("WINDOLIVE_UPDATE_KEY", base64.b64encode(raw).decode())
+    assert mod.main(["x", str(tmp_path), "v0.8.0"]) == 0
+    data = (tmp_path / "windolive-update.json").read_bytes()
+    update.verify_signature(data, (tmp_path / "windolive-update.json.sig").read_bytes(), [pub])
+    m = update.parse_manifest(data)
+    assert m.version == "0.8.0" and m.assets["windows-x64"].size == 300
+    monkeypatch.delenv("WINDOLIVE_UPDATE_KEY")
+    (tmp_path / "windolive-update.json").unlink()
+    assert mod.main(["x", str(tmp_path), "v0.8.0"]) == 0  # no key: nothing written, the release still ships
+    assert not (tmp_path / "windolive-update.json").exists()
