@@ -1042,3 +1042,20 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn dry_run_ignores_the_users_mouse_and_keys_but_not_esc_twice() {
+    // Dry-run injects nothing, so moving the mouse or typing while it plans
+    // must not stop the task (a first Windows run stopped at "interrupted by
+    // the user" this way). Esc twice still stops everything.
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "click 10 10"), cmd("c2", "wait 60"), cmd("c3", "type \"hi\"")]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
+    assert!(!c.stopped());
+}

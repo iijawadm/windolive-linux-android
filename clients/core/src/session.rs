@@ -149,6 +149,9 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Each command's line as the brain sent it, by cmd_id, so a run can
+    /// print what was planned in words (local only).
+    pub lines: Vec<(String, String)>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -179,6 +182,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            lines: Vec::new(),
             refusals: Vec::new(),
         }
     }
@@ -423,6 +427,8 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                self.lines
+                    .extend(c.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone())));
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
@@ -720,11 +726,11 @@ impl<T: Transport> Client<T> {
     /// session for good; other user input NACKs what is in flight.
     ///
     /// Takeover follows the macOS client: it applies while commands are in
-    /// flight or the agent holds a key or button, and not in background or
-    /// guide mode (the user keeps working elsewhere there). Esc twice applies
-    /// in every mode. Both let go of whatever the agent holds.
+    /// flight or the agent holds a key or button, and not in dry-run,
+    /// background or guide mode (dry-run injects nothing, and the user keeps
+    /// working elsewhere in the other two). Esc twice applies in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        let interrupts = !matches!(self.cfg.mode, Mode::DryRun | Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {

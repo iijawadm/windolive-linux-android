@@ -274,13 +274,14 @@ pub fn run_with_output(
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
-    for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
+    for (i, r) in c.results.iter().enumerate() {
+        let line = c
+            .lines
+            .iter()
+            .find(|(id, _)| id == &r.cmd_id)
+            .map(|(_, l)| l.as_str())
+            .unwrap_or_default();
+        output(step_line(i + 1, line, a.mode, r.ok, r.error.as_deref()));
     }
     for s in &c.said {
         output(format!("say: {s}"));
@@ -306,6 +307,66 @@ pub fn run_with_output(
 /// Session log lines for the terminal, each with `prefix`. A run whose
 /// target stays hidden logs the same refusal on every capture, so repeats
 /// in a row print once with a count.
+/// One result as a person reads it: "step 2: would click at 640, 360".
+/// A failure keeps `ok=false` and the reason, so scripts can still find it.
+pub fn step_line(n: usize, line: &str, mode: Mode, ok: bool, error: Option<&str>) -> String {
+    let what = describe_line(line);
+    match (ok, mode) {
+        (true, Mode::DryRun) => format!("step {n}: would {what}"),
+        (true, _) => format!("step {n}: {what} (done)"),
+        (false, _) => format!(
+            "step {n}: {what} (not done, ok=false: {})",
+            error.unwrap_or("no reason given")
+        ),
+    }
+}
+
+/// A command line in plain words. Unknown lines are shown as they are.
+pub fn describe_line(line: &str) -> String {
+    let line = line.trim();
+    if line.is_empty() {
+        return "run a command".into();
+    }
+    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    let nums: Vec<&str> = rest.split_whitespace().collect();
+    let at = |i: usize| match (nums.get(i), nums.get(i + 1)) {
+        (Some(x), Some(y)) => format!("at {x}, {y}"),
+        _ => String::new(),
+    };
+    match verb {
+        "click" => {
+            let button = nums.get(2).filter(|b| ["right", "middle"].contains(b));
+            match button {
+                Some(b) => format!("{b}-click {}", at(0)),
+                None => format!("click {}", at(0)),
+            }
+        }
+        "double" => format!("double-click {}", at(0)),
+        "move" => format!("move the pointer to {}", at(0).trim_start_matches("at ")),
+        "drag" => match nums.as_slice() {
+            [x1, y1, x2, y2, ..] => format!("drag from {x1}, {y1} to {x2}, {y2}"),
+            _ => format!("drag {rest}"),
+        },
+        "scroll" => match nums.as_slice() {
+            [_, _, _, dy, ..] if dy.starts_with('-') => "scroll up".into(),
+            [_, _, _, _, ..] => "scroll down".into(),
+            _ => "scroll".into(),
+        },
+        "type" => format!("type {rest}"),
+        "press" => format!("press {rest}"),
+        "hold" => format!("hold {rest}"),
+        "release" => format!("let go of {rest}"),
+        "wait" => format!("wait {rest} ms"),
+        "open" => format!("open {rest}"),
+        "focus" => format!("focus element {rest}"),
+        "say" => format!("say {rest}"),
+        "done" => format!("finish: {rest}"),
+        "point" | "circle" | "arrow" | "highlight" => format!("show {verb} {rest}"),
+        _ => line.to_string(),
+    }
+}
+
 pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut runs: Vec<(String, usize)> = Vec::new();
     for line in log {
@@ -777,5 +838,40 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn steps_read_as_words() {
+        assert_eq!(
+            step_line(1, "click 640 360", Mode::DryRun, true, None),
+            "step 1: would click at 640, 360"
+        );
+        assert_eq!(
+            step_line(2, "type \"hello\"", Mode::DryRun, true, None),
+            "step 2: would type \"hello\""
+        );
+        assert_eq!(
+            step_line(3, "press control+s", Mode::Background, true, None),
+            "step 3: press control+s (done)"
+        );
+        assert_eq!(
+            step_line(
+                4,
+                "open \"Notepad\"",
+                Mode::DryRun,
+                false,
+                Some("bad_command: interrupted by the user")
+            ),
+            "step 4: open \"Notepad\" (not done, ok=false: bad_command: interrupted by the user)"
+        );
+        assert_eq!(describe_line("scroll 10 20 0 -300"), "scroll up");
+        assert_eq!(describe_line("click 5 6 right"), "right-click at 5, 6");
+        assert_eq!(describe_line("move 1 2"), "move the pointer to 1, 2");
+        assert_eq!(describe_line("frobnicate 1"), "frobnicate 1");
     }
 }
