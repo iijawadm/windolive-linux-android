@@ -45,6 +45,8 @@ Tools:
     open "Chrome"      open "https://adsmanager.facebook.com"      open "Downloads"
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Windolive locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  Name the place by what it is and where, never by the text you are about to type: search Instagram for a name = click @"Instagram search box", type "the name", then pick the result. Text that also appears elsewhere (the user's own name on a browser's profile button) is not the target.
+  Inside a browser, say which page ("Instagram search box", "YouTube search field"): the browser's own toolbar is never what the user means unless they say so.
   Take the shortest way: open "App" starts or switches to an app, open "https://..." goes straight to a site, and keyboard shortcuts (ctrl+l, ctrl+t, ctrl+f) beat clicking through menus.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. It costs a second: use it only after a step that matters (sent, saved, signed in, the right page opened), never after every click.

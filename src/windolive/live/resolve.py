@@ -24,7 +24,8 @@ from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
+# Mac AX roles and the Windows client's role names (clients/windows/src/uia.rs).
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"}
 BUTTON_ROLES = {
     "AXButton",
     "AXMenuButton",
@@ -34,6 +35,12 @@ BUTTON_ROLES = {
     "AXRadioButton",
     "AXTab",
     "AXMenuItem",
+    "button",
+    "link",
+    "checkbox",
+    "radio",
+    "tab",
+    "menuitem",
 }
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
@@ -43,10 +50,18 @@ ROLE_WORDS: dict[str, set[str]] = {
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
     "button": BUTTON_ROLES,
-    "link": {"AXLink"},
-    "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
-    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    "link": {"AXLink", "link"},
+    "checkbox": {"AXCheckBox", "checkbox"},
+    "tab": {"AXTab", "AXRadioButton", "tab"},
+    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "menuitem"},
+    # Arabic role words: "خانة البحث", "زر الإرسال", "رابط".
+    "خانة": TEXT_ROLES,
+    "خانه": TEXT_ROLES,
+    "حقل": TEXT_ROLES,
+    "مربع": TEXT_ROLES,
+    "زر": BUTTON_ROLES,
+    "زرار": BUTTON_ROLES,
+    "رابط": {"AXLink", "link"},
 }
 ORDINALS = {
     "first": 1,
@@ -98,13 +113,17 @@ STOP = {
     "tap",
 }
 INTERACTIVE = (
-    TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+    TEXT_ROLES
+    | BUTTON_ROLES
+    | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+    | {"cell", "row", "slider", "image", "text"}
 )
 
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    # Any script: "مصطفى بشرى" is two words, as "search box" is.
+    for w in re.findall(r"[^\W_]+", text.lower()):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 
@@ -124,7 +143,9 @@ class Found:
 
 
 def candidate_text(c: dict) -> str:
-    return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
+    # `page`: the web page the element is in ("Instagram"), so "the Instagram
+    # search box" is the page's field and not the browser's profile button.
+    return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value", "page"))
 
 
 def describe(c: dict) -> str:
@@ -144,7 +165,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     role = c.get("role", "")
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
-    if role == "AXStaticText":
+    if role in ("AXStaticText", "text"):
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
@@ -172,7 +193,12 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if ordinal is None:
         # Equal matches: what sits in an open menu, popover, sheet or dialog
         # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        # Then what is in the page beats the browser's own toolbar (a profile
+        # button that shows the same name as a link on the page).
+        s, c = max(
+            scored,
+            key=lambda sc: (round(sc[0], 3), bool(sc[1].get("layer")), bool(sc[1].get("page")), -sc[1].get("y", 0)),
+        )
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -181,7 +207,7 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     counts: dict[str, int] = {}
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
-    role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
+    role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r not in ("AXStaticText", "text")))
     group = sorted(
         (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )

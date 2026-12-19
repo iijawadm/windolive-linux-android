@@ -339,6 +339,7 @@
         "help": {"type": "string", "description": "AX help text (tooltip)."},
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},
         "dialog": {"type": "string", "description": "The title and text of the sheet, dialog or alert the element sits in."},
+        "page": {"type": "string", "description": "The web page or document the element sits in (a browser's page, not its toolbar)."},
         "layer": {"type": "string", "enum": ["menu", "popover", "sheet", "dialog"], "description": "The open menu, popover, sheet or dialog the element sits in, on top of the app. Listed first."},
         "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}
       },

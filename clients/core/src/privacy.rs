@@ -269,11 +269,21 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
+    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>, Option<String>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    /// `page`: the name of the web page or document `n` sits in (a browser's
+    /// page, not its toolbar), so "the Instagram search box" is not the
+    /// browser's profile button that shows the same name.
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&str>,
+        page: Option<&str>,
+        out: &mut Found<'a>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -287,24 +297,29 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n, dialog.map(str::to_string)));
+            out.push((g, n, dialog.map(str::to_string), page.map(str::to_string)));
         }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
+        let doc = if n.role == "document" {
+            Some(n.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("page"))
+        } else {
+            page
+        };
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, doc, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, None, &mut found);
+        walk(r, binding, frame, None, None, &mut found);
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, n, _, _)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n, dialog))| AxElement {
+        .map(|(i, (_, n, dialog, page))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -314,6 +329,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
             dialog,
+            page: page.map(|p| p.chars().take(80).collect()),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -450,6 +466,26 @@ mod tests {
             rect,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn elements_in_a_web_page_carry_the_page_name_and_the_toolbar_does_not() {
+        let mut window = node("group", "Chrome", APP, [0, 0, 400, 300]);
+        let mut page = node("document", "Instagram", APP, [0, 40, 400, 260]);
+        page.children = vec![node("field", "Search", APP, [10, 60, 200, 20])];
+        window.children = vec![node("button", "Mustafa Bushra", APP, [350, 5, 30, 30]), page];
+        let (table, _) = element_table(&[window], APP, [400, 300]);
+        let by = |t: &str| {
+            table
+                .iter()
+                .find(|e| e.title.as_deref() == Some(t))
+                .unwrap()
+                .page
+                .clone()
+        };
+        assert_eq!(by("Search").as_deref(), Some("Instagram"));
+        assert_eq!(by("Mustafa Bushra"), None);
+        assert_eq!(by("Instagram"), None); // the page itself is not inside itself
     }
 
     #[test]
