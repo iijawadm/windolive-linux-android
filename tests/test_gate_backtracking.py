@@ -33,7 +33,9 @@ FLOOR_MS = 0.5
 # Linear growth doubles the time when the input doubles; quadratic is 4x.
 MAX_RATIO = 3.0
 # Python 3.11 to 3.13 on an M-series Mac: the slowest unit takes about 2.5 ms.
-CAP_MS = 10.0
+# Shared Windows CI runners are slower and noisier (one 'curl x' unit went
+# just over 10 ms), so they get more room; growth is still judged by MAX_RATIO.
+CAP_MS = 25.0 if sys.platform == "win32" else 10.0
 # A search this slow at a small size is exponential: fail before larger ones.
 ABORT_MS = 200.0
 
