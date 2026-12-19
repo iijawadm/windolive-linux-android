@@ -126,7 +126,8 @@ Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue
 Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
 if (-not $Alive) { throw "the app exited at start (code $($App.ExitCode)). Log:`n$Started" }
 if ($Started -notmatch "Windolive app ") { throw "the app wrote no log at $AppLog" }
-if ($Started -match "cannot start") { throw "the app could not start:`n$Started" }
+if ($Started -match "cannot start|panic") { throw "the app could not start:`n$Started" }
+if ($Started -notmatch "ready: hotkey") { throw "the app did not finish starting:`n$Started" }
 Write-Host "app: started and stayed up"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"

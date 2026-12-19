@@ -458,3 +458,42 @@ fn silence_is_not_a_request() {
         "ends at once with the brain's words, not a timeout"
     );
 }
+
+#[test]
+fn the_app_drives_only_with_the_brain_it_started() {
+    use windolive_client_core::owner;
+    use windolive_client_core::runner::{RunHooks, parse_args, run_with_output};
+
+    let token = owner::random_hex().unwrap();
+    let Some(b) = brain_with_token(Some(&token)) else {
+        return;
+    };
+    // As the app builds it: drive, with the person's one-time yes.
+    let mut a = parse_args(&[
+        "--fake".into(),
+        "--brain".into(),
+        b.url.clone(),
+        "--text".into(),
+        "fill in the form for me".into(),
+    ])
+    .unwrap();
+    a.mode = Mode::Drive;
+    a.drive_consent = true;
+    // The brain that this launch started takes the drive session; only its
+    // scripted demo model is refused (it never acts outside dry-run), so
+    // nothing is posted.
+    let (backends, h) = fakes::backends(None);
+    let hooks = RunHooks {
+        owner_token: Some(token),
+        ..RunHooks::fake()
+    };
+    let err = run_with_output("windolive-test/0.1", &a, backends, hooks, |_| {}).unwrap_err();
+    assert!(err.contains("dry-run only"), "{err}");
+    assert!(h.posted.borrow().is_empty());
+
+    // Without the owner proof the brain refuses the drive session itself.
+    let (backends, h) = fakes::backends(None);
+    let err = run_with_output("windolive-test/0.1", &a, backends, RunHooks::fake(), |_| {}).unwrap_err();
+    assert!(!err.contains("dry-run only"), "refused before any task: {err}");
+    assert_eq!(*h.grabs.borrow(), 0, "nothing captured");
+}

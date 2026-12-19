@@ -193,6 +193,8 @@ pub fn run() -> i32 {
         }
     };
     log(&format!("Windolive app {}", env!("CARGO_PKG_VERSION")));
+    // No console: a panic's message goes to the log instead.
+    std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
     match start() {
         Ok(()) => {}
         Err(e) => {
@@ -351,6 +353,7 @@ fn start() -> Result<(), String> {
             })
         });
         tray(NIM_ADD, true);
+        log(&format!("ready: hotkey {hotkey:?}"));
     }
     if !app::model_ready(&env) {
         message(app::NO_KEY, MB_ICONINFORMATION);
@@ -473,6 +476,27 @@ fn ask_window(instance: HINSTANCE) -> Result<(HWND, HWND, HWND), String> {
         )
         .map_err(|e| format!("type button: {e}"))?;
         Ok((ask, edit, go))
+    }
+}
+
+/// A window procedure body that panics must not take the app down (a panic
+/// cannot unwind out of a window procedure): it is logged, and Windows'
+/// default handling answers the message.
+fn guarded(
+    name: &str,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    body: fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+) -> LRESULT {
+    match std::panic::catch_unwind(|| body(hwnd, msg, wparam, lparam)) {
+        Ok(r) => r,
+        Err(_) => {
+            log(&format!("{name}: message {msg:#x} failed (panic above)"));
+            // SAFETY: default handling of our own window's message.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
     }
 }
 
@@ -699,6 +723,10 @@ fn place_bar(bar: HWND) {
 }
 
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded("main_proc", hwnd, msg, wparam, lparam, main_proc_inner)
+}
+
+fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let taskbar_created = UI.with(|ui| ui.borrow().as_ref().map(|u| u.taskbar_created));
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
@@ -774,6 +802,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
 }
 
 extern "system" fn bar_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded("bar_proc", hwnd, msg, wparam, lparam, bar_proc_inner)
+}
+
+fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg != WM_PAINT {
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -841,6 +873,10 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 }
 
 extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded("ask_proc", hwnd, msg, wparam, lparam, ask_proc_inner)
+}
+
+fn ask_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND if (wparam.0 & 0xffff) as i32 == IDOK.0 => {
             let edit = UI.with(|ui| ui.borrow().as_ref().map(|u| u.edit));
