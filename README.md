@@ -55,7 +55,7 @@ To check the file you downloaded is the one GitHub built, compare its hash with 
 Get-FileHash .\Windolive-windows-x64.msi -Algorithm SHA256
 ```
 
-Code signing is on the [roadmap](#roadmap).
+Code signing: see [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) (applying to the SignPath Foundation for free open-source signing). Privacy: [PRIVACY.md](PRIVACY.md).
 
 ### From source (PowerShell)
 
