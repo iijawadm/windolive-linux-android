@@ -696,10 +696,19 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
+                    t0 = time.perf_counter()
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    t1 = time.perf_counter()
                     out = await self.s.live_act([resolved])
+                    # Where a step's time goes (the app copies it to its log).
+                    print(
+                        f"live step: {line.strip()[:60]!r} find {(t1 - t0) * 1000:.0f} ms, "
+                        f"check and run {(time.perf_counter() - t1) * 1000:.0f} ms",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
@@ -751,9 +760,11 @@ class LiveAgent:
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
+        t0 = time.perf_counter()
         async with asyncio.timeout(8):
             answers = await self.decider.decide([q], images=[frame])
         self.metrics.decisions += 1
+        print(f"live check: {(time.perf_counter() - t0) * 1000:.0f} ms", file=sys.stderr, flush=True)
         p = answers[0].probability if answers else None
         if p is None:
             return {"ok": False, "error": "no answer"}

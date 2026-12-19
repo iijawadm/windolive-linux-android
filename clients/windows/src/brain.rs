@@ -133,6 +133,16 @@ impl StartedBrain {
         lines.iter().filter(|l| l.starts_with("note:")).cloned().collect()
     }
 
+    /// The brain's timing lines since the last call ("live step: ...",
+    /// "live check: ..."), taken out of its output for the app's log.
+    pub fn take_timings(&self) -> Vec<String> {
+        let mut lines = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        let is_timing = |l: &String| l.starts_with("live step:") || l.starts_with("live check:");
+        let out = lines.iter().filter(|l| is_timing(l)).cloned().collect();
+        lines.retain(|l| !is_timing(l));
+        out
+    }
+
     /// When the brain has exited during the run: why, with its output.
     pub fn exited(&mut self) -> Option<String> {
         let status = self.child.try_wait().ok().flatten()?;

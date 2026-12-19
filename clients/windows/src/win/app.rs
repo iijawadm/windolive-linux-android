@@ -108,6 +108,8 @@ static MAIN: OnceLock<isize> = OnceLock::new();
 static LOG: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
 /// WINDOLIVE_APP_TRACE=1: log every window message (the install check sets it).
 static TRACE: AtomicBool = AtomicBool::new(false);
+/// When the app started (log timestamps count from here).
+static START: OnceLock<Instant> = OnceLock::new();
 
 enum Job {
     /// Start the brain early, so the first request does not wait for it.
@@ -188,7 +190,9 @@ fn log(line: &str) {
     if let Ok(mut f) = file.lock()
         && let Some(f) = f.as_mut()
     {
-        let _ = writeln!(f, "{line}");
+        // Seconds since the app started, so the log shows where time goes.
+        let t = START.get_or_init(Instant::now).elapsed().as_secs_f64();
+        let _ = writeln!(f, "[{t:9.3}] {line}");
     }
 }
 
@@ -1151,6 +1155,11 @@ fn worker(rx: Receiver<Job>) {
             Job::Live(provider, drive) => {
                 let result = ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive));
                 LIVE_ON.store(false, Ordering::SeqCst);
+                if let Some(b) = brain.as_ref().and_then(|b| b.started.as_ref()) {
+                    for t in b.take_timings() {
+                        log(&format!("brain: {t}"));
+                    }
+                }
                 if let Err(e) = &result {
                     log(&format!("error: {e}"));
                     if let Some(b) = brain.as_mut().and_then(|b| b.started.as_mut())

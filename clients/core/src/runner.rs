@@ -301,6 +301,9 @@ pub struct LiveHooks {
 /// How long Live may take to connect before the run gives up.
 pub const LIVE_START_WAIT: Duration = Duration::from_secs(30);
 
+/// Frames in Live when nothing ran (a step that ran sends one at once).
+pub const LIVE_FRAME_GAP: Duration = Duration::from_millis(500);
+
 /// Said when the live model never answered `live.start`.
 pub const LIVE_NO_START: &str = "Live mode did not start: the live model did not answer";
 
@@ -332,6 +335,7 @@ pub fn run_live(
     let mut last_frame = Instant::now();
     let mut shown = 0;
     let mut was_on = false;
+    let mut acted_seen = 0;
     let outcome = loop {
         c.poll_user()?;
         if c.stopped() {
@@ -362,7 +366,11 @@ pub fn run_live(
         if !was_on && started.elapsed() > LIVE_START_WAIT {
             break Err(LIVE_NO_START.into());
         }
-        if last_frame.elapsed() >= Duration::from_secs(1) {
+        // A frame right after each step lands, so the brain checks the
+        // result without waiting for the next tick; otherwise twice a second.
+        let acted = c.results.len() != acted_seen;
+        if acted || last_frame.elapsed() >= LIVE_FRAME_GAP {
+            acted_seen = c.results.len();
             c.capture_once()?;
             last_frame = Instant::now();
         }

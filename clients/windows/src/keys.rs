@@ -282,9 +282,9 @@ impl<'a> TypingWatch<'a> {
     }
 }
 
-/// Steps of a visible pointer glide, and the pause after each (about 0.2 s).
-pub const GLIDE_STEPS: usize = 14;
-pub const GLIDE_STEP_MS: u64 = 12;
+/// Steps of a visible pointer glide, and the pause after each (0.1 s in all).
+pub const GLIDE_STEPS: usize = 10;
+pub const GLIDE_STEP_MS: u64 = 10;
 
 /// The pointer glides to each spot instead of jumping, so the person sees
 /// where the agent is going (as a person moves a mouse). Each move becomes
