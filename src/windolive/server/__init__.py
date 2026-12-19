@@ -288,7 +288,19 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    # The client is on this computer: a slow pong (its thread busy starting an
+    # app for a few seconds) is not a dead connection, and a closed client
+    # closes the socket anyway. 20 s (the default) dropped Live conversations.
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        ping_interval=30,
+        ping_timeout=120,
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

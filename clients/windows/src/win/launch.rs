@@ -75,14 +75,35 @@ fn running() -> Vec<(isize, String, String)> {
         .collect()
 }
 
-fn shell_open(target: &HSTRING) -> Result<(), String> {
-    // SAFETY: a plain ShellExecute of a link, folder or shortcut; strings live for the call.
-    let r = unsafe { ShellExecuteW(None, w!("open"), target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+fn shell_open_now(target: &HSTRING) -> Result<(), String> {
+    // SAFETY: a COM apartment for this thread (the shell needs one), then a
+    // plain ShellExecute of a link, folder or shortcut; strings live for the call.
+    let r = unsafe {
+        let _ =
+            windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        ShellExecuteW(None, w!("open"), target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+    };
     if r.0 as isize > 32 {
         Ok(())
     } else {
         Err(format!("open: Windows could not open it (code {})", r.0 as isize))
     }
+}
+
+/// ShellExecute can take many seconds (a browser starting, a link handed to
+/// a running browser): it runs on a thread of its own, and after
+/// `OPEN_WAIT` the step reports success while the app keeps starting, so
+/// the session is never blocked (a blocked session missed the brain's
+/// keepalive and the Live conversation dropped).
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+fn shell_open(target: &HSTRING) -> Result<(), String> {
+    let target = target.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(shell_open_now(&target));
+    });
+    rx.recv_timeout(OPEN_WAIT).unwrap_or(Ok(()))
 }
 
 fn known_folder(f: KnownFolder) -> Result<HSTRING, String> {

@@ -277,6 +277,24 @@ AxQuery = Callable[[], Awaitable[list[dict] | None]]
 AX_POLL_S = 0.25
 
 
+CACHE_S = 300.0  # a grounder answer is reused this long while its spot looks the same
+
+
+def same_spot(a: Frame, b: Frame, x: int, y: int, r: int = 40, threshold: float = 6.0) -> bool:
+    """Whether the square around (x, y) looks the same in both frames."""
+    from io import BytesIO
+
+    from PIL import Image, ImageChops, ImageStat
+
+    box = (max(0, x - r), max(0, y - r), min(a.width, x + r), min(a.height, y + r))
+    try:
+        with Image.open(BytesIO(a.jpeg)) as ia, Image.open(BytesIO(b.jpeg)) as ib:
+            ca, cb = ia.convert("L").crop(box), ib.convert("L").crop(box)
+            return float(ImageStat.Stat(ImageChops.difference(ca, cb)).mean[0]) < threshold
+    except OSError:
+        return False
+
+
 class Resolver:
     """Tiers: AX fuzzy match (free, ms) -> a choice question over the numbered
     AX table (Decisions API, text only) -> pixel grounder on the frame."""
@@ -305,6 +323,7 @@ class Resolver:
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self._cache: dict[str, tuple[Found, Frame, float]] = {}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -377,46 +396,87 @@ class Resolver:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _ground(self, target: str, frame: Frame) -> tuple[int, int] | None:
+        try:
+            async with asyncio.timeout(15):
+                return await self.grounder.locate(target, frame)
+        except Exception:
+            return None
+
+    def _cached(self, target: str, frame: Frame | None) -> Found | None:
+        """A spot the grounder found for the same words a moment ago, when the
+        screen around it has not changed (the same tool in Photoshop, asked
+        for three times, cost three model calls)."""
+        hit = self._cache.get(" ".join(target.lower().split()))
+        if hit is None or frame is None:
+            return None
+        found, then, t = hit
+        if time.monotonic() - t > CACHE_S or (frame.width, frame.height) != (then.width, then.height):
+            return None
+        if not same_spot(then, frame, found.x, found.y):
+            return None
+        return Found(found.x, found.y, found.label, found.via + "+cache", 0.0, found.score, found.role)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        then the grounder. The grounder starts as soon as the first AX look
+        misses, alongside the retries, so a miss costs the slower of the two
+        and not their sum."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
-        while self.ax_query is not None:
-            # A table can arrive while the client is answering ax.query.
-            previous = self.elements.latest if self.elements is not None else None
-            seq = self.ring.seq if self.ring is not None else 0  # a frame during the query wakes the retry
-            cands = await self.ax_query()
-            if cands is None:  # client cannot answer AX queries
-                break
-            if not cands and self.empty_ends:
-                break
-            m = match_ax(target, cands)
-            if m:
-                c, s = m
-                self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                break
-            await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
-        if cands and self.chooser is not None:
-            c = await self._choose(target, cands)
-            if c is not None:
-                self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+        ground: asyncio.Task | None = None
         frame = self.frame()
-        if self.grounder is not None and frame is not None:
-            try:
-                async with asyncio.timeout(15):
-                    pt = await self.grounder.locate(target, frame)
-            except Exception:
-                pt = None
+        try:
+            while self.ax_query is not None:
+                # A table can arrive while the client is answering ax.query.
+                previous = self.elements.latest if self.elements is not None else None
+                seq = self.ring.seq if self.ring is not None else 0  # a frame during the query wakes the retry
+                cands = await self.ax_query()
+                if cands is None:  # client cannot answer AX queries
+                    break
+                if not cands and self.empty_ends:
+                    break
+                m = match_ax(target, cands)
+                if m:
+                    c, s = m
+                    self.stats["ax"] += 1
+                    return self._found(c, "ax", t0, s)
+                cached = self._cached(target, self.frame())
+                if cached is not None:
+                    self.stats["grounder"] += 1
+                    return cached
+                if ground is None and self.grounder is not None and frame is not None:
+                    ground = asyncio.create_task(self._ground(target, frame))
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
+            if cands and self.chooser is not None:
+                c = await self._choose(target, cands)
+                if c is not None:
+                    self.stats["ax_choice"] += 1
+                    return self._found(c, "ax+choice", t0, 0.8)
+            if ground is None:
+                frame = self.frame()
+                cached = self._cached(target, frame)
+                if cached is not None:
+                    self.stats["grounder"] += 1
+                    return cached
+                if self.grounder is not None and frame is not None:
+                    ground = asyncio.create_task(self._ground(target, frame))
+            pt = await ground if ground is not None else None
+            ground = None
             if pt:
                 self.stats["grounder"] += 1
-                return Found(
+                f = Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
                 )
-        self.stats["miss"] += 1
-        return None
+                if frame is not None:
+                    self._cache[" ".join(target.lower().split())] = (f, frame, time.monotonic())
+                return f
+            self.stats["miss"] += 1
+            return None
+        finally:
+            if ground is not None:
+                ground.cancel()
