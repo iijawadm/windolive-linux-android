@@ -56,6 +56,15 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
+    backups = [b.strip() for b in config.provider_fallbacks.split(",") if b.strip() and b.strip() != spec]
+    if spec == config.provider and backups:
+        from .fallback import FallbackProvider
+
+        return FallbackProvider(spec, backups, lambda s: _single(s, config))
+    return _single(spec, config)
+
+
+def _single(spec: str, config: Config) -> Provider:
     vendor, model = split_spec(spec)
     mod_name = VENDORS.get(vendor)
     if mod_name is None:

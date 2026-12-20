@@ -105,6 +105,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "provider_fallbacks",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -190,6 +191,9 @@ DRIVE_MAX_TURNS = 10
 @dataclass
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
+    # Comma-separated specs tried in order when the planner's model is gone,
+    # rate-limited or overloaded (the app passes its company's other models).
+    provider_fallbacks: str = ""
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
 

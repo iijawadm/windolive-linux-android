@@ -176,6 +176,34 @@ pub fn mic_blocked() -> bool {
     deny(HKEY_LOCAL_MACHINE, MIC_STORE) || deny(HKEY_CURRENT_USER, MIC_STORE) || deny(HKEY_CURRENT_USER, MIC_DESKTOP)
 }
 
+/// The person ticked "allow the microphone": turn on this user's two
+/// switches (microphone access, and desktop apps). Windows reads them on the
+/// next open of the mic, no restart. A whole-PC "Deny" set by an admin is
+/// left alone: `Err` says the person must change it in Windows Settings.
+pub fn allow_mic() -> Result<(), String> {
+    let data: Vec<u16> = "Allow".encode_utf16().chain(std::iter::once(0)).collect();
+    for key in [MIC_STORE, MIC_DESKTOP] {
+        // SAFETY: HKCU values; `data` lives for the call.
+        let r = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key,
+                w!("Value"),
+                REG_SZ.0,
+                Some(data.as_ptr() as *const _),
+                (data.len() * 2) as u32,
+            )
+        };
+        if r != ERROR_SUCCESS {
+            return Err(format!("cannot turn the microphone on (error {})", r.0));
+        }
+    }
+    if mic_blocked() {
+        return Err("the microphone is turned off for the whole PC".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

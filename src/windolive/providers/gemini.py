@@ -75,6 +75,20 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     return payload
 
 
+# Used when Google retires a model without naming the one to use instead.
+FALLBACK_MODEL = "gemini-4-carbon"
+
+
+def retired_model_replacement(exc: ProviderError) -> str | None:
+    """The model to use instead when Google answered 404 because the model is
+    retired ("no longer available ... use models/X"), else None."""
+    text = str(exc)
+    if not text.startswith("HTTP 404 from ") or "no longer available" not in text:
+        return None
+    m = re.search(r"use models/([a-z0-9][a-z0-9.\-]*[a-z0-9])", text)
+    return m.group(1) if m else FALLBACK_MODEL
+
+
 def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
     """Retry a bad request once, reusing the frames encoded for this turn."""
     # Only the prefix comes from the HTTP status. The error body or an SSE
@@ -115,6 +129,7 @@ class GeminiProvider:
         self.timing = StreamTiming()
         payload = build_payload(messages, images, max_tokens, self.thinking)
         retried = False
+        moved = False
         while True:
             yielded = False
             try:
@@ -148,6 +163,18 @@ class GeminiProvider:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")
             except ProviderError as exc:
+                replacement = None if yielded or moved else retired_model_replacement(exc)
+                if replacement:
+                    # Google retired the model and names its successor: use it
+                    # for the rest of this run instead of failing every step.
+                    moved = True
+                    self.model = replacement
+                    self.name = f"gemini:{replacement}"
+                    self.thinking = default_thinking(replacement)
+                    payload = build_payload(messages, images, max_tokens, self.thinking)
+                    url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
+                    self.timing = StreamTiming()
+                    continue
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
                     self.timing = StreamTiming()

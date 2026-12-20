@@ -49,6 +49,7 @@ use windows::core::{PCWSTR, PSTR, w};
 
 use super::store;
 use crate::app::{self, Hotkey, Request, Settings};
+use crate::i18n::{self, tr};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY: u32 = WM_APP + 2;
@@ -57,6 +58,8 @@ const WM_DONE: u32 = WM_APP + 3;
 const WM_OPEN_SETTINGS: u32 = WM_APP + 4;
 /// From another thread: hide the bar after `wparam` ms.
 const WM_HIDE_LATER: u32 = WM_APP + 5;
+/// Make the Settings window again in the language just chosen.
+const WM_REBUILD_SETTINGS: u32 = WM_APP + 6;
 /// The hidden main window's title names the version, so a newer start can
 /// tell an older Windolive is still running and take its place.
 const MAIN_TITLE: &str = concat!("Windolive ", env!("CARGO_PKG_VERSION"));
@@ -86,6 +89,8 @@ const ID_S_LOGIN: i32 = 207;
 const ID_S_INTRO: i32 = 208;
 const ID_S_TALK: i32 = 209;
 const ID_S_CAREFUL: i32 = 210;
+const ID_S_MIC: i32 = 211;
+const ID_S_LANG: i32 = 212;
 
 const TITLE: PCWSTR = w!("Windolive");
 
@@ -211,7 +216,12 @@ fn log(line: &str) {
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     log(&format!("dialog: {}", text.lines().next().unwrap_or_default()));
-    let text = wide(text);
+    let text = wide(&tr(text));
+    let style = if crate::i18n::arabic() {
+        style | MB_RTLREADING | MB_RIGHT
+    } else {
+        style
+    };
     // SAFETY: both strings outlive the call.
     unsafe {
         MessageBoxW(
@@ -231,7 +241,7 @@ fn yes(text: &str, style: MESSAGEBOX_STYLE) -> bool {
 fn show(text: &str, tone: Tone) {
     log(&format!("bar: {text}"));
     if let Ok(mut bar) = BAR.lock() {
-        *bar = (text.to_string(), tone);
+        *bar = (tr(text), tone);
     }
     if let Some(&main) = MAIN.get() {
         // SAFETY: posting to our own window; a closed window only drops it.
@@ -418,6 +428,7 @@ fn start() -> Result<(), String> {
         for control in [edit, go] {
             SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
         }
+        apply_language(&load_settings());
         let settings = settings_window(instance, font)?;
         // 0.7.0, once: the planner becomes the strong model (split brain).
         if let Some(path) = settings_path() {
@@ -563,11 +574,11 @@ fn tray(message: NOTIFY_ICON_MESSAGE, hello: bool) {
             None => "Windolive: click to type a request".to_string(),
             Some(h) => format!("Windolive: hold {} and speak, or click to type", h.label),
         };
-        copy(&mut data.szTip, &tip);
+        copy(&mut data.szTip, &tr(&tip));
         if hello {
             data.uFlags |= NIF_INFO;
             data.dwInfoFlags = NIIF_INFO;
-            copy(&mut data.szInfoTitle, "Windolive is ready");
+            copy(&mut data.szInfoTitle, &tr("Windolive is ready"));
             let how = match ui.hotkey {
                 None => "Click this icon and type what you want done.".to_string(),
                 Some(h) => format!(
@@ -575,7 +586,7 @@ fn tray(message: NOTIFY_ICON_MESSAGE, hello: bool) {
                     h.label
                 ),
             };
-            copy(&mut data.szInfo, &how);
+            copy(&mut data.szInfo, &tr(&how));
         }
         // SAFETY: `data` lives for the call.
         unsafe {
@@ -736,25 +747,50 @@ fn menu(hwnd: HWND) {
     // SAFETY: a menu of this thread, destroyed after use.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, ID_TYPE, w!("Type a request…"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_TYPE, PCWSTR(wide(&tr("Type a request…")).as_ptr()));
         let flags = if drive { MF_STRING | MF_CHECKED } else { MF_STRING };
-        let _ = AppendMenuW(menu, flags, ID_DRIVE, w!("Real control (mouse and keyboard)"));
+        let _ = AppendMenuW(
+            menu,
+            flags,
+            ID_DRIVE,
+            PCWSTR(wide(&tr("Real control (mouse and keyboard)")).as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         if super::teach::recording() {
-            let _ = AppendMenuW(menu, MF_STRING, ID_TEACH, w!("Stop watching (save the job)"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_TEACH,
+                PCWSTR(wide(&tr("Stop watching (save the job)")).as_ptr()),
+            );
         } else {
-            let _ = AppendMenuW(menu, MF_STRING, ID_TEACH, w!("Teach a job (watch me do it once)…"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_TEACH,
+                PCWSTR(wide(&tr("Teach a job (watch me do it once)…")).as_ptr()),
+            );
         }
-        let _ = AppendMenuW(menu, MF_STRING, ID_MEMORY, w!("What Windolive remembers…"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_MEMORY,
+            PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
+        );
         if let Some(v) = PENDING.lock().ok().and_then(|p| p.as_ref().map(|r| r.version.clone())) {
-            let label = wide(&format!("Update now to {v}"));
+            let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings (key, model, shortcut)…"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open the log"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_SETTINGS,
+            PCWSTR(wide(&tr("Settings (key, model, shortcut)…")).as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, ID_LOG, PCWSTR(wide(&tr("Open the log")).as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit Windolive"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(wide(&tr("Quit Windolive")).as_ptr()));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // The menu closes when clicked elsewhere only if we are in front.
@@ -1105,6 +1141,10 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_COMMAND => {
             command(hwnd, wparam.0 & 0xffff);
+            LRESULT(0)
+        }
+        WM_REBUILD_SETTINGS => {
+            rebuild_settings();
             LRESULT(0)
         }
         WM_OVERLAY => {
@@ -1498,6 +1538,9 @@ fn ensure_brain<'a>(
         }
         if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
             log(&format!("planner: {spec}"));
+            if let Some(backups) = app::planner_fallbacks(&spec) {
+                extra.push(("WINDOLIVE_PROVIDER_FALLBACKS".to_string(), backups));
+            }
             extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
         }
         if BUSY.load(Ordering::SeqCst) {
@@ -1827,19 +1870,38 @@ struct SettingsUi {
     talk: HWND,
     careful: HWND,
     login: HWND,
+    mic: HWND,
+    lang: HWND,
+}
+
+/// Windows shows its menus in Arabic.
+fn windows_arabic() -> bool {
+    // SAFETY: no arguments.
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    id & 0x3ff == 0x01
+}
+
+fn apply_language(settings: &Settings) {
+    let on = i18n::wants_arabic(settings.lang.as_deref(), windows_arabic());
+    i18n::set_arabic(on);
+    log(&format!("language: {}", if on { "Arabic" } else { "English" }));
 }
 
 fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, String> {
     // SAFETY: windows of this thread; strings live for each call.
     unsafe {
         let k = |px: i32| px * GetDpiForSystem().max(96) as i32 / 96;
-        let (w, h) = (k(600), k(660));
+        let (w, h) = (k(600), k(740));
         let sx = GetSystemMetrics(SM_CXSCREEN);
         let sy = GetSystemMetrics(SM_CYSCREEN);
         let window = CreateWindowExW(
-            WS_EX_TOPMOST,
+            if i18n::arabic() {
+                WS_EX_TOPMOST | WS_EX_LAYOUTRTL
+            } else {
+                WS_EX_TOPMOST
+            },
             w!("WindoliveSettings"),
-            w!("Windolive Settings"),
+            PCWSTR(wide(&tr("Windolive Settings")).as_ptr()),
             WS_POPUP | WS_CAPTION | WS_SYSMENU,
             (sx - w) / 2,
             ((sy - h) / 2).max(0),
@@ -1852,7 +1914,7 @@ fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, Strin
         )
         .map_err(|e| format!("settings window: {e}"))?;
         let control = |class: PCWSTR, text: &str, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, id: i32, r: [i32; 4]| {
-            let text = wide(text);
+            let text = wide(&tr(text));
             let hwnd = CreateWindowExW(
                 ex,
                 class,
@@ -1930,12 +1992,22 @@ fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, Strin
             WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
             none,
             ID_S_LOGIN,
-            [16, 456, 564, 28],
+            [16, 452, 564, 28],
         );
+        let mic = control(
+            w!("BUTTON"),
+            "Allow the microphone (turns on Windows' microphone access for desktop apps)",
+            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
+            none,
+            ID_S_MIC,
+            [16, 484, 564, 44],
+        );
+        label("Language:", [16, 542, 150, 24]);
+        let lang = control(w!("COMBOBOX"), "", combo, none, ID_S_LANG, [170, 538, 410, 200]);
         label(
             "Keys are kept encrypted for your Windows account on this PC, and are only sent to the company \
 they belong to.",
-            [16, 492, 564, 44],
+            [16, 580, 564, 44],
         );
         control(
             w!("BUTTON"),
@@ -1943,7 +2015,7 @@ they belong to.",
             WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
             none,
             IDOK.0,
-            [350, 560, 110, 34],
+            [350, 640, 110, 34],
         );
         control(
             w!("BUTTON"),
@@ -1951,7 +2023,7 @@ they belong to.",
             WS_TABSTOP,
             none,
             IDCANCEL.0,
-            [470, 560, 110, 34],
+            [470, 640, 110, 34],
         );
         for p in app::PROVIDERS {
             let name = wide(p.name);
@@ -1962,8 +2034,12 @@ they belong to.",
             SendMessageW(hotkey, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
         }
         for (_, label) in app::TALK_CHOICES {
-            let name = wide(label);
+            let name = wide(&tr(label));
             SendMessageW(talk, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        for (_, label) in i18n::LANGUAGES {
+            let name = wide(label);
+            SendMessageW(lang, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
         }
         Ok(SettingsUi {
             window,
@@ -1977,6 +2053,8 @@ they belong to.",
             talk,
             careful,
             login,
+            mic,
+            lang,
         })
     }
 }
@@ -1995,7 +2073,7 @@ fn select(combo: HWND, i: usize) {
 }
 
 fn set_text(hwnd: HWND, text: &str) {
-    let text = wide(text);
+    let text = wide(&tr(text));
     // SAFETY: our own control; `text` lives for the call.
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
@@ -2071,6 +2149,12 @@ fn show_settings() {
         // Live unless push to talk was chosen (Live needs its key, said on Save).
         select(s.talk, usize::from(settings.talk.as_deref() == Some("hold")));
         check(s.careful, settings.careful);
+        check(s.mic, !store::mic_blocked());
+        let lang = settings.lang.as_deref().unwrap_or("auto");
+        select(
+            s.lang,
+            i18n::LANGUAGES.iter().position(|(v, _)| *v == lang).unwrap_or(0),
+        );
         // SAFETY: windows of this thread.
         unsafe {
             let _ = ShowWindow(s.window, SW_SHOW);
@@ -2097,7 +2181,7 @@ fn window_text(hwnd: HWND) -> String {
 fn save_settings() {
     let Some(path) = settings_path() else { return };
     let mut settings = Settings::load(&path);
-    let (provider, pasted, model, drive, hotkey, login, talk, careful, main) = UI.with(|ui| {
+    let (provider, pasted, model, drive, hotkey, login, talk, careful, main, mic, lang) = UI.with(|ui| {
         let ui = ui.borrow();
         let ui = ui.as_ref().expect("settings belong to the app");
         let s = &ui.settings;
@@ -2113,12 +2197,21 @@ fn save_settings() {
                 .map(|(id, _)| id.to_string()),
             checked(s.careful),
             ui.main,
+            checked(s.mic),
+            selected(s.lang)
+                .and_then(|i| i18n::LANGUAGES.get(i))
+                .map(|(v, _)| v.to_string()),
         )
     });
     let mut restart = false;
     if let Some(p) = provider {
         if !pasted.trim().is_empty() {
             let mut keys = store::load_keys();
+            if let Some(warning) = app::key_mismatch(&p, &pasted)
+                && !yes(&format!("{warning}\n\nSave it anyway?"), MB_ICONWARNING)
+            {
+                return;
+            }
             if !keys.set(p.env, &pasted) {
                 message(
                     &format!(
@@ -2145,6 +2238,27 @@ numbers, no spaces) and paste it again.",
     }
     settings.drive = Some(drive);
     settings.welcomed = true;
+    let mut mic_note = None;
+    if mic && store::mic_blocked() {
+        match store::allow_mic() {
+            Ok(()) => {
+                log("settings: microphone turned on");
+                mic_note = Some("The microphone is on.");
+            }
+            Err(e) => {
+                log(&format!("settings: {e}"));
+                open_mic_settings();
+                mic_note = Some(
+                    "Windows still blocks the microphone for the whole PC. Turn it on in the Settings page that just opened.",
+                );
+            }
+        }
+    }
+    let lang_changed = lang.is_some() && lang != settings.lang;
+    if lang_changed {
+        settings.lang = lang;
+        apply_language(&settings);
+    }
     if talk.is_some() {
         settings.talk = talk;
     }
@@ -2219,10 +2333,50 @@ numbers, no spaces) and paste it again.",
         } else {
             format!("Saved. Hold {label}, say what you want done, then let go.")
         };
+        let how = match mic_note {
+            Some(note) => format!("{how} {note}"),
+            None => how,
+        };
         show(&how, Tone::Done);
+    }
+    if lang_changed {
+        // After this click is handled: the window is replaced, not edited.
+        // SAFETY: posting to our own window.
+        unsafe {
+            let _ = PostMessageW(Some(main), WM_REBUILD_SETTINGS, WPARAM(0), LPARAM(0));
+        }
     }
     prepare_speech(true);
     hide_later(9000);
+}
+
+/// The Settings window again, in the language just chosen (its words are
+/// set when it is made).
+fn rebuild_settings() {
+    let Some(font) = UI.with(|ui| ui.borrow().as_ref().map(|u| u.font)) else {
+        return;
+    };
+    // SAFETY: our own module handle.
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    // Made outside the borrow: making it sends messages to its window proc.
+    let new = match settings_window(module.into(), font) {
+        Ok(new) => new,
+        Err(e) => return log(&e),
+    };
+    let old = UI.with(|ui| {
+        ui.borrow_mut()
+            .as_mut()
+            .map(|u| std::mem::replace(&mut u.settings, new))
+    });
+    if let Some(old) = old {
+        // SAFETY: our own window, replaced above.
+        unsafe {
+            let _ = DestroyWindow(old.window);
+        }
+    }
+    tray(NIM_MODIFY, false);
 }
 
 extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

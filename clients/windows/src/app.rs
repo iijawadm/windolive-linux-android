@@ -144,6 +144,14 @@ pub const PROVIDERS: [Provider; 5] = [
     },
 ];
 
+/// The models tried after `spec` when it is gone, rate-limited or busy: the
+/// other models of its company, strongest first (`WINDOLIVE_PROVIDER_FALLBACKS`).
+pub fn planner_fallbacks(spec: &str) -> Option<String> {
+    let p = PROVIDERS.iter().find(|p| p.models.iter().any(|(m, _)| *m == spec))?;
+    let rest: Vec<&str> = p.models.iter().map(|(m, _)| *m).filter(|m| *m != spec).collect();
+    (!rest.is_empty()).then(|| rest.join(","))
+}
+
 /// A planner Google closed to new users; saved settings move off it.
 const RETIRED_ARGON: &str = "gemini:gemini-4-argon";
 
@@ -290,6 +298,27 @@ pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option
         "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)"
     };
     format!("{have} {voice}")
+}
+
+/// A warning when `key` clearly belongs to another company than
+/// `provider` (the person picks the company; this only points out a slip).
+pub fn key_mismatch(provider: &Provider, key: &str) -> Option<String> {
+    let key = key.trim();
+    let owner = if key.starts_with("AIza") {
+        "GEMINI_API_KEY"
+    } else if key.starts_with("sk-ant-") {
+        "ANTHROPIC_API_KEY"
+    } else if key.starts_with("sk-or-") {
+        "OPENROUTER_API_KEY"
+    } else {
+        return None;
+    };
+    (owner != provider.env).then(|| {
+        format!(
+            "This key does not look like a {} key. Check that you picked the right company.",
+            provider.name
+        )
+    })
 }
 
 /// What the person asked for: typed in the app's box, or spoken.
@@ -568,6 +597,9 @@ pub struct Settings {
     /// 0.7.0's split brain was applied once (see [`upgrade`]).
     #[serde(default)]
     pub split_brain: bool,
+    /// The app's language ([`crate::i18n::LANGUAGES`]); None: as Windows.
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 /// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
@@ -728,6 +760,32 @@ mod tests {
     }
 
     #[test]
+    fn a_planner_falls_back_to_its_company_s_other_models() {
+        assert_eq!(
+            planner_fallbacks("gemini:gemini-4-carbon").as_deref(),
+            Some("gemini:gemini-3.8-flash,gemini:gemini-3.5-flash-lite")
+        );
+        assert_eq!(
+            planner_fallbacks("anthropic:claude-haiku-5-5").as_deref(),
+            Some("anthropic:claude-sonnet-5-5")
+        );
+        assert_eq!(planner_fallbacks("openai:gpt-6-luna"), None);
+        assert_eq!(planner_fallbacks("ollama:x"), None);
+    }
+
+    #[test]
+    fn a_pasted_key_of_another_company_is_pointed_out() {
+        let gemini = &PROVIDERS[0];
+        assert_eq!(key_mismatch(gemini, "AIzaSyD-abc"), None);
+        assert!(
+            key_mismatch(gemini, "sk-ant-api03-x")
+                .unwrap()
+                .contains("Google Gemini")
+        );
+        assert_eq!(key_mismatch(&PROVIDERS[1], "sk-proj-abc"), None);
+    }
+
+    #[test]
     fn speech_comes_from_a_key_the_person_set_unless_they_named_one() {
         assert_eq!(speech_service(&env(&[])), None);
         assert_eq!(
@@ -802,6 +860,7 @@ mod tests {
             talk: Some("hold".into()),
             careful: true,
             split_brain: true,
+            lang: Some("ar".into()),
         }
         .save(&path)
         .unwrap();

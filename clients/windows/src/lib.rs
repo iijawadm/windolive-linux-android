@@ -25,6 +25,7 @@ pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
+pub mod i18n;
 pub mod keys;
 pub mod launch;
 pub mod teach;
