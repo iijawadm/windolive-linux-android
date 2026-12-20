@@ -952,9 +952,22 @@ fn talk_tick(hwnd: HWND) {
         if held && !too_long {
             return None;
         }
-        ui.as_mut()?.recorder.take().map(Recorder::finish)
+        let rec = ui.as_mut()?.recorder.take()?;
+        let silent = rec.started.elapsed() >= Duration::from_secs(1) && !rec.heard;
+        Some((rec.finish(), silent))
     });
-    let Some(pcm) = finished else { return };
+    let Some((pcm, silent)) = finished else { return };
+    if silent {
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_TALK);
+        }
+        log("microphone: the recording was only digital silence");
+        open_mic_settings();
+        show(app::MIC_SILENT, Tone::Problem);
+        hide_later(15000);
+        return;
+    }
     // SAFETY: our own timer.
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_TALK);
@@ -1380,6 +1393,9 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     let mut mic_gate = app::MicGate::default();
     let mic = Box::new(move || {
         let pcm = recorder.drain();
+        if recorder.silent_too_long() {
+            show(app::MIC_SILENT, Tone::Problem);
+        }
         let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
         match mic_gate.chunk(&pcm, talking, Instant::now()) {
             app::Mic::Send => pcm,
@@ -1469,6 +1485,10 @@ struct Recorder {
     started: Instant,
     /// Space went up: speech is over, the send waits for Ctrl and Alt.
     space_up: bool,
+    /// Any sample that was not exactly zero (a real mic always hisses).
+    heard: bool,
+    /// The "only silence" message was shown once.
+    warned: bool,
 }
 
 const BUFFERS: usize = 10;
@@ -1485,11 +1505,17 @@ impl Recorder {
             wBitsPerSample: 16,
             cbSize: 0,
         };
+        if store::mic_blocked() {
+            log("microphone: blocked by Windows privacy settings");
+            open_mic_settings();
+            return Err(app::MIC_BLOCKED.into());
+        }
         let mut handle = HWAVEIN::default();
         // SAFETY: `format` and `handle` live for the call.
         let r = unsafe { waveInOpen(Some(&mut handle), WAVE_MAPPER, &format, None, None, CALLBACK_NULL) };
         if r != 0 {
-            return Err("No microphone found. Plug one in, or click the Windolive icon and type.".into());
+            log(&format!("microphone: waveInOpen failed with {r}"));
+            return Err(app::mic_open_error(r));
         }
         let mut rec = Recorder {
             handle,
@@ -1497,6 +1523,8 @@ impl Recorder {
             pcm: Vec::new(),
             space_up: false,
             started: Instant::now(),
+            heard: false,
+            warned: false,
         };
         for _ in 0..BUFFERS {
             let mut data = vec![0u8; BUFFER_BYTES];
@@ -1524,6 +1552,18 @@ impl Recorder {
         Ok(rec)
     }
 
+    /// True once, when two seconds of recording held only exact zeros:
+    /// Windows hands the app a muted microphone.
+    fn silent_too_long(&mut self) -> bool {
+        if self.heard || self.warned || self.started.elapsed() < Duration::from_secs(2) {
+            return false;
+        }
+        self.warned = true;
+        log("microphone: only digital silence for 2 s");
+        open_mic_settings();
+        true
+    }
+
     /// Take the filled buffers, in order, and give them back to Windows.
     fn poll(&mut self) {
         self.take(true);
@@ -1542,7 +1582,11 @@ impl Recorder {
                 break;
             }
             let (mut header, data) = self.queue.pop_front().expect("checked");
-            self.pcm.extend_from_slice(&data[..header.dwBytesRecorded as usize]);
+            let got = &data[..header.dwBytesRecorded as usize];
+            if !self.heard && !app::digital_silence(got) && !got.is_empty() {
+                self.heard = true;
+            }
+            self.pcm.extend_from_slice(got);
             header.dwFlags &= !WHDR_DONE;
             header.dwBytesRecorded = 0;
             if requeue {
@@ -1581,6 +1625,22 @@ impl Drop for Recorder {
             }
             waveInClose(self.handle);
         }
+    }
+}
+
+/// Windows' microphone privacy page, where "Let desktop apps access your
+/// microphone" lives.
+fn open_mic_settings() {
+    // SAFETY: a constant URI; ShellExecute copies it.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-settings:privacy-microphone"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 

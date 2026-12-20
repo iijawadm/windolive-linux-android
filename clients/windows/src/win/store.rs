@@ -10,7 +10,8 @@ use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -138,6 +139,41 @@ pub fn set_starts_with_windows(on: bool, exe: &std::path::Path) -> Result<(), St
     } else {
         Err(format!("cannot change start with Windows (error {})", r.0))
     }
+}
+
+const MIC_STORE: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
+const MIC_DESKTOP: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged");
+
+fn reg_text(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<String> {
+    let mut buf = [0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: `buf` and `size` live for the call; size is in bytes.
+    let r = unsafe {
+        RegGetValueW(
+            root,
+            key,
+            value,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if r != ERROR_SUCCESS {
+        return None;
+    }
+    let n = (size as usize / 2).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+}
+
+/// Windows' microphone privacy switches say no: for the whole PC (admin),
+/// for this user, or for desktop apps (Windolive is one). A missing value
+/// means allowed.
+pub fn mic_blocked() -> bool {
+    let deny = |root, key| reg_text(root, key, w!("Value")).is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
+    deny(HKEY_LOCAL_MACHINE, MIC_STORE) || deny(HKEY_CURRENT_USER, MIC_STORE) || deny(HKEY_CURRENT_USER, MIC_DESKTOP)
 }
 
 #[cfg(test)]

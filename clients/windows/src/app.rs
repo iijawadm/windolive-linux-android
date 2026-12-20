@@ -449,6 +449,30 @@ pub fn talk(settings: &Settings, env: &dyn Fn(&str) -> Option<String>) -> Talk {
 }
 
 /// Said when Live is chosen but no key can run it.
+/// Windows' privacy switch keeps desktop apps off the microphone.
+pub const MIC_BLOCKED: &str = "Windows is blocking the microphone. In the Settings page that just opened, \
+turn on Microphone access and Let desktop apps access your microphone, then press the shortcut again. \
+Or click the Windolive icon and type.";
+/// The device opened but every sample is zero: privacy, a muted or wrong default device.
+pub const MIC_SILENT: &str = "Windolive hears only silence from the microphone. In the Settings page that just opened, \
+check that desktop apps may use the microphone, and that the right microphone is the default and not muted. \
+Or click the Windolive icon and type.";
+
+/// What to tell the person when waveInOpen fails with `code` (MMSYSERR_*).
+pub fn mic_open_error(code: u32) -> String {
+    match code {
+        4 => "The microphone is busy in another app (a call or a recorder). Close it and try again, or click the Windolive icon and type.".into(),
+        2 | 6 => "No microphone found. Plug one in (or turn it on in Windows sound settings), or click the Windolive icon and type.".into(),
+        _ => format!("The microphone did not open (Windows code {code}). Check it in Windows sound settings, or click the Windolive icon and type."),
+    }
+}
+
+/// Every sample exactly zero: not a quiet room (real mics always hiss) but
+/// a microphone Windows mutes for this app.
+pub fn digital_silence(pcm: &[u8]) -> bool {
+    pcm.len() >= 2 && pcm.iter().all(|b| *b == 0)
+}
+
 /// Saved with a key that thinks and works but has no voice (Claude, OpenRouter).
 pub const NO_VOICE_YET: &str = "Your key works: it does the thinking and the clicking. \
 To talk out loud, also add a free Gemini key: in AI company pick Google Gemini, click Get a key, paste it, Save. \
@@ -1007,6 +1031,15 @@ mod tests {
         );
         assert_eq!(g.chunk(&quiet, true, t0 + BARGE_IN_HOLD * 2), Mic::Drop);
         assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
+    }
+    #[test]
+    fn microphone_problems_are_said_plainly() {
+        assert!(mic_open_error(4).contains("busy"));
+        assert!(mic_open_error(2).contains("No microphone"));
+        assert!(mic_open_error(11).contains("code 11"));
+        assert!(digital_silence(&[0; 4800]));
+        assert!(!digital_silence(&[0, 0, 1, 0]));
+        assert!(!digital_silence(&[]));
     }
     #[test]
     fn the_split_brain_upgrade_moves_only_the_old_default() {
