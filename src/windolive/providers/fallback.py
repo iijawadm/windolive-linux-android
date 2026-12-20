@@ -4,35 +4,54 @@ the same company takes over for the rest of the run."""
 
 from __future__ import annotations
 
-import logging
 import re
+import sys
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from ..commands import coordinate_space
-from .base import Frame, Message, Provider, ProviderError, ToolSpec
+from ..redact import error_text
+from .base import Frame, Message, Provider, ProviderError, ToolSpec, blip_delay
 
-log = logging.getLogger(__name__)
-
-# 404: the model is gone, switch now. 429 / 5xx / overloaded: busy; the
-# brain retries a blip once, so a second failure in a row switches. A wrong
-# key (401/403) or an empty balance (402) is the person's to fix, and another
+# 404: the model is gone. 429 / 5xx / overloaded / a timeout or dropped
+# connection: busy. Either way the next model of the same company takes
+# over at once, so one busy model never stops the task. A wrong key
+# (401/403) or an empty balance (402) is the person's to fix, and another
 # model would fail the same way.
 _GONE = re.compile(r"^HTTP 404 from ")
 _BUSY = re.compile(r"^HTTP (408|429|5\d\d) from |overloaded|RESOURCE_EXHAUSTED|UNAVAILABLE", re.IGNORECASE)
 
+# After a switch, the chosen model gets another chance this many seconds later.
+RETRY_FIRST_AFTER_S = 300.0
+
 
 def should_move_on(exc: Exception) -> bool:
-    return isinstance(exc, ProviderError) and bool(_GONE.search(str(exc)) or _BUSY.search(str(exc)))
+    if isinstance(exc, ProviderError) and (_GONE.search(str(exc)) or _BUSY.search(str(exc))):
+        return True
+    return blip_delay(exc) is not None
+
+
+def note(text: str) -> None:
+    """A line for the app's log (the app copies the brain's stderr)."""
+    print(f"planner: {text}", file=sys.stderr, flush=True)
 
 
 class FallbackProvider:
-    def __init__(self, first: str, backups: Sequence[str], make: Callable[[str], Provider]):
+    def __init__(
+        self,
+        first: str,
+        backups: Sequence[str],
+        make: Callable[[str], Provider],
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self._specs = [first, *backups]
         self._make = make
+        self._clock = clock
         self._at = 0
-        self._busy = 0
-        self._current = make(first)
+        self._switched_at: float | None = None
+        self._first = make(first)
+        self._current = self._first
         # The brain reads the coordinate space once: a backup must use the same.
         self._space = coordinate_space(self._current)
 
@@ -49,11 +68,14 @@ class FallbackProvider:
             try:
                 p = self._make(self._specs[self._at])
             except Exception as exc:  # noqa: BLE001 - no key, unknown vendor: try the next
-                log.warning("fallback %s unavailable: %s", self._specs[self._at], exc)
+                note(f"backup {self._specs[self._at]} unavailable: {exc}")
                 continue
             if coordinate_space(p) == self._space:
                 return p
         return None
+
+    def _back_to_first(self) -> None:
+        self._current, self._at, self._switched_at = self._first, 0, None
 
     async def stream(
         self,
@@ -63,23 +85,27 @@ class FallbackProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
+        if self._switched_at is not None and self._clock() - self._switched_at >= RETRY_FIRST_AFTER_S:
+            note(f"trying {self._first.name} again")
+            self._back_to_first()
         while True:
             said = False
             try:
                 async for text in self._current.stream(messages, images=images, tools=tools, max_tokens=max_tokens):
                     said = True
                     yield text
-                self._busy = 0
                 return
             except Exception as exc:
                 if said or not should_move_on(exc):
                     raise
-                gone = bool(_GONE.search(str(exc)))
-                self._busy = 0 if gone else self._busy + 1
-                if not gone and self._busy < 2:
-                    raise  # the brain retries a blip once on the same model
+                failed = self._current.name
                 nxt = self._next()
                 if nxt is None:
+                    # Every model of the company failed this turn: the brain
+                    # retries the turn once, from the chosen model again.
+                    if len(self._specs) > 1:
+                        note(f"{failed} failed too ({error_text(exc, limit=160)}); no other model left")
+                        self._back_to_first()
                     raise
-                log.warning("planner %s failed (%s); using %s", self._current.name, exc, nxt.name)
-                self._current, self._busy = nxt, 0
+                note(f"{failed} failed ({error_text(exc, limit=160)}); switching to {nxt.name}")
+                self._current, self._switched_at = nxt, self._clock()

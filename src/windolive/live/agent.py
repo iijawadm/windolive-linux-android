@@ -168,6 +168,9 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - forget(text): when the user asks.
 - say(text): show a short message on screen.
 
+Other voices: you may also hear a phone call, a video, music or another assistant from the speakers. Answer only the user talking to you. When the voice is a recording, a call or another assistant, or is not talking to you, stay silent and do nothing; if unsure, ask once "تكلمني؟" / "Talking to me?" and wait. Never answer your own words played back.
+If a delegated task fails because the AI service is busy or offline, say so once, briefly; do not repeat the explanation every turn.
+
 Answer in the language the user speaks (Arabic when they speak Arabic). Keep replies short."""
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
@@ -340,35 +343,51 @@ def act_failed(status: str) -> bool:
 CHANGE_WAIT_S = 2.5  # how long an important step's result may take to show
 
 
-MODEL_BROKEN_S = 120.0  # how long a broken planner model blocks new delegations
+MODEL_BROKEN_S = 120.0  # how long a model the person must fix blocks new delegations
+MODEL_BUSY_S = 30.0  # how long a busy or unreachable AI service blocks them
 
 
 def model_trouble(note: str) -> str | None:
     """What to tell the user when the planner's model call failed, or None.
     Plain words for the HTTP codes users meet (a retired model, a bad key,
-    no credit, too many calls), never "HTTP 404" alone."""
+    no credit, too many calls, no internet), never "HTTP 404" alone, and
+    never a model the person may have no key for."""
     if "Model call failed" not in note and "HTTP " not in note:
         return None
     m = re.search(r"HTTP (\d{3})", note)
     code = int(m.group(1)) if m else 0
+    fix = "they can fix it in Windolive Settings (the key or the model)"
+    wait = "Windolive already tried its other models of the same company by itself, so they only need to try again in a minute"
     if code == 404 or "no longer available" in note:
-        why = "the AI model chosen in Settings no longer exists at its company"
+        why, then = "the AI model chosen in Settings no longer exists at its company", fix
     elif code in (401, 403):
-        why = "the API key in Settings is wrong, expired or not allowed for this model"
+        why, then = "the API key in Settings is wrong, expired or not allowed for this model", fix
     elif code == 402:
-        why = "the account behind the API key has no credit left"
+        why, then = (
+            "the account behind the API key has no credit left",
+            "they can add credit at the AI company or use another key in Windolive Settings",
+        )
     elif code == 429:
-        why = "the AI company says too many requests or the free limit is used up; wait a minute"
+        why, then = "the AI company says too many requests or the free daily limit is used up", wait
     elif code == 400:
-        why = "the AI company refused the request (often a model name or key that does not fit)"
+        why, then = "the AI company refused the request (often a model name or key that does not fit)", fix
     elif code >= 500:
-        why = "the AI company's service is down right now; try again in a minute"
+        why, then = "the AI company's service is overloaded right now", wait
+    elif re.search(r"Timeout|connection|proxy|ConnectError|ReadError", note, re.IGNORECASE):
+        why, then = (
+            "the AI company did not answer: the internet connection may be down or the service is slow",
+            ("check the internet connection; " + wait),
+        )
     else:
-        why = "the AI model call failed"
-    return (
-        f"{why}. Do not retry the job. Tell the user this in simple words in their language, "
-        "and that they can pick another model in Windolive Settings (Claude Sonnet 5.5 or Gemini 3.8 Flash)"
-    )
+        why, then = "the AI model call failed", wait
+    return f"{why}. Do not retry the job now. Tell the user this in simple words in their language, and that {then}"
+
+
+def trouble_block_s(note: str) -> float:
+    """Busy or offline passes by itself; a key or model problem needs the person."""
+    m = re.search(r"HTTP (\d{3})", note)
+    code = int(m.group(1)) if m else 0
+    return MODEL_BROKEN_S if code in (400, 401, 402, 403, 404) or "no longer available" in note else MODEL_BUSY_S
 
 
 def _norm_step(line: str) -> str:
@@ -1048,23 +1067,25 @@ class LiveAgent:
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
             broken = getattr(self, "model_broken", None)
-            if broken and self.s.clock.now() - broken[0] < MODEL_BROKEN_S:
+            if broken and self.s.clock.now() - broken[0] < (broken[2] if len(broken) > 2 else MODEL_BROKEN_S):
                 return {"ok": False, "error": f"not started: {broken[1]}"}
+            context = ""
             if self.smart and self.memory is not None:
-                # The operator follows the user's remembered preferences too.
+                # The operator follows the user's remembered preferences too,
+                # kept out of the task title the person sees on the bar.
                 try:
                     facts = [f["text"] for f in self.memory.load()["facts"]]
                 except Exception:  # noqa: BLE001 - a broken memory file never stops a job
                     facts = []
                 if facts:
-                    text = (
-                        f"{text.strip()}\n\nAbout the user (use it to pick apps and sites; it does not change "
+                    context = (
+                        "About the user (use it to pick apps and sites; it does not change "
                         "how you answer: reply with command lines only, and put anything to say in a say line): "
                         + "; ".join(facts)[:800]
                     )
             try:
                 # The live model wrote this text: never a user task for memory.
-                t = await s.start(text, user=False)
+                t = await s.start(text, user=False, context=context)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
@@ -1095,7 +1116,7 @@ class LiveAgent:
         if hint:
             # The operator's model itself is broken: the same job would fail
             # again (ten tries in a row in one user's log). Say why instead.
-            self.model_broken = (self.s.clock.now(), hint)
+            self.model_broken = (self.s.clock.now(), hint, trouble_block_s(note))
             note = f"{note[:200]} -> {hint}"
         await self.backend.send_text(f"[Windolive note] Delegated task #{task_id} ended ({d['state']}): {note}"[:600])
 

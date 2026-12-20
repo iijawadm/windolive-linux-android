@@ -397,6 +397,9 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        # Background the planner reads with a task but the person never sees
+        # (Live's remembered preferences): task id -> text.
+        self.task_context: dict[int, str] = {}
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -1109,7 +1112,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, context=""):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1154,6 +1157,8 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+        if context.strip():
+            self.task_context[t.id] = context.strip()
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
@@ -1250,7 +1255,8 @@ class Session:
                 self.planning = b
                 try:
                     if routine is None:
-                        result = await b.run(t.title)
+                        extra = self.task_context.get(t.id, "")
+                        result = await b.run(f"{t.title}\n\n{extra}" if extra else t.title)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:

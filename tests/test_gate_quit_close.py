@@ -174,3 +174,13 @@ def test_a_reported_ctrl_send_does_not_ask_with_confirmations_off(monkeypatch, p
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(["ctrl"], ["press enter"], confirmations=False, platform=platform)
     assert verdicts[0].action == "allow" and verdicts[0].reason.startswith("sends:") and asked == []
+
+
+def test_win_d_shows_the_desktop_without_a_rule_asking(monkeypatch):
+    """His 0.9.2 test: "show the desktop" became a blind click on the screen
+    corner that asked first. win+d is a plain shortcut."""
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(platform="windows")
+    line = parse_line("press win+d")
+    assert gate.rule_check(line) is None
+    assert set(line.args["keys"]) == {"cmd", "d"}

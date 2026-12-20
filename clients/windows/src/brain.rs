@@ -191,6 +191,23 @@ impl Drop for StartedBrain {
     }
 }
 
+/// Where the brain's progress lines go as they come (the app's log), set once
+/// by the app. Without it they stay in the output buffer.
+static FORWARD: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Send the brain's planner, model-switch and timing lines to `log` as soon
+/// as they are printed.
+pub fn forward_progress(log: fn(&str)) {
+    let _ = FORWARD.set(log);
+}
+
+/// A line worth the app's log while the brain runs.
+pub fn is_progress(line: &str) -> bool {
+    ["planner:", "live step:", "live check:", "model call failed"]
+        .iter()
+        .any(|p| line.starts_with(p))
+}
+
 fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>>) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stream);
@@ -198,6 +215,12 @@ fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>
         while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
             let line = String::from_utf8_lossy(&buf).trim_end().to_string();
             buf.clear();
+            if is_progress(&line)
+                && let Some(forward) = FORWARD.get()
+            {
+                forward(&format!("brain: {line}"));
+                continue;
+            }
             let mut lines = output.lock().unwrap_or_else(|e| e.into_inner());
             lines.push(line);
             if lines.len() > KEEP_LINES {

@@ -147,7 +147,7 @@ const MIC_DESKTOP: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged");
 
 fn reg_text(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<String> {
-    let mut buf = [0u16; 64];
+    let mut buf = [0u16; 512];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: `buf` and `size` live for the call; size is in bytes.
     let r = unsafe {
@@ -202,6 +202,32 @@ pub fn allow_mic() -> Result<(), String> {
         return Err("the microphone is turned off for the whole PC".into());
     }
     Ok(())
+}
+
+const INTERNET_SETTINGS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+
+/// The proxy set in Windows Settings > Network > Proxy (manual setup), as
+/// its raw ProxyServer text, when it is turned on. Python's HTTP client only
+/// reads proxy variables, so the app hands this to the brain.
+pub fn system_proxy() -> Option<String> {
+    let mut on = 0u32;
+    let mut size = 4u32;
+    // SAFETY: `on` and `size` live for the call; size is in bytes.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            INTERNET_SETTINGS,
+            w!("ProxyEnable"),
+            windows::Win32::System::Registry::RRF_RT_REG_DWORD,
+            None,
+            Some((&mut on as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if r != ERROR_SUCCESS || on == 0 {
+        return None;
+    }
+    reg_text(HKEY_CURRENT_USER, INTERNET_SETTINGS, w!("ProxyServer")).filter(|s| !s.trim().is_empty())
 }
 
 #[cfg(test)]

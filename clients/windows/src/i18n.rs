@@ -120,6 +120,46 @@ fn capture<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
 }
 
 const TABLE: &[(&str, &str)] = &[
+    (
+        "Windows blocks clicks there (admin app, UAC prompt or lock screen). Do that step yourself.",
+        "ويندوز يمنع الضغط هنا (برنامج كمسؤول أو نافذة صلاحيات أو شاشة القفل). سوّ هالخطوة بنفسك.",
+    ),
+    (
+        "Windolive's brain was slow to start (slow PC or antivirus scan). Press the shortcut again.",
+        "عقل Windolive تأخر في التشغيل (جهاز بطيء أو برنامج حماية يفحصه). اضغط الاختصار مرة ثانية.",
+    ),
+    (
+        "Windows or an antivirus blocked part of Windolive. Allow it in the antivirus or reinstall.",
+        "ويندوز أو برنامج الحماية وقّف جزء من Windolive. اسمح له في برنامج الحماية، أو ثبّته من جديد.",
+    ),
+    (
+        "No internet, or the AI company is not answering. Check the connection and try again.",
+        "ما فيه إنترنت، أو شركة الذكاء الاصطناعي ما ترد. تأكد من الاتصال وجرب مرة ثانية.",
+    ),
+    (
+        "The AI company refused the key. Check it in Settings (the company and the key).",
+        "شركة الذكاء الاصطناعي رفضت المفتاح. راجعه في الإعدادات (الشركة والمفتاح).",
+    ),
+    (
+        "The account behind this key has no credit left. Add credit or use another key in Settings.",
+        "الحساب اللي عليه المفتاح خلص رصيده. اشحن رصيد أو حط مفتاح ثاني في الإعدادات.",
+    ),
+    (
+        "Too many requests, or the free daily limit is used up. Try again in a little while.",
+        "طلبات كثيرة، أو خلص الحد المجاني اليومي. جرب بعد شوي.",
+    ),
+    (
+        "The AI service is busy right now. Windolive tried its other models; try again in a minute.",
+        "خدمة الذكاء الاصطناعي مضغوطة الحين. Windolive جرب موديلاته الثانية؛ جرب بعد دقيقة.",
+    ),
+    (
+        "The model chosen in Settings is not available. Pick another one in Settings.",
+        "الموديل المختار في الإعدادات مو متوفر. اختر غيره من الإعدادات.",
+    ),
+    (
+        "Another program is using Windolive's port (8765). Close it or restart the PC, then try again.",
+        "فيه برنامج ثاني ماسك منفذ Windolive (8765). سكّره أو أعد تشغيل الجهاز وجرب مرة ثانية.",
+    ),
     // Tray menu.
     ("Type a request…", "اكتب طلب…"),
     ("Real control (mouse and keyboard)", "تحكم فعلي (الماوس والكيبورد)"),

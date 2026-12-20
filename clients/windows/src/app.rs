@@ -674,17 +674,20 @@ pub fn overlay_line(progress: &str) -> Option<String> {
     let (kind, rest) = progress.split_once(": ")?;
     let rest = rest.trim();
     let text = match kind {
-        "task" => format!("Working on: {rest}"),
+        "task" => format!("Working on: {}", rest.lines().next().unwrap_or_default()),
         // The brain's idle labels say nothing new here.
         "status" if matches!(rest, "Listening" | "Paused" | "Ready" | "") => return None,
         "status" => rest.to_string(),
         "error" if rest == "No speech heard" => {
             "No speech heard. Is the mic on? (Windows Settings > Privacy > Microphone)".to_string()
         }
-        "error" => rest.to_string(),
+        "error" => plain_problem(rest),
         "say" | "agent" => rest.to_string(),
         "you" => format!("You: {rest}"),
         "live" => return None,
+        k if k.starts_with("step ") && rest.contains("(not done") && plain_problem(rest) == PROBLEM_ADMIN => {
+            PROBLEM_ADMIN.to_string()
+        }
         k if k.starts_with("step ") => {
             let mut s = rest.to_string();
             if let Some(first) = s.get(..1) {
@@ -702,7 +705,115 @@ pub fn finished_line(result: &Result<(), String>, drive: bool) -> String {
     match result {
         Ok(()) if drive => "Done".into(),
         Ok(()) => "Done (preview: nothing was clicked or typed)".into(),
-        Err(e) => fit(e.lines().next().unwrap_or("Something went wrong")),
+        Err(e) => fit(&plain_problem(e.lines().next().unwrap_or("Something went wrong"))),
+    }
+}
+
+/// Proxy variables for the brain from Windows' manual proxy setting
+/// ("host:port", or "http=host:port;https=host:port"). Loopback never goes
+/// through it.
+pub fn proxy_env(server: &str) -> Vec<(String, String)> {
+    let url = |v: &str| {
+        let v = v.trim();
+        if v.contains("://") {
+            v.to_string()
+        } else {
+            format!("http://{v}")
+        }
+    };
+    let mut http = None;
+    let mut https = None;
+    for part in server.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some((k, v)) if k.eq_ignore_ascii_case("https") => https = Some(url(v)),
+            Some((k, v)) if k.eq_ignore_ascii_case("http") => http = Some(url(v)),
+            Some(_) => {}
+            None => {
+                http.get_or_insert_with(|| url(part));
+                https.get_or_insert_with(|| url(part));
+            }
+        }
+    }
+    let https = https.or_else(|| http.clone());
+    let mut out = Vec::new();
+    if let Some(h) = http {
+        out.push(("HTTP_PROXY".to_string(), h));
+    }
+    if let Some(h) = https {
+        out.push(("HTTPS_PROXY".to_string(), h));
+    }
+    if !out.is_empty() {
+        out.push(("NO_PROXY".to_string(), "localhost,127.0.0.1,::1".to_string()));
+    }
+    out
+}
+
+pub const PROBLEM_OFFLINE: &str =
+    "No internet, or the AI company is not answering. Check the connection and try again.";
+pub const PROBLEM_KEY: &str = "The AI company refused the key. Check it in Settings (the company and the key).";
+pub const PROBLEM_CREDIT: &str =
+    "The account behind this key has no credit left. Add credit or use another key in Settings.";
+pub const PROBLEM_LIMIT: &str = "Too many requests, or the free daily limit is used up. Try again in a little while.";
+pub const PROBLEM_BUSY: &str =
+    "The AI service is busy right now. Windolive tried its other models; try again in a minute.";
+pub const PROBLEM_MODEL: &str = "The model chosen in Settings is not available. Pick another one in Settings.";
+pub const PROBLEM_PORT: &str =
+    "Another program is using Windolive's port (8765). Close it or restart the PC, then try again.";
+pub const PROBLEM_ADMIN: &str =
+    "Windows blocks clicks there (admin app, UAC prompt or lock screen). Do that step yourself.";
+pub const PROBLEM_SLOW_START: &str =
+    "Windolive's brain was slow to start (slow PC or antivirus scan). Press the shortcut again.";
+pub const PROBLEM_BLOCKED: &str =
+    "Windows or an antivirus blocked part of Windolive. Allow it in the antivirus or reinstall.";
+
+/// A raw error in words the person can act on, or the error itself when
+/// none fits. The full text stays in app.log.
+pub fn plain_problem(error: &str) -> String {
+    let e = error.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    let code =
+        |c: &str| e.contains(&format!("http {c}")) || e.contains(&format!("({c})")) || e.contains(&format!(" {c} "));
+    if has(&["sendinput was blocked", "secure desktop", "uipi"]) {
+        PROBLEM_ADMIN.into()
+    } else if has(&["address already in use", "only one usage of each socket"]) {
+        PROBLEM_PORT.into()
+    } else if has(&["did not listen on"]) {
+        PROBLEM_SLOW_START.into()
+    } else if has(&[
+        "cannot start the bundled brain",
+        "access is denied",
+        "os error 5)",
+        "os error 225",
+    ]) {
+        PROBLEM_BLOCKED.into()
+    } else if code("401") || code("403") || has(&["api key not valid", "invalid api key", "permission_denied"]) {
+        PROBLEM_KEY.into()
+    } else if code("402") || has(&["insufficient credit", "more credits"]) {
+        PROBLEM_CREDIT.into()
+    } else if code("404") || has(&["no longer available", "not found for api version"]) {
+        PROBLEM_MODEL.into()
+    } else if code("429") || has(&["resource_exhausted", "quota"]) {
+        PROBLEM_LIMIT.into()
+    } else if code("500") || code("502") || code("503") || code("504") || has(&["overloaded", "high demand"]) {
+        PROBLEM_BUSY.into()
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "dns",
+        "getaddrinfo",
+        "no such host",
+        "connection refused",
+        "connection reset",
+        "network is unreachable",
+        "failed to lookup",
+        "could not connect",
+        "connect error",
+        "tls",
+        "proxy",
+    ]) {
+        PROBLEM_OFFLINE.into()
+    } else {
+        error.to_string()
     }
 }
 
@@ -783,6 +894,75 @@ mod tests {
             Some("openrouter:anthropic/claude-haiku-5.5")
         );
         assert_eq!(planner_fallbacks("openrouter:google/gemini-3.8-flash"), None);
+    }
+
+    #[test]
+    fn the_windows_proxy_reaches_the_brain() {
+        let v = proxy_env("10.0.0.1:8080");
+        assert!(v.contains(&("HTTPS_PROXY".into(), "http://10.0.0.1:8080".into())));
+        assert!(v.iter().any(|(k, val)| k == "NO_PROXY" && val.contains("127.0.0.1")));
+        let v = proxy_env("http=p:80;https=s:443;ftp=f:21");
+        assert!(v.contains(&("HTTP_PROXY".into(), "http://p:80".into())));
+        assert!(v.contains(&("HTTPS_PROXY".into(), "http://s:443".into())));
+        assert!(proxy_env("ftp=f:21").is_empty() && proxy_env("").is_empty());
+    }
+
+    #[test]
+    fn raw_errors_become_plain_words() {
+        assert_eq!(
+            plain_problem("live: connect failed: dns error: no such host is known"),
+            PROBLEM_OFFLINE
+        );
+        assert_eq!(
+            plain_problem("Model call failed: ReadTimeout (generativelanguage.googleapis.com)"),
+            PROBLEM_OFFLINE
+        );
+        assert_eq!(
+            plain_problem("HTTP 503 from generativelanguage.googleapis.com: high demand"),
+            PROBLEM_BUSY
+        );
+        assert_eq!(plain_problem("HTTP 401 from api.openai.com: bad key"), PROBLEM_KEY);
+        assert_eq!(plain_problem("HTTP 402 from openrouter.ai"), PROBLEM_CREDIT);
+        assert_eq!(plain_problem("HTTP 429 from x: RESOURCE_EXHAUSTED"), PROBLEM_LIMIT);
+        assert_eq!(
+            plain_problem("HTTP 404 from x: model no longer available"),
+            PROBLEM_MODEL
+        );
+        assert_eq!(
+            plain_problem("bind 127.0.0.1:8765: address already in use"),
+            PROBLEM_PORT
+        );
+        assert_eq!(plain_problem("Live mode stopped"), "Live mode stopped");
+        assert_eq!(
+            overlay_line(
+                "step 2: click at 5, 5 (not done, ok=false: input: SendInput was blocked part way (UIPI or a secure desktop); held keys released)"
+            ),
+            Some(fit(PROBLEM_ADMIN))
+        );
+        assert_eq!(
+            plain_problem("the brain did not listen on 127.0.0.1:8765 within 60 s, so it was stopped."),
+            PROBLEM_SLOW_START
+        );
+        assert_eq!(
+            plain_problem("cannot start the bundled brain (python.exe): Access is denied. (os error 5)"),
+            PROBLEM_BLOCKED
+        );
+        for p in [
+            PROBLEM_OFFLINE,
+            PROBLEM_KEY,
+            PROBLEM_CREDIT,
+            PROBLEM_LIMIT,
+            PROBLEM_BUSY,
+            PROBLEM_MODEL,
+            PROBLEM_PORT,
+            PROBLEM_SLOW_START,
+            PROBLEM_BLOCKED,
+            PROBLEM_ADMIN,
+        ] {
+            assert_ne!(crate::i18n::to_arabic(p), p, "{p}");
+            // The bar cuts longer text, and a cut line is no longer translated.
+            assert!(p.chars().count() <= OVERLAY_CHARS, "{p}");
+        }
         assert_eq!(planner_fallbacks("ollama:x"), None);
     }
 
@@ -1046,7 +1226,14 @@ mod tests {
     fn the_last_line_says_how_it_ended() {
         assert_eq!(finished_line(&Ok(()), true), "Done");
         assert!(finished_line(&Ok(()), false).contains("preview"));
-        assert_eq!(finished_line(&Err("timed out\nmore".into()), true), "timed out");
+        assert_eq!(
+            finished_line(&Err("stopped by you\nmore".into()), true),
+            "stopped by you"
+        );
+        assert_eq!(
+            finished_line(&Err("timed out\nmore".into()), true),
+            fit(PROBLEM_OFFLINE)
+        );
     }
 
     #[test]

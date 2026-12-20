@@ -85,7 +85,10 @@ fn another_windolive(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+/// Frames whose pixel mapping a command may still name. A planner turn can
+/// take a minute while Live captures two frames a second, so keep ten
+/// minutes' worth (a mapping is a few numbers).
+const KEEP_FRAMES: usize = 1200;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =

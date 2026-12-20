@@ -42,17 +42,47 @@ def test_a_retired_model_switches_at_once_and_stays_switched():
     assert p.supports_images is True
 
 
-def test_busy_is_retried_on_the_same_model_once_before_switching():
-    first = Stub("a", ["HTTP 503 from x: busy", "HTTP 503 from x: busy"])
-    p = FallbackProvider("a", ["b"], lambda s: first if s == "a" else Stub(s))
-    with pytest.raises(ProviderError):
-        run(p)  # the brain's own retry comes next
+def test_busy_switches_at_once_and_a_busy_backup_moves_on_too():
+    # His 0.9.2 log: carbon busy -> 3.8 Flash, then 3.8 Flash busy (503)
+    # ended the task although Flash-Lite was left.
+    stubs = {
+        "a": Stub("a", ["HTTP 503 from x: busy"]),
+        "b": Stub("b", ["HTTP 503 from x: high demand"]),
+        "c": Stub("c"),
+    }
+    p = FallbackProvider("a", ["b", "c"], stubs.__getitem__)
+    assert run(p) == ["from c"] and p.name == "c"
+
+
+def test_a_timeout_counts_as_busy():
+    import httpx
+
+    class Slow(Stub):
+        async def stream(self, messages, **kw):
+            raise httpx.ReadTimeout("read timed out")
+            yield ""
+
+    p = FallbackProvider("a", ["b"], lambda s: Slow(s) if s == "a" else Stub(s))
     assert run(p) == ["from b"]
-    one_blip = Stub("a", ["HTTP 429 from x: slow down"])
-    q = FallbackProvider("a", ["b"], lambda s: one_blip if s == "a" else Stub(s))
+
+
+def test_all_busy_raises_and_the_retry_starts_from_the_chosen_model():
+    stubs = {"a": Stub("a", ["HTTP 503 from x"]), "b": Stub("b", ["HTTP 503 from x"])}
+    p = FallbackProvider("a", ["b"], stubs.__getitem__)
     with pytest.raises(ProviderError):
-        run(q)
-    assert run(q) == ["from a"]
+        run(p)
+    assert p.name == "a" and run(p) == ["from a"]
+
+
+def test_the_chosen_model_gets_another_chance_later():
+    now = [0.0]
+    stubs = {"a": Stub("a", ["HTTP 503 from x"]), "b": Stub("b")}
+    p = FallbackProvider("a", ["b"], stubs.__getitem__, clock=lambda: now[0])
+    assert run(p) == ["from b"]
+    now[0] = 100
+    assert run(p) == ["from b"]
+    now[0] = 400
+    assert run(p) == ["from a"]
 
 
 def test_a_backup_with_another_coordinate_space_is_skipped():

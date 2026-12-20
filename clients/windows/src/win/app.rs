@@ -263,6 +263,8 @@ fn show(text: &str, tone: Tone) {
 
 /// The app. Returns the process exit code.
 pub fn run() -> i32 {
+    // The planner's steps and model switches reach app.log as they happen.
+    crate::brain::forward_progress(log);
     // SAFETY: process-wide setting, before any window.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1399,7 +1401,10 @@ fn worker(rx: Receiver<Job>) {
                 }
                 let (text, tone) = match &result {
                     Ok(()) => ("Conversation ended".to_string(), Tone::Done),
-                    Err(e) => (app::fit(e.lines().next().unwrap_or("Live mode stopped")), Tone::Problem),
+                    Err(e) => (
+                        app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
+                        Tone::Problem,
+                    ),
                 };
                 show(&text, tone);
                 if let Some(&main) = MAIN.get() {
@@ -1559,6 +1564,15 @@ fn ensure_brain<'a>(
         if let Some(spec) = app::verifier(&all) {
             log(&format!("live checker: {spec}"));
             extra.push(("WINDOLIVE_VERIFIER".to_string(), spec.to_string()));
+        }
+        // A proxy set in Windows (offices, some ISPs) works for the brain too,
+        // unless the person set proxy variables themselves.
+        if env("HTTPS_PROXY").is_none()
+            && env("HTTP_PROXY").is_none()
+            && let Some(server) = store::system_proxy()
+        {
+            log("network: using the proxy set in Windows");
+            extra.extend(app::proxy_env(&server));
         }
         if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
             log(&format!("planner: {spec}"));

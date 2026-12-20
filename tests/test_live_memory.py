@@ -128,8 +128,8 @@ def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
     class S:
         job = None
 
-        async def start(self, text, user=False):
-            started.append(text)
+        async def start(self, text, user=False, context=""):
+            started.append((text, context))
             return {"task_id": 1, "state": "running"}
 
     a = LiveAgent.__new__(LiveAgent)
@@ -146,7 +146,8 @@ def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
         return r
 
     assert asyncio.run(go())["ok"]
-    assert started[0].startswith("open Google Sketch") and "My browser is Chrome" in started[0]
+    # The preferences go to the planner, not into the title on the bar.
+    assert started[0][0] == "open Google Sketch" and "My browser is Chrome" in started[0][1]
 
 
 def test_a_broken_planner_model_is_explained_and_not_retried():
@@ -157,6 +158,17 @@ def test_a_broken_planner_model_is_explained_and_not_retried():
     assert "key" in model_trouble("Model call failed (x): HTTP 401 from api")
     assert "credit" in model_trouble("Model call failed (x): HTTP 402 from api")
     assert model_trouble("done: opened Gmail") is None
+    # His 0.9.2 log: a busy Google model made the voice suggest Claude, for
+    # which he has no key. No model is named; busy and offline just wait.
+    busy = "Model call failed (gemini:gemini-3.8-flash): HTTP 503 from generativelanguage.googleapis.com: high demand"
+    offline = "Model call failed (gemini:gemini-3.8-flash): Check your connection (ReadTimeout (generativelanguage))"
+    for n in (note, busy, offline):
+        assert "Claude" not in model_trouble(n) and "Sonnet" not in model_trouble(n)
+    assert "try again in a minute" in model_trouble(busy) and "internet" in model_trouble(offline)
+    from windolive.live.agent import MODEL_BUSY_S, trouble_block_s
+
+    assert trouble_block_s(busy) == trouble_block_s(offline) == MODEL_BUSY_S
+    assert trouble_block_s(note) > MODEL_BUSY_S
 
     class Clock:
         def now(self):
