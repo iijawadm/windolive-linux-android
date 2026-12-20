@@ -10,7 +10,7 @@
 }
 html[lang=en]{--fh:"Inter","Segoe UI",system-ui,sans-serif;--fb:"Inter","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}
-html{scroll-behavior:smooth;scroll-padding-top:80px;overflow-x:clip}
+html{scroll-behavior:smooth;scroll-padding-top:80px;overflow-x:hidden;overflow-x:clip;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:16.5px/1.75 var(--fb);overflow-x:clip;-webkit-font-smoothing:antialiased}
 html[lang=en] body{line-height:1.6}
 html[lang=ar] [data-l=en],html[lang=en] [data-l=ar]{display:none}
@@ -75,7 +75,7 @@ code{font:500 .86em "JetBrains Mono",Consolas,monospace;background:#121a30;paddi
 .pdot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(46,204,113,.5);animation:ring-g 2s infinite}
 h1{font-size:clamp(46px,7vw,92px);line-height:1.04;margin:22px 0 22px;font-weight:700;letter-spacing:-1px}
 html[lang=en] h1{font-weight:800;letter-spacing:-3px}
-.grad{background:linear-gradient(100deg,#5fd3ff,#00b4ff 35%,#4c7dff 70%,#9b7bff);-webkit-background-clip:text;background-clip:text;color:transparent;background-size:200% 100%;animation:hue 8s ease-in-out infinite alternate}
+.grad{-webkit-text-fill-color:transparent;-webkit-box-decoration-break:clone;box-decoration-break:clone;background:linear-gradient(100deg,#5fd3ff,#00b4ff 35%,#4c7dff 70%,#9b7bff);-webkit-background-clip:text;background-clip:text;color:transparent;background-size:200% 100%;animation:hue 8s ease-in-out infinite alternate}
 .lead{font-size:clamp(17px,1.5vw,19.5px);color:#c3cee4;max-width:590px;margin:0 0 30px}
 .trust{list-style:none;display:flex;flex-wrap:wrap;gap:8px 18px;padding:0;margin:26px 0 0;color:var(--mute);font-size:14px}
 .trust li{display:flex;align-items:center;gap:7px}
