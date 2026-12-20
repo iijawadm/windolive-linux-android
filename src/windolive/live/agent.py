@@ -1057,7 +1057,11 @@ class LiveAgent:
                 except Exception:  # noqa: BLE001 - a broken memory file never stops a job
                     facts = []
                 if facts:
-                    text = f"{text.strip()}\n(The user's preferences: " + "; ".join(facts)[:800] + ")"
+                    text = (
+                        f"{text.strip()}\n\nAbout the user (use it to pick apps and sites; it does not change "
+                        "how you answer: reply with command lines only, and put anything to say in a say line): "
+                        + "; ".join(facts)[:800]
+                    )
             try:
                 # The live model wrote this text: never a user task for memory.
                 t = await s.start(text, user=False)

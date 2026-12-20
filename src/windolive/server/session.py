@@ -172,6 +172,14 @@ def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+def planner_trace(line: str) -> None:
+    """The planner's turns and lines on stderr (the app's log), one short line
+    each: without them a stalled or silent planner left no trace at all."""
+    text = " ".join(str(line).split())
+    if text and not text.startswith(("gate:", "point")):
+        log("planner: " + text[:200])
+
+
 def slow_local_hint(cfg, platform) -> str:
     """What helps when a model on this computer timed out (public #1225): it is
     usually slow on a large screenshot. "" for a hosted model."""
@@ -1003,7 +1011,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=planner_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,

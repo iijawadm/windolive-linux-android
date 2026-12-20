@@ -337,6 +337,10 @@ class RunResult:
     failed_model: str = ""
 
 
+# Turns in a row with no command line before the run stops with a clear error.
+WORDY_TURNS_MAX = 3
+
+
 class Printer:
     def __init__(self, clock: SessionClock, out: TextIO | None = None):
         self.clock = clock
@@ -2002,6 +2006,7 @@ class Brain:
         if n_cmds == 0 and not cut and not skipped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
+                self._last_prose = parser.prose[-1][:160]
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
@@ -2488,6 +2493,20 @@ class Brain:
                 break
             reread = blip_retried = False
             result.commands += n
+            self._wordy_turns = 0 if n else getattr(self, "_wordy_turns", 0) + 1
+            if self._wordy_turns >= WORDY_TURNS_MAX and not self.killswitch.stopped:
+                # The model keeps talking instead of acting: say so instead
+                # of "thinking" until the time limit.
+                said = getattr(self, "_last_prose", "")
+                result.status = "error"
+                result.error = (
+                    f"the model ({getattr(self.provider, 'name', 'planner')}) answered in words instead of steps "
+                    f"{WORDY_TURNS_MAX} times"
+                    + (f" ({said!r})" if said else "")
+                    + ". Try again, or pick another model."
+                )
+                self.print(f"stopped: {result.error}")
+                break
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break

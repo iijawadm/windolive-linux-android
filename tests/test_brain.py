@@ -545,3 +545,12 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_a_model_that_only_talks_stops_with_a_clear_error():
+    # Gemini answered a delegated job in Arabic prose turn after turn: the run
+    # "thought" silently until the time limit. Now it stops and says why.
+    brain, _, backend, _ = make(["سأفتح كروم لك الآن.\n"] * 5, max_turns=10)
+    result = asyncio.run(brain.run("افتح كروم"))
+    assert result.status == "error" and "instead of steps" in result.error
+    assert "سأفتح" in result.error

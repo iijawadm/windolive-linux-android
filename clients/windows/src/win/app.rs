@@ -178,8 +178,18 @@ fn load_settings() -> Settings {
     settings_path().map(|p| Settings::load(&p)).unwrap_or_default()
 }
 
+/// The talk shortcut's label, readable from any thread (the Live bar is
+/// written on the worker thread, where `UI` is empty).
+static HOTKEY_LABEL: Mutex<&'static str> = Mutex::new("");
+
 fn hotkey_label() -> &'static str {
-    UI.with(|ui| ui.borrow().as_ref().and_then(|u| u.hotkey).map_or("", |h| h.label))
+    HOTKEY_LABEL.lock().map_or("", |l| *l)
+}
+
+fn set_hotkey_label(hotkey: Option<Hotkey>) {
+    if let Ok(mut l) = HOTKEY_LABEL.lock() {
+        *l = hotkey.map_or("", |h| h.label);
+    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -455,6 +465,7 @@ fn start() -> Result<(), String> {
             hide_later_any(15000);
         }
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        set_hotkey_label(hotkey);
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
                 main,
@@ -2279,6 +2290,7 @@ numbers, no spaces) and paste it again.",
             let _ = UnregisterHotKey(Some(main), HOTKEY_ID);
         }
         let used = register_hotkey(main, Some(h.label));
+        set_hotkey_label(used);
         UI.with(|ui| {
             if let Some(ui) = ui.borrow_mut().as_mut() {
                 ui.hotkey = used;

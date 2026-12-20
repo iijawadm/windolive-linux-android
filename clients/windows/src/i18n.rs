@@ -250,6 +250,14 @@ const TABLE: &[(&str, &str)] = &[
         "Windows still blocks the microphone for the whole PC. Turn it on in the Settings page that just opened.",
         "ويندوز مانع المايك للجهاز كامل. شغّله من صفحة الإعدادات اللي انفتحت الحين.",
     ),
+    ("Save it anyway?", "تحفظه على كل حال؟"),
+    ("That does not look like a {} key.", "هذا ما يشبه مفتاح {}."),
+    (
+        "Copy the whole key (a long line of letters and numbers, no spaces) and paste it again.",
+        "انسخ المفتاح كامل (سطر طويل من حروف وأرقام بدون مسافات) والصقه مرة ثانية.",
+    ),
+    ("{} is taken by another program.", "{} مستخدم في برنامج ثاني."),
+    ("Windolive uses {} instead.", "Windolive بيستخدم {} بداله."),
     // Tray tips and the bar.
     ("Windolive is ready", "Windolive جاهز"),
     ("Windolive: click to type a request", "Windolive: اضغط عشان تكتب طلب"),
