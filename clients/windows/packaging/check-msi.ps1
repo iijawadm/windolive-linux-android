@@ -198,6 +198,13 @@ Write-Host "app: started, Settings saved an encrypted key, the talk shortcut ans
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import windolive.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+# Voice for any key: the installed Whisper model loads from Program Files
+# (read only) and transcribes, without downloading anything.
+$env:WINDOLIVE_MODELS_DIR = ""
+& $Python -I -B -c "from windolive.audio import local_speech as l; d = l.model_dir('whisper:small'); assert 'Program Files' in str(d) or 'Windolive' in str(d), d; assert l.installed('whisper:small'); m = l.Model('whisper:small'); print('installed speech ok:', repr(m.transcribe(bytes(32000), 16000)), d)"
+$SpeechOk = $LASTEXITCODE
+Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR -ErrorAction SilentlyContinue
+if ($SpeechOk -ne 0) { throw "the installed on-device speech does not work" }
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")

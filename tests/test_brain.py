@@ -554,3 +554,10 @@ def test_a_model_that_only_talks_stops_with_a_clear_error():
     result = asyncio.run(brain.run("افتح كروم"))
     assert result.status == "error" and "instead of steps" in result.error
     assert "سأفتح" in result.error
+
+
+def test_rejected_lines_are_not_counted_as_talking():
+    # A line with an unknown element is rejected, not prose: no "words instead of steps".
+    brain, _, _, _ = make(["click #42\n"] * 4, max_turns=4)
+    result = asyncio.run(brain.run("t"))
+    assert "instead of steps" not in (result.error or "")

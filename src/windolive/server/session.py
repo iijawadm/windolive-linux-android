@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -172,12 +173,19 @@ def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+TYPED = re.compile(r"\b(?:el_)?(?:type|paste|fill)\b")
+QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)*'")
+
+
 def planner_trace(line: str) -> None:
     """The planner's turns and lines on stderr (the app's log), one short line
     each: without them a stalled or silent planner left no trace at all."""
     text = " ".join(str(line).split())
-    if text and not text.startswith(("gate:", "point")):
-        log("planner: " + text[:200])
+    if not text or text.startswith(("gate:", "point", "model prose", "answer:")):
+        return  # the model's own words and answers stay out of the log
+    if TYPED.search(text):
+        text = QUOTED.sub('"[redacted]"', text)  # typed text can be a password
+    log("planner: " + text[:200])
 
 
 def slow_local_hint(cfg, platform) -> str:

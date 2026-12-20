@@ -2006,8 +2006,11 @@ class Brain:
         if n_cmds == 0 and not cut and not skipped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
-                self._last_prose = parser.prose[-1][:160]
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        # Only words, no line at all: the model talked instead of acting.
+        self._turn_wordy = n_cmds == 0 and not cut and not skipped and not stopped and bool(parser.prose)
+        if self._turn_wordy:
+            self._last_prose = parser.prose[-1][:160]
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
@@ -2370,6 +2373,7 @@ class Brain:
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
+        self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
@@ -2493,7 +2497,7 @@ class Brain:
                 break
             reread = blip_retried = False
             result.commands += n
-            self._wordy_turns = 0 if n else getattr(self, "_wordy_turns", 0) + 1
+            self._wordy_turns = self._wordy_turns + 1 if getattr(self, "_turn_wordy", False) else 0
             if self._wordy_turns >= WORDY_TURNS_MAX and not self.killswitch.stopped:
                 # The model keeps talking instead of acting: say so instead
                 # of "thinking" until the time limit.

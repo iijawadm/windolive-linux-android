@@ -175,12 +175,10 @@ def is_local(spec: str) -> bool:
 
 
 def models_root() -> Path:
+    """Where models are downloaded to (always writable by the user)."""
     root = os.environ.get("WINDOLIVE_MODELS_DIR")
     if root:
         return Path(root).expanduser()
-    bundled = bundled_models()
-    if bundled is not None:
-        return bundled
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Windolive/models"
     return Path.home() / ".windolive/models"
@@ -196,7 +194,20 @@ def bundled_models() -> Path | None:
 
 
 def model_dir(spec: str) -> Path:
+    """The installer's copy when it has this model complete (read only: it
+    sits in Program Files), else the user's own models folder."""
+    bundled = bundled_models()
+    if bundled is not None and not os.environ.get("WINDOLIVE_MODELS_DIR"):
+        folder = bundled / MODELS[spec].folder
+        if _complete(folder, spec):
+            return folder
     return models_root() / MODELS[spec].folder
+
+
+def _complete(folder: Path, spec: str) -> bool:
+    return all(
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
+    )
 
 
 def other_copies() -> list[Path]:
@@ -243,10 +254,7 @@ def downloaded(exclude: str = "") -> str | None:
 
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
-    folder = model_dir(spec)
-    return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
-    )
+    return _complete(model_dir(spec), spec)
 
 
 def install(
@@ -260,6 +268,10 @@ def install(
     its hash matched, so a stopped download never looks installed."""
     model = MODELS[spec]
     folder = model_dir(spec)
+    bundled = bundled_models()
+    if bundled is not None and folder.is_relative_to(bundled):
+        progress(1.0)
+        return folder  # the installer's complete copy: nothing to write
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -323,6 +335,9 @@ def install(
 
 def remove(spec: str) -> None:
     folder = model_dir(spec)
+    bundled = bundled_models()
+    if bundled is not None and folder.is_relative_to(bundled):
+        raise LocalSpeechError("This speech model comes with the app: uninstall the app to remove it.")
     try:
         shutil.rmtree(folder)
     except OSError as exc:

@@ -56,12 +56,24 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
-    backups = [b.strip() for b in config.provider_fallbacks.split(",") if b.strip() and b.strip() != spec]
-    if spec == config.provider and backups:
+    if spec == config.provider and (backups := fallbacks_for(spec, config.provider_fallbacks)):
         from .fallback import FallbackProvider
 
         return FallbackProvider(spec, backups, lambda s: _single(s, config))
     return _single(spec, config)
+
+
+def fallbacks_for(spec: str, listed: str) -> list[str]:
+    """The backups of `listed` that may stand in for `spec`: the same company
+    gets the screen (a switch never sends it to another one), and no backup
+    repeats the planner."""
+    from ..config import _service
+
+    out = []
+    for b in (x.strip() for x in listed.split(",")):
+        if b and b != spec and b not in out and _service(b) == _service(spec):
+            out.append(b)
+    return out
 
 
 def _single(spec: str, config: Config) -> Provider:

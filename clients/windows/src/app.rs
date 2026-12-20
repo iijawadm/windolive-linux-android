@@ -148,7 +148,15 @@ pub const PROVIDERS: [Provider; 5] = [
 /// other models of its company, strongest first (`WINDOLIVE_PROVIDER_FALLBACKS`).
 pub fn planner_fallbacks(spec: &str) -> Option<String> {
     let p = PROVIDERS.iter().find(|p| p.models.iter().any(|(m, _)| *m == spec))?;
-    let rest: Vec<&str> = p.models.iter().map(|(m, _)| *m).filter(|m| *m != spec).collect();
+    // Through OpenRouter the screen goes to the model's company
+    // ("anthropic/..."): a backup never changes who receives it.
+    let company = |m: &str| m.split_once('/').map(|(c, _)| c.to_string());
+    let rest: Vec<&str> = p
+        .models
+        .iter()
+        .map(|(m, _)| *m)
+        .filter(|m| *m != spec && company(m) == company(spec))
+        .collect();
     (!rest.is_empty()).then(|| rest.join(","))
 }
 
@@ -521,7 +529,7 @@ pub const NO_VOICE_YET: &str = "Your key works: it does the thinking and the cli
 To talk out loud, also add a free Gemini key: in AI company pick Google Gemini, click Get a key, paste it, Save. \
 Until then, click the Windolive icon next to the clock and type what you want.";
 pub const SPEECH_DOWNLOADING: &str =
-    "Getting voice ready on this PC (one download, about 250 MB). You can type meanwhile: click the icon by the clock.";
+    "Getting voice ready on this PC. You can type meanwhile: click the icon by the clock.";
 pub const SPEECH_READY: &str = "Voice is ready. Press the shortcut, talk, and press it again to send.";
 pub const SPEECH_FAILED: &str = "The voice download did not finish (check the internet). It tries again the next time you press the shortcut. You can type meanwhile.";
 pub const NO_LIVE: &str = "Voice runs on this PC. (A free Gemini key adds live two-way conversation.)";
@@ -770,6 +778,11 @@ mod tests {
             Some("anthropic:claude-sonnet-5-5")
         );
         assert_eq!(planner_fallbacks("openai:gpt-6-luna"), None);
+        assert_eq!(
+            planner_fallbacks("openrouter:anthropic/claude-sonnet-5.5").as_deref(),
+            Some("openrouter:anthropic/claude-haiku-5.5")
+        );
+        assert_eq!(planner_fallbacks("openrouter:google/gemini-3.8-flash"), None);
         assert_eq!(planner_fallbacks("ollama:x"), None);
     }
 

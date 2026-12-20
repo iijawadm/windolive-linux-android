@@ -367,3 +367,15 @@ def test_history_replay_is_never_a_user_task(monkeypatch):
             await until(ws, "error", code="bad_event")
 
     asyncio.run(run())
+
+
+def test_the_planner_trace_never_logs_typed_text(capsys):
+    from windolive.server.session import planner_trace
+
+    planner_trace('cmd 1.3  type "MyP@ss \\"x\\""')
+    planner_trace("rejected: 'el_type #4 \"secret\"' (no such element)")
+    planner_trace("model prose (ignored): 'I will type my password'")
+    planner_trace("cmd 1.1  click 10 20")
+    err = capsys.readouterr().err
+    assert "MyP@ss" not in err and "secret" not in err and "password" not in err
+    assert "planner: cmd 1.1 click 10 20" in err and '"[redacted]"' in err

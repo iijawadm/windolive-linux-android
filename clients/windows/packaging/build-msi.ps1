@@ -249,6 +249,24 @@ Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR
 if ($Got -ne 0) { throw "the speech model did not download" }
 $Status = & $Python -I -B -c "import sys; from windolive.audio import local_speech as l; print(l.installed('whisper:small'), l.runtime_available())"
 if ("$Status".Trim() -ne "True True") { throw "the bundled speech model or its runtime is not usable: $Status" }
+# onnxruntime's native module links the Visual C++ runtime (msvcp140*.dll),
+# which the embeddable Python does not carry and a clean PC may lack. Ship
+# Microsoft's own signed copies next to it (they are redistributable), taken
+# from this build machine's System32 and checked like the Python ones.
+$OrtCapi = Join-Path $SitePackages "onnxruntime\capi"
+if (-not (Test-Path -LiteralPath $OrtCapi)) { throw "onnxruntime\capi is missing" }
+foreach ($Dll in @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")) {
+  if (Test-Path -LiteralPath (Join-Path $OrtCapi $Dll)) { continue }
+  $From = Join-Path $env:SystemRoot "System32\$Dll"
+  if (-not (Test-Path -LiteralPath $From)) { throw "$Dll is not on this build machine" }
+  $sig = Get-AuthenticodeSignature -LiteralPath $From
+  $cn = if ($sig.SignerCertificate) { $sig.SignerCertificate.GetNameInfo($SimpleName, $false) } else { "" }
+  if ($sig.Status -ne "Valid" -or -not $cn.StartsWith("Microsoft")) { throw "$Dll is not signed by Microsoft ($($sig.Status), '$cn')" }
+  Copy-Item -LiteralPath $From -Destination $OrtCapi
+}
+# Load it for real: the runtime and the bundled model, not only their metadata.
+& $Python -I -B -c "from windolive.audio import local_speech as l; m = l.Model('whisper:small'); print('speech runtime ok:', repr(m.transcribe(bytes(32000), 16000)), l.model_dir('whisper:small'))"
+if ($LASTEXITCODE -ne 0) { throw "the on-device speech runtime does not load" }
 # The launchers: windolive.cmd (the Start menu entry) starts the brain through
 # windolive-brain.cmd and asks for tasks; bin\windolive-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no

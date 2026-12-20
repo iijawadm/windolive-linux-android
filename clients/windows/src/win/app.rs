@@ -909,14 +909,27 @@ fn talk_start(hwnd: HWND) {
         show_settings();
         return;
     }
-    if with_env(|e| app::local_speech(e)) && SPEECH.load(Ordering::SeqCst) != 2 {
-        // The first talk on a Claude or OpenRouter key: the speech model
-        // is still on its way. Say how far, and keep it downloading.
-        let pct = SPEECH_PCT.load(Ordering::SeqCst);
-        prepare_speech(true);
-        show(&format!("{} {pct}%", app::SPEECH_DOWNLOADING), Tone::Working);
-        hide_later(6000);
-        return;
+    if with_env(|e| app::local_speech(e)) {
+        match SPEECH.load(Ordering::SeqCst) {
+            // Checked or still downloading: say so, and how far.
+            0 | 1 => {
+                let pct = SPEECH_PCT.load(Ordering::SeqCst);
+                prepare_speech(true);
+                let text = if pct == 0 {
+                    app::SPEECH_DOWNLOADING.to_string()
+                } else {
+                    format!("{} {pct}%", app::SPEECH_DOWNLOADING)
+                };
+                show(&text, Tone::Working);
+                hide_later(6000);
+                return;
+            }
+            // The check or the download failed: record anyway, so the brain
+            // says what is wrong with speech instead of this bar repeating
+            // "getting ready" forever; and try again in the background.
+            3 => prepare_speech(false),
+            _ => {}
+        }
     }
     if load_settings().drive.is_none() {
         // Asked in Settings before the first recording, never in the middle

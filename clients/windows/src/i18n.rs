@@ -336,7 +336,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     // Voice and microphone.
     (
-        "Getting voice ready on this PC (one download, about 250 MB). You can type meanwhile: click the icon by the clock.",
+        "Getting voice ready on this PC. You can type meanwhile: click the icon by the clock.",
         "أجهّز الصوت على جهازك. تقدر تكتب إلى ذاك الوقت: اضغط الأيقونة جنب الساعة.",
     ),
     (
