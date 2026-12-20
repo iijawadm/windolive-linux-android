@@ -340,6 +340,37 @@ def act_failed(status: str) -> bool:
 CHANGE_WAIT_S = 2.5  # how long an important step's result may take to show
 
 
+MODEL_BROKEN_S = 120.0  # how long a broken planner model blocks new delegations
+
+
+def model_trouble(note: str) -> str | None:
+    """What to tell the user when the planner's model call failed, or None.
+    Plain words for the HTTP codes users meet (a retired model, a bad key,
+    no credit, too many calls), never "HTTP 404" alone."""
+    if "Model call failed" not in note and "HTTP " not in note:
+        return None
+    m = re.search(r"HTTP (\d{3})", note)
+    code = int(m.group(1)) if m else 0
+    if code == 404 or "no longer available" in note:
+        why = "the AI model chosen in Settings no longer exists at its company"
+    elif code in (401, 403):
+        why = "the API key in Settings is wrong, expired or not allowed for this model"
+    elif code == 402:
+        why = "the account behind the API key has no credit left"
+    elif code == 429:
+        why = "the AI company says too many requests or the free limit is used up; wait a minute"
+    elif code == 400:
+        why = "the AI company refused the request (often a model name or key that does not fit)"
+    elif code >= 500:
+        why = "the AI company's service is down right now; try again in a minute"
+    else:
+        why = "the AI model call failed"
+    return (
+        f"{why}. Do not retry the job. Tell the user this in simple words in their language, "
+        "and that they can pick another model in Windolive Settings (Claude Sonnet 5.5 or Gemini 3.8 Flash)"
+    )
+
+
 def _norm_step(line: str) -> str:
     return " ".join(line.split()).casefold()
 
@@ -1016,6 +1047,9 @@ class LiveAgent:
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            broken = getattr(self, "model_broken", None)
+            if broken and self.s.clock.now() - broken[0] < MODEL_BROKEN_S:
+                return {"ok": False, "error": f"not started: {broken[1]}"}
             if self.smart and self.memory is not None:
                 # The operator follows the user's remembered preferences too.
                 try:
@@ -1053,7 +1087,13 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Windolive note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        hint = model_trouble(note)
+        if hint:
+            # The operator's model itself is broken: the same job would fail
+            # again (ten tries in a row in one user's log). Say why instead.
+            self.model_broken = (self.s.clock.now(), hint)
+            note = f"{note[:200]} -> {hint}"
+        await self.backend.send_text(f"[Windolive note] Delegated task #{task_id} ended ({d['state']}): {note}"[:600])
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

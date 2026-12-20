@@ -85,8 +85,8 @@ pub const PROVIDERS: [Provider; 5] = [
         url: "https://aistudio.google.com/apikey",
         models: &[
             (
-                "gemini:gemini-4-argon",
-                "Gemini 4 Argon (recommended: plans the big jobs; Live does the quick ones)",
+                "gemini:gemini-4-carbon",
+                "Gemini 4 Carbon (recommended: plans the big jobs; Live does the quick ones)",
             ),
             ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (faster, less careful)"),
             (
@@ -143,6 +143,9 @@ pub const PROVIDERS: [Provider; 5] = [
         models: &[("deepseek:deepseek-flash", "DeepSeek Flash (recommended)")],
     },
 ];
+
+/// A planner Google closed to new users; saved settings move off it.
+const RETIRED_ARGON: &str = "gemini:gemini-4-argon";
 
 /// The planner the bundled brain uses (`WINDOLIVE_PROVIDER`): the model
 /// chosen in Settings while its company has a key, else the recommended
@@ -522,16 +525,22 @@ pub struct Settings {
 }
 
 /// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
-/// Flash, picked by default in 0.5 and 0.6) becomes Gemini 4 Argon, which
+/// Flash, picked by default in 0.5 and 0.6) becomes Gemini 4 Carbon, which
 /// now plans only the big jobs while Live does the quick ones. A model the
 /// person chose on purpose stays. True when `settings` changed.
 pub fn upgrade(settings: &mut Settings) -> bool {
+    // Google closed Gemini 4 Argon to new users (HTTP 404): Carbon replaces it.
+    if settings.model.as_deref() == Some(RETIRED_ARGON) {
+        settings.model = Some("gemini:gemini-4-carbon".into());
+        settings.split_brain = true;
+        return true;
+    }
     if settings.split_brain {
         return false;
     }
     settings.split_brain = true;
     if settings.model.as_deref() == Some("gemini:gemini-3.8-flash") {
-        settings.model = Some("gemini:gemini-4-argon".into());
+        settings.model = Some("gemini:gemini-4-carbon".into());
     }
     true
 }
@@ -734,7 +743,7 @@ mod tests {
         Settings {
             drive: Some(true),
             hotkey: Some("F9".into()),
-            model: Some("gemini:gemini-4-argon".into()),
+            model: Some("gemini:gemini-4-carbon".into()),
             welcomed: true,
             talk: Some("hold".into()),
             careful: true,
@@ -839,7 +848,7 @@ mod tests {
     #[test]
     fn the_planner_is_the_chosen_model_or_the_best_with_a_key() {
         let gemini = env(&[("GEMINI_API_KEY", "g")]);
-        assert_eq!(planner(None, &gemini).as_deref(), Some("gemini:gemini-4-argon"));
+        assert_eq!(planner(None, &gemini).as_deref(), Some("gemini:gemini-4-carbon"));
         assert_eq!(
             planner(Some("gemini:gemini-3.8-flash"), &gemini).as_deref(),
             Some("gemini:gemini-3.8-flash")
@@ -847,7 +856,7 @@ mod tests {
         // A chosen model whose company has no key falls back to one that has.
         assert_eq!(
             planner(Some("openai:gpt-6-luna"), &gemini).as_deref(),
-            Some("gemini:gemini-4-argon")
+            Some("gemini:gemini-4-carbon")
         );
         let both = env(&[("GEMINI_API_KEY", "g"), ("OPENROUTER_API_KEY", "o")]);
         assert_eq!(
@@ -1002,8 +1011,18 @@ mod tests {
             ..Settings::default()
         };
         assert!(upgrade(&mut old));
-        assert_eq!(old.model.as_deref(), Some("gemini:gemini-4-argon"));
+        assert_eq!(old.model.as_deref(), Some("gemini:gemini-4-carbon"));
         assert!(!upgrade(&mut old), "once");
+        let mut argon = Settings {
+            model: Some("gemini:gemini-4-argon".into()),
+            split_brain: true,
+            ..Settings::default()
+        };
+        assert!(
+            upgrade(&mut argon),
+            "a retired model moves even after the split-brain upgrade"
+        );
+        assert_eq!(argon.model.as_deref(), Some("gemini:gemini-4-carbon"));
         let mut chosen = Settings {
             model: Some("gemini:gemini-3.5-flash-lite".into()),
             ..Settings::default()

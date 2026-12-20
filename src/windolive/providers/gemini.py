@@ -40,7 +40,7 @@ def default_thinking(model: str) -> dict | None:
 # that may think gets this much room on top of the turn's own max_tokens;
 # unused room costs nothing.
 THINKING_HEADROOM = 2048
-# The lowest output cap among current models (gemini-4-argon and -carbon).
+# The lowest output cap among current models (gemini-4-carbon).
 MAX_OUTPUT_CAP = 32768
 
 

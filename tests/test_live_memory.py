@@ -147,3 +147,28 @@ def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
 
     assert asyncio.run(go())["ok"]
     assert started[0].startswith("open Google Sketch") and "My browser is Chrome" in started[0]
+
+
+def test_a_broken_planner_model_is_explained_and_not_retried():
+    from windolive.live.agent import model_trouble
+
+    note = "Model call failed (gemini:gemini-4-argon): HTTP 404 from generativelanguage.googleapis.com: no longer available"
+    assert "no longer exists" in model_trouble(note) and "Do not retry" in model_trouble(note)
+    assert "key" in model_trouble("Model call failed (x): HTTP 401 from api")
+    assert "credit" in model_trouble("Model call failed (x): HTTP 402 from api")
+    assert model_trouble("done: opened Gmail") is None
+
+    class Clock:
+        def now(self):
+            return 10.0
+
+    class S:
+        clock = Clock()
+
+    a = LiveAgent.__new__(LiveAgent)
+    a.s = S()
+    a.smart = True
+    a.memory = None
+    a.model_broken = (5.0, "the AI model chosen in Settings no longer exists")
+    r = asyncio.run(a.tool_task("delegate", "open my mail"))
+    assert not r["ok"] and "no longer exists" in r["error"]
