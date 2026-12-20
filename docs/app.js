@@ -2,7 +2,6 @@
   const REPO = "mustafabushra/WINDOLIVE";
   const MSI = "Windolive-windows-x64.msi";
   const root = document.documentElement;
-  root.classList.add("js");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -40,6 +39,8 @@
     if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
   }), { threshold: .14, rootMargin: "0px 0px -40px 0px" });
   $$(".reveal").forEach((el, i) => { el.style.transitionDelay = (i % 4) * 70 + "ms"; io.observe(el); });
+  // Hide-until-scrolled only once the observer is in place, so a failure never leaves the page blank.
+  root.classList.add("js");
   const io2 = new IntersectionObserver(es => es.forEach(e => e.target.classList.toggle("in", e.isIntersecting)), { threshold: .3 });
   $$(".fvis").forEach(el => io2.observe(el));
 
