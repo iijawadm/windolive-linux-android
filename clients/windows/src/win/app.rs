@@ -2278,11 +2278,14 @@ numbers, no spaces) and paste it again.",
             }
         }
     }
-    let lang_changed = lang.is_some() && lang != settings.lang;
-    if lang_changed {
-        settings.lang = lang;
+    // "auto" and nothing saved are the same choice; the window is made again
+    // only when the language it shows really changes.
+    let was_arabic = i18n::arabic();
+    if let Some(l) = lang.filter(|l| Some(l.as_str()) != settings.lang.as_deref().or(Some("auto"))) {
+        settings.lang = Some(l);
         apply_language(&settings);
     }
+    let lang_changed = i18n::arabic() != was_arabic;
     if talk.is_some() {
         settings.talk = talk;
     }
