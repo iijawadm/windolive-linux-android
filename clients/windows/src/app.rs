@@ -287,7 +287,7 @@ pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option
     } else if provider.voice {
         "This key also turns on voice."
     } else {
-        "This key does the thinking and the clicking. To talk out loud, also add a free Gemini key: pick Google Gemini above, Get a key, paste it. Until then, click the icon by the clock and type."
+        "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)"
     };
     format!("{have} {voice}")
 }
@@ -348,7 +348,21 @@ pub fn speech_service(env: &dyn Fn(&str) -> Option<String>) -> Option<(String, &
     if set("DEEPSEEK_API_KEY") {
         return Some(("deepseek:asr".into(), "DeepSeek"));
     }
+    // A key with no speech of its own (Claude, OpenRouter): Whisper on this
+    // PC, free and offline once downloaded, so one key is enough to talk.
+    // Windows' own dictation API has no Arabic, so it is not used.
+    if PROVIDERS.iter().any(|p| set(p.env)) {
+        return Some((LOCAL_STT.into(), "on-device Whisper"));
+    }
     None
+}
+
+/// The on-device speech model (about 250 MB, Arabic included).
+pub const LOCAL_STT: &str = "whisper:small";
+
+/// Speech runs on this PC: its model must be downloaded once.
+pub fn local_speech(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    speech_service(env).is_some_and(|(spec, _)| spec == LOCAL_STT)
 }
 
 /// Whether push to talk can work: a named speech-to-text or a key for one.
@@ -477,7 +491,11 @@ pub fn digital_silence(pcm: &[u8]) -> bool {
 pub const NO_VOICE_YET: &str = "Your key works: it does the thinking and the clicking. \
 To talk out loud, also add a free Gemini key: in AI company pick Google Gemini, click Get a key, paste it, Save. \
 Until then, click the Windolive icon next to the clock and type what you want.";
-pub const NO_LIVE: &str = "Live conversation needs a Gemini or OpenAI key. Add one in Settings.";
+pub const SPEECH_DOWNLOADING: &str =
+    "Getting voice ready on this PC (one download, about 250 MB). You can type meanwhile: click the icon by the clock.";
+pub const SPEECH_READY: &str = "Voice is ready. Press the shortcut, talk, and press it again to send.";
+pub const SPEECH_FAILED: &str = "The voice download did not finish (check the internet). It tries again the next time you press the shortcut. You can type meanwhile.";
+pub const NO_LIVE: &str = "Voice runs on this PC. (A free Gemini key adds live two-way conversation.)";
 
 /// The brain's setting for Enter or Space with an unknown target.
 pub fn ask_unknown_focus(settings: &Settings) -> (&'static str, &'static str) {
@@ -723,9 +741,17 @@ mod tests {
             "deepseek:asr"
         );
         assert_eq!(speech_service(&env(&[("GOOGLE_API_KEY", "x")])).unwrap().1, "Gemini");
-        // OpenRouter has no speech-to-text: voice stays off.
-        assert_eq!(speech_service(&env(&[("OPENROUTER_API_KEY", "x")])), None);
-        assert!(!voice_ready(&env(&[("OPENROUTER_API_KEY", "x")])));
+        // OpenRouter and Claude have no speech-to-text: Whisper on this PC.
+        assert_eq!(
+            speech_service(&env(&[("OPENROUTER_API_KEY", "x")])).unwrap().0,
+            LOCAL_STT
+        );
+        assert!(voice_ready(&env(&[("ANTHROPIC_API_KEY", "x")])));
+        assert!(local_speech(&env(&[("ANTHROPIC_API_KEY", "x")])));
+        assert!(!local_speech(&env(&[
+            ("ANTHROPIC_API_KEY", "x"),
+            ("GEMINI_API_KEY", "g")
+        ])));
         // The person's own choice wins and is left to the brain.
         let named = env(&[(STT_ENV, "whisper-local"), ("OPENAI_API_KEY", "sk")]);
         assert_eq!(speech_service(&named), None);

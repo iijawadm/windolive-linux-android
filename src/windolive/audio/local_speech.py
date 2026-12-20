@@ -178,9 +178,21 @@ def models_root() -> Path:
     root = os.environ.get("WINDOLIVE_MODELS_DIR")
     if root:
         return Path(root).expanduser()
+    bundled = bundled_models()
+    if bundled is not None:
+        return bundled
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Windolive/models"
     return Path.home() / ".windolive/models"
+
+
+def bundled_models() -> Path | None:
+    """The MSI's brain\\models, next to the bundled brain\\python, when it
+    holds models: the Windows installer ships Whisper small there."""
+    if sys.platform != "win32":
+        return None
+    folder = Path(sys.executable).resolve().parent.parent / "models"
+    return folder if folder.is_dir() else None
 
 
 def model_dir(spec: str) -> Path:

@@ -109,6 +109,10 @@ static LIVE_STOP: AtomicBool = AtomicBool::new(false);
 /// A verified update with its rollback copy, waiting for "Update now".
 static PENDING: Mutex<Option<super::update::Ready>> = Mutex::new(None);
 /// The ask box is asking for the name of a job to teach, not a request.
+/// On-device speech model: 0 not checked, 1 downloading, 2 ready, 3 failed.
+static SPEECH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Download progress of the speech model, in percent.
+static SPEECH_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static ASK_TEACH: AtomicBool = AtomicBool::new(false);
 /// The process id of the brain this app started (0: none).
 static BRAIN_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -434,6 +438,7 @@ fn start() -> Result<(), String> {
             .map_err(|e| format!("worker: {e}"))?;
         let _ = jobs.send(Job::Warm);
         start_update_checks();
+        prepare_speech(false);
         if let Some(r) = super::update::take_result() {
             show(&r, Tone::Done);
             hide_later_any(15000);
@@ -857,6 +862,15 @@ fn talk_start(hwnd: HWND) {
         show_settings();
         return;
     }
+    if with_env(|e| app::local_speech(e)) && SPEECH.load(Ordering::SeqCst) != 2 {
+        // The first talk on a Claude or OpenRouter key: the speech model
+        // is still on its way. Say how far, and keep it downloading.
+        let pct = SPEECH_PCT.load(Ordering::SeqCst);
+        prepare_speech(true);
+        show(&format!("{} {pct}%", app::SPEECH_DOWNLOADING), Tone::Working);
+        hide_later(6000);
+        return;
+    }
     if load_settings().drive.is_none() {
         // Asked in Settings before the first recording, never in the middle
         // of one (a dialog here would eat the press).
@@ -875,7 +889,10 @@ fn talk_start(hwnd: HWND) {
                     ui.recorder = Some(r);
                 }
             });
-            show("Listening… let go of the keys when you are done.", Tone::Listening);
+            show(
+                "Listening… press the shortcut again when you are done (or hold it while you talk).",
+                Tone::Listening,
+            );
             // SAFETY: a timer on our own window.
             unsafe {
                 SetTimer(Some(hwnd), TIMER_TALK, 40, None);
@@ -933,6 +950,29 @@ fn talk_tick(hwnd: HWND) {
     let held = space
         || (hotkey.is_none_or(|h| h.ctrl) && down(VK_CONTROL.0))
         || (hotkey.is_some_and(|h| h.alt) && down(VK_MENU.0));
+    // A quick tap (keys up within TAP) starts a recording that runs until the
+    // shortcut is pressed again: people press once and talk, as in Live.
+    let tapping = UI.with(|ui| {
+        let mut ui = ui.borrow_mut();
+        let Some(rec) = ui.as_mut().and_then(|u| u.recorder.as_mut()) else {
+            return false;
+        };
+        if !held && !rec.tap && rec.started.elapsed() < TAP {
+            rec.tap = true;
+            show(
+                "Listening… press the shortcut again when you are done.",
+                Tone::Listening,
+            );
+        }
+        if rec.tap && !rec.tap_done && rec.started.elapsed() < Duration::from_millis(app::MAX_SPEECH_MS) {
+            rec.poll();
+            return true;
+        }
+        false
+    });
+    if tapping {
+        return;
+    }
     // Speech ends when Space goes up; a modifier still down only delays the send.
     UI.with(|ui| {
         if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut()) {
@@ -979,7 +1019,10 @@ fn talk_tick(hwnd: HWND) {
     if app::speech_long_enough(&pcm) {
         submit(Request::Speech(pcm));
     } else {
-        show("Hold the keys while you speak.", Tone::Problem);
+        show(
+            "I did not catch that. Press the shortcut, talk, then press it again.",
+            Tone::Problem,
+        );
         hide_later(3000);
     }
 }
@@ -1023,7 +1066,16 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             match talk {
                 app::Talk::Live(provider) => live_start(provider),
                 app::Talk::Hold if !recording => talk_start(hwnd),
-                app::Talk::Hold => {}
+                app::Talk::Hold => {
+                    // Tapped to start, tapped again: send.
+                    UI.with(|ui| {
+                        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|u| u.recorder.as_mut())
+                            && rec.tap
+                        {
+                            rec.tap_done = true;
+                        }
+                    });
+                }
             }
             LRESULT(0)
         }
@@ -1489,7 +1541,14 @@ struct Recorder {
     heard: bool,
     /// The "only silence" message was shown once.
     warned: bool,
+    /// Started by a quick tap: records until the shortcut is pressed again.
+    tap: bool,
+    /// The shortcut was pressed again.
+    tap_done: bool,
 }
+
+/// Keys up sooner than this after the press: a tap, not a hold.
+const TAP: Duration = Duration::from_millis(450);
 
 const BUFFERS: usize = 10;
 const BUFFER_BYTES: usize = 4800; // 100 ms
@@ -1525,6 +1584,8 @@ impl Recorder {
             started: Instant::now(),
             heard: false,
             warned: false,
+            tap: false,
+            tap_done: false,
         };
         for _ in 0..BUFFERS {
             let mut data = vec![0u8; BUFFER_BYTES];
@@ -1626,6 +1687,112 @@ impl Drop for Recorder {
             waveInClose(self.handle);
         }
     }
+}
+
+/// When the only key has no speech of its own (Claude, OpenRouter), make
+/// sure the on-device Whisper model is there, downloading it once in the
+/// background (about 250 MB) with progress on the bar when `loud`.
+fn prepare_speech(loud: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let keys = store::load_keys();
+    if !app::local_speech(&app::merged(&keys, &env)) {
+        return;
+    }
+    if SPEECH.compare_exchange(0, 1, SeqCst, SeqCst).is_err() && SPEECH.compare_exchange(3, 1, SeqCst, SeqCst).is_err()
+    {
+        return; // ready, or already downloading
+    }
+    std::thread::spawn(move || {
+        let ok = speech_model(loud);
+        SPEECH.store(if ok { 2 } else { 3 }, SeqCst);
+    });
+}
+
+/// Runs the brain's `speech-model status`, then `install` if needed. True
+/// when the model is ready.
+fn speech_model(loud: bool) -> bool {
+    use std::io::BufRead as _;
+    use std::os::windows::process::CommandExt;
+    let Some(python) = std::env::current_exe()
+        .ok()
+        .and_then(|e| crate::brain::bundled_python(&e))
+    else {
+        log("speech: the brain is not installed next to the app");
+        return false;
+    };
+    let run = |action: &str| {
+        let mut cmd = std::process::Command::new(&python);
+        cmd.args([
+            "-I",
+            "-B",
+            "-m",
+            "windolive.cli",
+            "speech-model",
+            action,
+            app::LOCAL_STT,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000); // no console window
+        cmd.spawn()
+    };
+    let status = match run("status").and_then(|c| c.wait_with_output()) {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(e) => {
+            log(&format!("speech: status failed: {e}"));
+            return false;
+        }
+    };
+    if status.lines().any(|l| l.trim() == format!("{} ready", app::LOCAL_STT)) {
+        log("speech: on-device model ready");
+        return true;
+    }
+    if !status.lines().any(|l| l.starts_with(app::LOCAL_STT)) {
+        log(&format!("speech: on-device speech unavailable: {}", status.trim()));
+        return false;
+    }
+    log("speech: downloading the on-device model");
+    if loud {
+        show(app::SPEECH_DOWNLOADING, Tone::Working);
+    }
+    let mut child = match run("install") {
+        Ok(c) => c,
+        Err(e) => {
+            log(&format!("speech: install failed to start: {e}"));
+            return false;
+        }
+    };
+    let mut done = false;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let line = line.trim().to_string();
+            if let Some(p) = line.strip_prefix("progress ").and_then(|p| p.parse::<f32>().ok()) {
+                let pct = (p * 100.0).clamp(0.0, 100.0) as u8;
+                if pct / 10 != SPEECH_PCT.swap(pct, std::sync::atomic::Ordering::SeqCst) / 10 && loud {
+                    show(&format!("{} {pct}%", app::SPEECH_DOWNLOADING), Tone::Working);
+                }
+            } else if line == "ready" {
+                done = true;
+            } else if let Some(why) = line.strip_prefix("error ") {
+                log(&format!("speech: download failed: {why}"));
+            }
+        }
+    }
+    let _ = child.wait();
+    log(if done {
+        "speech: on-device model ready"
+    } else {
+        "speech: download did not finish"
+    });
+    if loud {
+        if done {
+            show(app::SPEECH_READY, Tone::Done);
+        } else {
+            show(app::SPEECH_FAILED, Tone::Problem);
+        }
+        hide_later_any(8000);
+    }
+    done
 }
 
 /// Windows' microphone privacy page, where "Let desktop apps access your
@@ -2048,12 +2215,13 @@ numbers, no spaces) and paste it again.",
             // as an error (a customer took the old line for one).
             format!("Saved. {}", app::NO_VOICE_YET)
         } else if settings.talk.as_deref() != Some("hold") {
-            format!("Saved. {} Hold {label} to talk for now.", app::NO_LIVE)
+            format!("Saved. Press {label}, talk, then press it again. {}", app::NO_LIVE)
         } else {
             format!("Saved. Hold {label}, say what you want done, then let go.")
         };
         show(&how, Tone::Done);
     }
+    prepare_speech(true);
     hide_later(9000);
 }
 

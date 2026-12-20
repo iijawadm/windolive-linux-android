@@ -237,6 +237,18 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# On-device speech ships inside the MSI: a Claude or OpenRouter key alone can
+# talk (Whisper small, Arabic included). The brain downloads the pinned files
+# from Hugging Face and checks each SHA-256 (audio\local_speech.py) into
+# brain\models, where the bundled brain looks first.
+$Models = Join-Path $Stage "brain\models"
+$env:WINDOLIVE_MODELS_DIR = $Models
+& $Python -I -B -m windolive.cli speech-model install whisper:small
+$Got = $LASTEXITCODE
+Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR
+if ($Got -ne 0) { throw "the speech model did not download" }
+$Status = & $Python -I -B -c "import sys; from windolive.audio import local_speech as l; print(l.installed('whisper:small'), l.runtime_available())"
+if ("$Status".Trim() -ne "True True") { throw "the bundled speech model or its runtime is not usable: $Status" }
 # The launchers: windolive.cmd (the Start menu entry) starts the brain through
 # windolive-brain.cmd and asks for tasks; bin\windolive-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
@@ -272,7 +284,7 @@ $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
     Get-ChildItem -Recurse -File) +
   @(Get-Item -LiteralPath (Join-Path $Stage "windolive-brain.cmd"))
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
-$Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +
+$Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object { $_.Extension -ne ".onnx" } | Select-String -SimpleMatch -Pattern $Needles -List) +
   @($Own | Select-String -SimpleMatch -Pattern $CargoNeedles -List)
 if ($Hits) {
   $Hits | ForEach-Object { Write-Host "build path in: $($_.Path)" }
