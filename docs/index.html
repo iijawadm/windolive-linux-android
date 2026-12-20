@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WINDOLIVE · كلّمه ويشتغل على جهازك | The AI agent for Windows you talk to</title>
 <meta name="description" content="WINDOLIVE: وكيل ذكاء اصطناعي مجاني ومفتوح المصدر لويندوز. تكلّمه، يشوف شاشتك، ويحرّك الماوس والكيبورد وينجز المهمة. Free, open-source AI agent for Windows: talk to it, it sees your screen and does the clicking.">
-<meta name="theme-color" content="#070b16">
+<meta name="theme-color" content="#05070f">
 <link rel="icon" href="img/windolive-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="img/windolive-icon.png">
 <meta property="og:type" content="website">
@@ -16,203 +16,404 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Readex+Pro:wght@300;400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#main"><span data-l="ar">تخطَّ إلى المحتوى</span><span data-l="en">Skip to content</span></a>
 
-<div class="glow g1"></div><div class="glow g2"></div>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="grain" aria-hidden="true"></div>
 
-<header class="nav">
+<header class="nav" id="nav">
   <a class="brand" href="#top" aria-label="WINDOLIVE">
     <img src="img/windolive-icon.svg" alt="" width="34" height="34">
     <span>WINDOLIVE</span>
   </a>
-  <nav class="links">
+  <nav class="links" id="links">
     <a href="#how"><span data-l="ar">طريقة العمل</span><span data-l="en">How it works</span></a>
-    <a href="#features"><span data-l="ar">المزايا</span><span data-l="en">Features</span></a>
-    <a href="#screens"><span data-l="ar">صور البرنامج</span><span data-l="en">Screenshots</span></a>
-    <a href="#install"><span data-l="ar">التثبيت</span><span data-l="en">Install</span></a>
+    <a href="#uses"><span data-l="ar">وش يسوي</span><span data-l="en">Use cases</span></a>
+    <a href="#safety"><span data-l="ar">الأمان</span><span data-l="en">Safety</span></a>
+    <a href="#compare"><span data-l="ar">المقارنة</span><span data-l="en">Compare</span></a>
+    <a href="#screens"><span data-l="ar">الصور</span><span data-l="en">Screenshots</span></a>
     <a href="#faq"><span data-l="ar">أسئلة</span><span data-l="en">FAQ</span></a>
   </nav>
   <div class="nav-end">
-    <button class="lang" id="lang" type="button" aria-label="Switch language"><span data-l="ar">English</span><span data-l="en">العربية</span></button>
+    <button class="lang" id="lang" type="button" aria-label="Switch language"><span data-l="ar">EN</span><span data-l="en">ع</span></button>
     <a class="gh" href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener">
-      <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-      <span>★ <b class="stars">Star</b></span>
+      <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span class="gh-t">Star</span><b class="stars"></b>
     </a>
+    <a class="nav-dl" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest/download/Windolive-windows-x64.msi" data-dl><span data-l="ar">حمّل</span><span data-l="en">Download</span></a>
+    <button class="menu" id="menu" type="button" aria-label="Menu" aria-expanded="false"><i></i><i></i></button>
   </div>
 </header>
 
-<main id="top">
+<main id="main">
 
-<!-- HERO -->
-<section class="hero">
-  <div class="hero-copy">
-    <div class="pill"><span class="dot"></span><span data-l="ar">مجاني · مفتوح المصدر · لويندوز 10 و 11</span><span data-l="en">Free · Open source · Windows 10 &amp; 11</span></div>
+<!-- ============ HERO ============ -->
+<section class="hero" id="top">
+  <div class="hero-copy reveal">
+    <a class="pill" href="#compare"><span class="pdot"></span><span data-l="ar">مجاني بالكامل · مفتوح المصدر · Windows 10 و 11</span><span data-l="en">Completely free · Open source · Windows 10 &amp; 11</span></a>
     <h1>
-      <span data-l="ar">كلّمه…<br><em>ويشتغل على جهازك.</em></span>
-      <span data-l="en">Talk to it.<br><em>It works your PC.</em></span>
+      <span data-l="ar">كلّمه.<br><span class="grad">وهو يشتغل.</span></span>
+      <span data-l="en">Say it.<br><span class="grad">It does it.</span></span>
     </h1>
     <p class="lead">
-      <span data-l="ar">WINDOLIVE وكيل ذكاء اصطناعي لويندوز: اضغط <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> وقل له وش تبي. يرد عليك بصوته، يشوف شاشتك، ويحرّك الماوس والكيبورد وينجز المهمة قدامك. وتقدر تقاطعه في أي لحظة.</span>
-      <span data-l="en">WINDOLIVE is an AI agent for Windows. Press <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> and say what you want. It talks back, sees your screen, and moves the mouse and keyboard to get the job done while you watch. Interrupt it any time.</span>
+      <span data-l="ar">وكيل ذكاء اصطناعي يعيش جنب الساعة في ويندوز. اضغط <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> وقل له وش تبي: يرد عليك بصوته، يشوف شاشتك، ويحرّك الماوس ويكتب بنفسه لين يخلّص. وأنت تتفرّج، وتقاطعه متى ما بغيت.</span>
+      <span data-l="en">An AI agent that lives next to your Windows clock. Press <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> and say what you want: it talks back, sees your screen, and moves the mouse and types until the job is done. You watch, and you can cut in any time.</span>
     </p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest/download/Windolive-windows-x64.msi" id="dl">
+      <a class="btn primary" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest/download/Windolive-windows-x64.msi" data-dl>
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zM11.5 4.3 21 3v8.5h-9.5zm0 15.4L21 21v-8.4h-9.5z"/></svg>
         <span><span data-l="ar">حمّل لويندوز</span><span data-l="en">Download for Windows</span><small class="ver"></small></span>
       </a>
       <a class="btn ghost" href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener">
-        <span>★</span><span data-l="ar">ادعمه بنجمة على GitHub</span><span data-l="en">Star on GitHub</span>
+        <span class="star-i">★</span><span data-l="ar">نجمة على GitHub</span><span data-l="en">Star on GitHub</span>
       </a>
     </div>
-    <p class="fine"><span data-l="ar">ملف MSI · يحتاج مفتاح API من الشركة اللي تختارها (Gemini أو OpenAI أو Claude أو غيرها)</span><span data-l="en">MSI installer · bring your own API key (Gemini, OpenAI, Claude and more)</span></p>
+    <ul class="trust">
+      <li><span data-l="ar">بدون اشتراك</span><span data-l="en">No subscription</span></li>
+      <li><span data-l="ar">مفاتيحك مشفّرة على جهازك</span><span data-l="en">Keys encrypted on your PC</span></li>
+      <li><span data-l="ar">يسأل قبل الإرسال والحذف والدفع</span><span data-l="en">Asks before send, delete, pay</span></li>
+    </ul>
   </div>
 
-  <div class="hero-visual" aria-hidden="true">
-    <div class="screen">
-      <div class="livebar" id="livebar"><i class="ldot"></i><span class="ltext">Live: I'm listening. Talk to me. (Ctrl+Space or Esc twice to end)</span></div>
-      <div class="win">
-        <img src="img/settings.jpg" alt="" width="733" height="816">
+  <!-- live demo stage -->
+  <div class="stage-wrap reveal">
+    <div class="stage" id="stage" aria-label="Animated demo of WINDOLIVE working on a Windows desktop">
+      <div class="wall"></div>
+      <div class="lbar" id="lbar"><i class="ldot"></i><span class="lwave"><i></i><i></i><i></i><i></i></span><span class="ltext" id="ltext">Live: I'm listening. Talk to me.</span></div>
+
+      <!-- windows -->
+      <div class="app chrome" data-app="chrome">
+        <div class="tb"><span class="tab">G</span><span class="url" dir="ltr">google.com</span><span class="wc">— ▢ ✕</span></div>
+        <div class="body">
+          <div class="glogo">Google</div>
+          <div class="search" data-t="search"><span class="typed" data-type="search"></span><span class="caret"></span></div>
+          <div class="results">
+            <div class="r"><b></b><i></i><i class="s"></i></div>
+            <div class="r"><b></b><i></i><i class="s"></i></div>
+            <div class="r"><b></b><i></i><i class="s"></i></div>
+          </div>
+        </div>
       </div>
-      <svg class="pointer" id="pointer" viewBox="0 0 24 24" width="30" height="30"><path d="M4 2l16 7-7 2-3 7z" fill="#0A0F1E" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
-      <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
+
+      <div class="app pad" data-app="pad">
+        <div class="tb"><span class="tab">📝</span><span class="url" dir="ltr">Notepad</span><span class="wc">— ▢ ✕</span></div>
+        <div class="body"><pre class="typed" data-type="pad"></pre><span class="caret"></span></div>
+      </div>
+
+      <div class="app set" data-app="set">
+        <div class="tb"><span class="tab">⚙</span><span class="url" dir="ltr">Settings › Personalization › Colors</span><span class="wc">— ▢ ✕</span></div>
+        <div class="body">
+          <div class="side"><i></i><i class="on"></i><i></i><i></i></div>
+          <div class="main">
+            <div class="row"><span dir="ltr">Choose your mode</span>
+              <div class="seg"><span data-t="light" class="sel">Light</span><span data-t="dark">Dark</span></div></div>
+            <div class="row"><span dir="ltr">Accent color</span><div class="sw"><i></i><i></i><i></i><i></i></div></div>
+            <div class="row"><span dir="ltr">Transparency effects</span><span class="tg on"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="app mail" data-app="mail">
+        <div class="tb"><span class="tab">✉</span><span class="url" dir="ltr">Outlook · New message</span><span class="wc">— ▢ ✕</span></div>
+        <div class="body">
+          <div class="mrow"><span dir="ltr">To</span><span class="typed" data-type="to"></span></div>
+          <div class="mrow"><span dir="ltr">Subject</span><span class="typed" data-type="subj"></span></div>
+          <div class="mbody"><span class="typed" data-type="mbody"></span></div>
+          <div class="send" data-t="send" dir="ltr">Send ➤</div>
+        </div>
+      </div>
+
+      <div class="ask" id="ask">
+        <div class="ask-h" dir="ltr">Windolive</div>
+        <div class="ask-b" dir="ltr"><span class="warn">!</span><span>Windolive wants to: <b>send this email</b><br>Allow this step?</span></div>
+        <div class="ask-f" dir="ltr"><span data-t="yes" class="y">Yes</span><span>No</span></div>
+      </div>
+
+      <svg class="ptr" id="ptr" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2l16 7-7 2-3 7z" fill="#0A0F1E" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <span class="ripple" id="ripple"></span>
+
+      <div class="taskbar" dir="ltr">
+        <span class="tbi start"></span><span class="tbi s"></span><span class="tbi" data-tb="chrome"></span><span class="tbi" data-tb="pad"></span><span class="tbi" data-tb="mail"></span>
+        <span class="tray"><img src="img/windolive-icon.svg" alt="" width="14" height="14"><span class="clock">9:41</span></span>
+      </div>
     </div>
+    <div class="scen" id="scen" role="tablist"></div>
+    <p class="note"><span data-l="ar">مشهد توضيحي مبسّط لطريقة شغله. الصور الحقيقية تحت.</span><span data-l="en">A simplified illustration of how it works. Real screenshots below.</span></p>
   </div>
 </section>
 
-<!-- HOW -->
+<!-- ============ MODELS ============ -->
+<section class="models reveal">
+  <p><span data-l="ar">يشتغل مع النموذج اللي تختاره</span><span data-l="en">Works with the model you choose</span></p>
+  <div class="marq"><div class="mtrack">
+    <span>Google Gemini</span><span>OpenAI</span><span>Anthropic Claude</span><span>OpenRouter</span><span>DeepSeek</span><span>Ollama</span><span>LM Studio</span><span>vLLM</span>
+    <span aria-hidden="true">Google Gemini</span><span aria-hidden="true">OpenAI</span><span aria-hidden="true">Anthropic Claude</span><span aria-hidden="true">OpenRouter</span><span aria-hidden="true">DeepSeek</span><span aria-hidden="true">Ollama</span><span aria-hidden="true">LM Studio</span><span aria-hidden="true">vLLM</span>
+  </div></div>
+</section>
+
+<!-- ============ HOW ============ -->
 <section id="how" class="block">
-  <h2><span data-l="ar">ثلاث خطوات… وخلاص</span><span data-l="en">Three steps. That's it.</span></h2>
-  <div class="steps">
-    <div class="step"><b>1</b>
-      <h3><span data-l="ar">اضغط Ctrl+Space</span><span data-l="en">Press Ctrl+Space</span></h3>
-      <p><span data-l="ar">مرة وحدة بس. يطلع شريط صغير فوق الشاشة: «أسمعك».</span><span data-l="en">Once. A small bar appears at the top: it's listening.</span></p></div>
-    <div class="step"><b>2</b>
-      <h3><span data-l="ar">تكلّم عادي</span><span data-l="en">Just talk</span></h3>
-      <p><span data-l="ar">«افتح كروم ودوّر لي تذاكر من جدة إلى تبوك». بالعربي أو الإنجليزي.</span><span data-l="en">"Open Chrome and find flights from Jeddah to Tabuk." Arabic or English.</span></p></div>
-    <div class="step"><b>3</b>
-      <h3><span data-l="ar">تفرّج عليه يشتغل</span><span data-l="en">Watch it work</span></h3>
-      <p><span data-l="ar">يشوف الشاشة، يتحرك الماوس قدامك، يكتب ويضغط ويتأكد، ويكلمك وهو يشتغل.</span><span data-l="en">It looks, moves the pointer, types, clicks, checks, and tells you what it's doing.</span></p></div>
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">طريقة العمل</span><span data-l="en">How it works</span></span>
+    <h2><span data-l="ar">من صوتك… إلى الضغطة الصح.</span><span data-l="en">From your voice to the right click.</span></h2>
+    <p><span data-l="ar">أربع مراحل تصير في ثواني، وكل مرحلة تشوفها قدامك.</span><span data-l="en">Four stages that happen in seconds, all in plain sight.</span></p>
+  </header>
+
+  <div class="flow">
+    <article class="fstep reveal">
+      <div class="fvis v-talk"><div class="orb"><img src="img/windolive-icon.svg" alt="" width="64" height="64"></div><div class="rings"><i></i><i></i><i></i></div><div class="bubble"><span data-l="ar">«رتّب لي ملفات التنزيلات»</span><span data-l="en">"Tidy up my Downloads"</span></div></div>
+      <div class="ftxt"><b>01</b>
+        <h3><span data-l="ar">تتكلّم</span><span data-l="en">You talk</span></h3>
+        <p><span data-l="ar">ضغطة وحدة على <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> وتكلّم عادي، بالعربي أو الإنجليزي. يرد عليك بصوت طبيعي، وإذا تكلمت وهو يتكلم يسكت ويسمعك.</span><span data-l="en">One press of <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> and just talk, in Arabic or English. It answers in a natural voice, and goes quiet the moment you speak over it.</span></p>
+        <ul><li>Gemini Live · OpenAI Realtime</li><li><span data-l="ar">أو اضغط واستمر للكلام إذا تحب</span><span data-l="en">Or hold-to-talk if you prefer</span></li></ul></div>
+    </article>
+
+    <article class="fstep reveal">
+      <div class="fvis v-see"><div class="mini"><div class="mtb"></div><div class="mel e1"><em>Button · Save</em></div><div class="mel e2"><em>Edit · Search</em></div><div class="mel e3"><em>List · Files</em></div><div class="scan"></div></div></div>
+      <div class="ftxt"><b>02</b>
+        <h3><span data-l="ar">يشوف</span><span data-l="en">It sees</span></h3>
+        <p><span data-l="ar">يقرأ أزرار وخانات البرنامج اللي قدامك من ويندوز نفسه (UI Automation)، ويطالع صورة الشاشة الحقيقية لما يحتاج. يعرف وش الموجود بالضبط بدل ما يخمّن.</span><span data-l="en">It reads the buttons and fields of the app in front straight from Windows (UI Automation), and looks at the real screen when it needs to. It knows what's there instead of guessing.</span></p>
+        <ul><li>UI Automation + vision</li><li><span data-l="ar">يطالع الشاشة قبل الخطوات المهمة وبعدها</span><span data-l="en">Looks before and after important steps</span></li></ul></div>
+    </article>
+
+    <article class="fstep reveal">
+      <div class="fvis v-act"><div class="mini"><div class="mtb"></div><div class="field"><span class="tw" dir="ltr">Jeddah → Tabuk</span></div><div class="mbtn">Search</div><svg class="mp" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2l16 7-7 2-3 7z" fill="#0A0F1E" stroke="#fff" stroke-width="1.6"/></svg></div></div>
+      <div class="ftxt"><b>03</b>
+        <h3><span data-l="ar">يتصرّف</span><span data-l="en">It acts</span></h3>
+        <p><span data-l="ar">يفتح البرامج والروابط على طول، يكتب، يضغط، ويتحرك الماوس قدامك بهدوء عشان تعرف وش قاعد يسوي. يشتغل في أي برنامج على جهازك.</span><span data-l="en">It opens apps and links directly, types and clicks, and the pointer glides on screen so you always see what it's doing. Any app on your PC.</span></p>
+        <ul><li>SendInput · UI Automation</li><li><span data-l="ar">وضع الخلفية: يشتغل وماوسك بمكانه</span><span data-l="en">Background mode keeps your mouse free</span></li></ul></div>
+    </article>
+
+    <article class="fstep reveal">
+      <div class="fvis v-safe"><img src="img/ask.png" alt="" width="517" height="223" loading="lazy"><div class="esc" dir="ltr"><kbd>Esc</kbd><kbd>Esc</kbd><span>stop</span></div></div>
+      <div class="ftxt"><b>04</b>
+        <h3><span data-l="ar">وأنت المتحكّم</span><span data-l="en">You stay in charge</span></h3>
+        <p><span data-l="ar">قبل أي إرسال أو حذف أو دفع يوقف ويستأذنك. ضغطتين على Esc، أو تحريك ماوسك، توقفه فوراً.</span><span data-l="en">Before sending, deleting or paying, it stops and asks. Esc twice, or simply moving your mouse, stops it at once.</span></p>
+        <ul><li><span data-l="ar">ما يقرأ خانات كلمة السر أبداً</span><span data-l="en">Never reads password fields</span></li><li><span data-l="ar">الوضع الخاص: تحصره في برنامج واحد</span><span data-l="en">Private mode: lock it to one app</span></li></ul></div>
+    </article>
   </div>
 </section>
 
-<!-- FEATURES -->
-<section id="features" class="block">
-  <h2><span data-l="ar">ليش WINDOLIVE؟</span><span data-l="en">Why WINDOLIVE?</span></h2>
-  <div class="grid">
-    <article class="card"><div class="ic">🗣️</div>
-      <h3><span data-l="ar">محادثة حيّة بالصوت</span><span data-l="en">Live voice conversation</span></h3>
-      <p><span data-l="ar">يرد عليك بصوت، وتقاطعه وهو يتكلم مثل أي شخص. يشتغل على Gemini Live أو OpenAI Realtime.</span><span data-l="en">It answers out loud and you can talk over it. Runs on Gemini Live or OpenAI Realtime.</span></p></article>
-    <article class="card"><div class="ic">👁️</div>
-      <h3><span data-l="ar">يشوف شاشتك الحقيقية</span><span data-l="en">Sees your real screen</span></h3>
-      <p><span data-l="ar">يقرأ أزرار البرنامج من ويندوز مباشرة (UI Automation)، ويستخدم الرؤية لما يحتاج. ما يخمّن.</span><span data-l="en">Reads each app's buttons straight from Windows (UI Automation) and uses vision when needed.</span></p></article>
-    <article class="card"><div class="ic">🖱️</div>
-      <h3><span data-l="ar">ماوس وكيبورد حقيقي</span><span data-l="en">Real mouse &amp; keyboard</span></h3>
-      <p><span data-l="ar">يفتح البرامج والروابط، يكتب، يضغط، ويتأكد بعد الخطوات المهمة. أي برنامج على جهازك.</span><span data-l="en">Opens apps and links, types, clicks, and checks after important steps. Any app on your PC.</span></p></article>
-    <article class="card"><div class="ic">🧠</div>
-      <h3><span data-l="ar">يتذكّرك</span><span data-l="en">Remembers you</span></h3>
-      <p><span data-l="ar">قل له «تذكّر: استخدم كروم مو إيدج» أو صحّح له مرة، ويتذكرها كل مرة.</span><span data-l="en">Say "remember: use Chrome, not Edge" or correct it once, and it keeps it.</span></p></article>
-    <article class="card"><div class="ic">🎓</div>
-      <h3><span data-l="ar">علّمه مهمة بنفسك</span><span data-l="en">Teach it a job</span></h3>
-      <p><span data-l="ar">اختر «Teach a job» وسوّ المهمة مرة وهو يتفرّج، وبعدها يعيدها لك. وما يسجّل كلمات السر أبداً.</span><span data-l="en">Pick "Teach a job", do it once while it watches, and it can repeat it. Never records passwords.</span></p></article>
-    <article class="card"><div class="ic">🛡️</div>
-      <h3><span data-l="ar">يسأل قبل الخطير</span><span data-l="en">Asks before risky steps</span></h3>
-      <p><span data-l="ar">قبل الإرسال والحذف والدفع يوقف ويسألك. وضغطتين على Esc توقف كل شي.</span><span data-l="en">It stops and asks before sending, deleting or paying. Esc twice stops everything.</span></p></article>
-    <article class="card"><div class="ic">🔄</div>
-      <h3><span data-l="ar">تحديث تلقائي موقّع</span><span data-l="en">Signed auto-update</span></h3>
-      <p><span data-l="ar">ما يثبّت إلا نسخة موقّعة، وإذا النسخة الجديدة ما اشتغلت يرجع للقديمة لحاله.</span><span data-l="en">Installs only signed versions, and rolls back by itself if a new one fails to start.</span></p></article>
-    <article class="card"><div class="ic">🔌</div>
-      <h3><span data-l="ar">أي نموذج تبيه</span><span data-l="en">Any model you like</span></h3>
-      <p><span data-l="ar">Gemini و OpenAI و Claude و OpenRouter و DeepSeek، أو نموذج محلي على جهازك (Ollama).</span><span data-l="en">Gemini, OpenAI, Claude, OpenRouter, DeepSeek, or a local model (Ollama).</span></p></article>
-    <article class="card"><div class="ic">🔒</div>
-      <h3><span data-l="ar">خصوصيتك عندك</span><span data-l="en">Your data stays yours</span></h3>
-      <p><span data-l="ar">بدون تتبّع. مفاتيحك مشفّرة على جهازك وما تروح إلا للشركة صاحبتها.</span><span data-l="en">No telemetry. Keys are encrypted on your PC and only sent to their own company.</span></p></article>
-  </div>
-  <div class="next">
-    <span class="tag"><span data-l="ar">قريباً</span><span data-l="en">Coming next</span></span>
-    <span data-l="ar">مشغّل أدق وأهدى: يطالع الشاشة الحقيقية قبل كل خطوة، عشان يضغط في المكان الصح بالضبط مثل الإنسان.</span>
-    <span data-l="en">A more careful operator that looks at the real screen before every step, so it clicks exactly the right place, like a person would.</span>
+<!-- ============ STATES ============ -->
+<section class="block states-sec">
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">شريط Live</span><span data-l="en">The Live bar</span></span>
+    <h2><span data-l="ar">دايم تعرف وش قاعد يسوي.</span><span data-l="en">You always know what it's doing.</span></h2>
+    <p><span data-l="ar">شريط صغير فوق الشاشة يتغيّر لونه مع كل حالة. بنفس ألوان ونصوص البرنامج.</span><span data-l="en">A slim bar at the top of the screen changes color with every state. Same colors and words as the app.</span></p>
+  </header>
+  <div class="states">
+    <div class="st reveal" style="--c:#ff4858"><div class="sbar"><i></i><span dir="ltr">Live: I'm listening. Talk to me.</span></div><h3><span data-l="ar">يسمعك</span><span data-l="en">Listening</span></h3><p><span data-l="ar">النقطة الحمرا تنبض مع صوتك.</span><span data-l="en">The red dot pulses with your voice.</span></p></div>
+    <div class="st reveal" style="--c:#00a0ff"><div class="sbar"><i></i><span dir="ltr">Opening Chrome…</span></div><h3><span data-l="ar">يشتغل</span><span data-l="en">Working</span></h3><p><span data-l="ar">يكتب كل خطوة وهو يسويها.</span><span data-l="en">Each step, written as it happens.</span></p></div>
+    <div class="st reveal" style="--c:#ffaa00"><div class="sbar"><i></i><span dir="ltr">Allow this step?</span></div><h3><span data-l="ar">يستأذن</span><span data-l="en">Asking</span></h3><p><span data-l="ar">قبل أي خطوة خطيرة أو غير واضحة.</span><span data-l="en">Before anything risky or unclear.</span></p></div>
+    <div class="st reveal" style="--c:#2ecc71"><div class="sbar"><i></i><span dir="ltr">Done</span></div><h3><span data-l="ar">خلّص</span><span data-l="en">Done</span></h3><p><span data-l="ar">ويقول لك بصوته وش سوّى.</span><span data-l="en">And tells you out loud what it did.</span></p></div>
   </div>
 </section>
 
-<!-- SCREENSHOTS -->
+<!-- ============ USES ============ -->
+<section id="uses" class="block">
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">أمثلة</span><span data-l="en">Use cases</span></span>
+    <h2><span data-l="ar">وش تقدر تطلب منه؟</span><span data-l="en">What can you ask it?</span></h2>
+    <p><span data-l="ar">أي شي تسويه بالماوس والكيبورد، تقدر تقوله بصوتك.</span><span data-l="en">Anything you'd do with a mouse and keyboard, you can just say.</span></p>
+  </header>
+  <div class="uses">
+    <article class="use reveal"><div class="uv u1"><span></span><span></span><span></span></div><q><span data-l="ar">دوّر لي أرخص رحلة من جدة إلى تبوك الأسبوع الجاي</span><span data-l="en">Find the cheapest flight from Jeddah to Tabuk next week</span></q><p><span data-l="ar">يفتح المتصفح، يبحث، ويقرا لك النتايج.</span><span data-l="en">Opens the browser, searches, reads you the results.</span></p></article>
+    <article class="use reveal"><div class="uv u2"><span></span><span></span></div><q><span data-l="ar">اكتب رد على آخر إيميل وقل له إني بتأخر نص ساعة</span><span data-l="en">Reply to the last email: I'll be 30 minutes late</span></q><p><span data-l="ar">يكتب الرد، ويوقف يستأذنك قبل الإرسال.</span><span data-l="en">Drafts the reply, then asks before sending.</span></p></article>
+    <article class="use reveal"><div class="uv u3"><span></span><span></span><span></span><span></span></div><q><span data-l="ar">رتّب ملفات التنزيلات في مجلدات حسب النوع</span><span data-l="en">Sort my Downloads into folders by type</span></q><p><span data-l="ar">صور، مستندات، برامج… كل شي بمكانه.</span><span data-l="en">Pictures, documents, installers, each in its place.</span></p></article>
+    <article class="use reveal"><div class="uv u4"><span></span><span></span></div><q><span data-l="ar">شغّل الوضع الداكن وخفّف السطوع</span><span data-l="en">Turn on dark mode and lower the brightness</span></q><p><span data-l="ar">يدخل الإعدادات ويغيّرها بدالك.</span><span data-l="en">Goes into Settings and changes them for you.</span></p></article>
+    <article class="use reveal"><div class="uv u5"><span></span><span></span><span></span></div><q><span data-l="ar">افتح ملف الفواتير واجمع لي مبالغ شهر مارس</span><span data-l="en">Open the invoices sheet and total March</span></q><p><span data-l="ar">يفتح Excel ويقرا الأرقام ويجاوبك.</span><span data-l="en">Opens Excel, reads the numbers, answers you.</span></p></article>
+    <article class="use reveal"><div class="uv u6"><span></span><span></span></div><q><span data-l="ar">تذكّر: استخدم كروم دايماً مو إيدج</span><span data-l="en">Remember: always use Chrome, not Edge</span></q><p><span data-l="ar">يحفظها، ويطبّقها في كل مرة بعدها.</span><span data-l="en">It saves that and follows it every time after.</span></p></article>
+  </div>
+</section>
+
+<!-- ============ POWER ============ -->
+<section class="block">
+  <div class="bento">
+    <article class="bx big reveal">
+      <span class="eye"><span data-l="ar">يتعلّم منك</span><span data-l="en">Learns from you</span></span>
+      <h3><span data-l="ar">علّمه مهمة مرة وحدة… ويعيدها لك كل مرة.</span><span data-l="en">Show it a job once. It repeats it every time.</span></h3>
+      <p><span data-l="ar">اختر «Teach a job» من الأيقونة جنب الساعة، وسوّ المهمة بنفسك وهو يتفرّج. بعدها قل له «سوّها» ويعيدها بنفس الطريقة. وكل اللي يتذكره في ملف واحد صغير تفتحه وتعدّله.</span><span data-l="en">Pick "Teach a job" from the tray icon and do the task yourself while it watches. Later just say "do it" and it repeats it your way. Everything it remembers is one small file you can open and edit.</span></p>
+      <div class="steps-rec" dir="ltr">
+        <div class="sr"><b>1</b><span>open "Excel"</span><em>✓</em></div>
+        <div class="sr"><b>2</b><span>click "Invoices.xlsx"</span><em>✓</em></div>
+        <div class="sr"><b>3</b><span>select column "Amount"</span><em>✓</em></div>
+        <div class="sr live"><b>4</b><span>read "Sum"</span><em class="dots"><i></i><i></i><i></i></em></div>
+      </div>
+      <div class="rec"><span class="rdot"></span><span dir="ltr">Teach a job · recording</span><span class="rt" dir="ltr">00:12</span></div>
+    </article>
+    <article class="bx reveal">
+      <span class="eye"><span data-l="ar">تحديث آمن</span><span data-l="en">Safe updates</span></span>
+      <h3><span data-l="ar">يحدّث نفسه، ويرجع لو صار شي.</span><span data-l="en">Updates itself, rolls back if needed.</span></h3>
+      <p><span data-l="ar">ما يثبّت إلا نسخة موقّعة. وإذا النسخة الجديدة ما اشتغلت، يرجع للقديمة لحاله.</span><span data-l="en">Only signed versions install. If a new one won't start, it returns to the old one by itself.</span></p>
+      <div class="ver-flow" dir="ltr"><span>v0.8</span><i></i><span class="ok">v0.9 ✓</span></div>
+    </article>
+    <article class="bx reveal">
+      <span class="eye"><span data-l="ar">خصوصية</span><span data-l="en">Privacy</span></span>
+      <h3><span data-l="ar">بدون تتبّع. نهائياً.</span><span data-l="en">No telemetry. At all.</span></h3>
+      <p><span data-l="ar">مفاتيحك مشفّرة لحساب ويندوز حقك، وما تروح إلا للشركة صاحبتها. وتقدر تشغّله على نموذج محلي بدون إنترنت.</span><span data-l="en">Keys are encrypted for your Windows account and only go to their own company. Or run a local model fully offline.</span></p>
+      <div class="lock">🔒 DPAPI</div>
+    </article>
+    <article class="bx reveal">
+      <span class="eye"><span data-l="ar">للمطوّرين</span><span data-l="en">For developers</span></span>
+      <h3><span data-l="ar">خادم MCP جاهز.</span><span data-l="en">A ready MCP server.</span></h3>
+      <p><span data-l="ar">خلّ Claude Code أو Cursor أو Codex يتحكّمون بويندوز عن طريق نفس بوابة الأمان.</span><span data-l="en">Let Claude Code, Cursor or Codex drive Windows through the same safety gate.</span></p>
+      <code class="cmd" dir="ltr">windolive mcp</code>
+    </article>
+    <article class="bx reveal">
+      <span class="eye"><span data-l="ar">أصلي لويندوز</span><span data-l="en">Windows-native</span></span>
+      <h3><span data-l="ar">مبني لويندوز من الأساس.</span><span data-l="en">Built for Windows from the ground up.</span></h3>
+      <p><span data-l="ar">برنامج Rust خفيف بدون نافذة أوامر، يدعم الشاشات المتعددة ودقة الشاشة العالية.</span><span data-l="en">A light Rust app with no console window, multi-monitor and high-DPI aware.</span></p>
+      <div class="chips"><span>Rust</span><span>UIA</span><span>DPI</span></div>
+    </article>
+  </div>
+</section>
+
+<!-- ============ SAFETY ============ -->
+<section id="safety" class="block safety">
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">الأمان</span><span data-l="en">Safety</span></span>
+    <h2><span data-l="ar">قوي… بس ما يسوي شي من وراك.</span><span data-l="en">Powerful, but never behind your back.</span></h2>
+  </header>
+  <div class="sgrid">
+    <div class="sc reveal"><span class="sn">1</span><h3><span data-l="ar">إذن من أول مرة</span><span data-l="en">Permission first</span></h3><p><span data-l="ar">أول تشغيل يسألك: تسمح له يستخدم الماوس والكيبورد؟ إذا لا، يوريك الخطوات بس.</span><span data-l="en">On first run it asks if it may use your mouse and keyboard. Say no and it only shows the steps.</span></p></div>
+    <div class="sc reveal"><span class="sn">2</span><h3><span data-l="ar">يستأذن قبل الخطير</span><span data-l="en">Asks before risky steps</span></h3><p><span data-l="ar">الإرسال والحذف والدفع دايماً تحتاج موافقتك. وتقدر تخليه يسأل قبل كل Enter كمان.</span><span data-l="en">Sending, deleting and paying always need your yes. You can make it ask before every Enter too.</span></p></div>
+    <div class="sc reveal"><span class="sn">3</span><h3><span data-l="ar">توقّف فوري</span><span data-l="en">Instant stop</span></h3><p><span data-l="ar">Esc مرتين أو تحريك ماوسك، ويوقف في نفس اللحظة.</span><span data-l="en">Esc twice or move your mouse, and it stops on the spot.</span></p></div>
+    <div class="sc reveal"><span class="sn">4</span><h3><span data-l="ar">ما يفتح الأوامر</span><span data-l="en">No command shells</span></h3><p><span data-l="ar">ما يفتح موجّه الأوامر أو PowerShell أبداً، حتى لو سمع الاسم غلط.</span><span data-l="en">It never opens Command Prompt or PowerShell, even if it mishears.</span></p></div>
+  </div>
+</section>
+
+<!-- ============ COMPARE ============ -->
+<section id="compare" class="block">
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">المقارنة</span><span data-l="en">Compare</span></span>
+    <h2><span data-l="ar">كل اللي تحتاجه. ببلاش.</span><span data-l="en">Everything you need. For free.</span></h2>
+    <p><span data-l="ar">مقارنة مع وكلاء التحكّم بالكمبيوتر المدفوعة اللي تشتغل من السحابة بشكل عام.</span><span data-l="en">Compared with paid, cloud-hosted computer-use agents in general.</span></p>
+  </header>
+  <div class="cmp reveal">
+    <div class="ch"><span></span><span class="us"><img src="img/windolive-icon.svg" alt="" width="22" height="22">WINDOLIVE</span><span><span data-l="ar">الوكلاء المدفوعة عادةً</span><span data-l="en">Typical paid agents</span></span></div>
+    <div class="cr"><span><span data-l="ar">السعر</span><span data-l="en">Price</span></span><span class="us"><b><span data-l="ar">مجاني</span><span data-l="en">Free</span></b><small><span data-l="ar">تدفع بس لمفتاح النموذج حسب استخدامك</span><span data-l="en">you only pay your model key's usage</span></small></span><span><span data-l="ar">اشتراك شهري</span><span data-l="en">Monthly subscription</span></span></div>
+    <div class="cr"><span><span data-l="ar">الكود</span><span data-l="en">Source code</span></span><span class="us y"><span data-l="ar">مفتوح (MIT)</span><span data-l="en">Open (MIT)</span></span><span class="n"><span data-l="ar">مغلق</span><span data-l="en">Closed</span></span></div>
+    <div class="cr"><span><span data-l="ar">اختيار النموذج</span><span data-l="en">Choice of model</span></span><span class="us y"><span data-l="ar">أي نموذج، حتى المحلي</span><span data-l="en">Any, even local</span></span><span class="n"><span data-l="ar">نموذج الشركة بس</span><span data-l="en">The vendor's only</span></span></div>
+    <div class="cr"><span><span data-l="ar">يشتغل على</span><span data-l="en">Runs on</span></span><span class="us y"><span data-l="ar">جهازك أنت</span><span data-l="en">Your own PC</span></span><span class="n"><span data-l="ar">غالباً جهاز في السحابة</span><span data-l="en">Often a cloud machine</span></span></div>
+    <div class="cr"><span><span data-l="ar">برامجك وحساباتك</span><span data-l="en">Your apps &amp; logins</span></span><span class="us y"><span data-l="ar">نفس اللي عندك</span><span data-l="en">The ones you already have</span></span><span class="n"><span data-l="ar">تسجّل دخول من جديد</span><span data-l="en">Sign in again there</span></span></div>
+    <div class="cr"><span><span data-l="ar">محادثة صوتية حيّة</span><span data-l="en">Live voice conversation</span></span><span class="us y">✓</span><span class="n"><span data-l="ar">نادراً</span><span data-l="en">Rarely</span></span></div>
+    <div class="cr"><span><span data-l="ar">العربي</span><span data-l="en">Arabic</span></span><span class="us y"><span data-l="ar">كلام وكتابة</span><span data-l="en">Speech and text</span></span><span class="n"><span data-l="ar">يختلف</span><span data-l="en">Varies</span></span></div>
+    <div class="cr"><span><span data-l="ar">التتبّع</span><span data-l="en">Telemetry</span></span><span class="us y"><span data-l="ar">صفر</span><span data-l="en">None</span></span><span class="n"><span data-l="ar">يختلف</span><span data-l="en">Varies</span></span></div>
+  </div>
+</section>
+
+<!-- ============ SCREENS ============ -->
 <section id="screens" class="block">
-  <h2><span data-l="ar">صور من البرنامج</span><span data-l="en">Real screenshots</span></h2>
-  <p class="sub"><span data-l="ar">لقطات حقيقية من WINDOLIVE على ويندوز 11.</span><span data-l="en">Real captures of WINDOLIVE on Windows 11.</span></p>
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">لقطات حقيقية</span><span data-l="en">Real screenshots</span></span>
+    <h2><span data-l="ar">هذا هو البرنامج، بدون تجميل.</span><span data-l="en">The real app, no polish added.</span></h2>
+    <p><span data-l="ar">صُوّرت على ويندوز 11.</span><span data-l="en">Captured on Windows 11.</span></p>
+  </header>
   <div class="shots">
-    <figure class="shot wide">
-      <img src="img/settings.jpg" alt="WINDOLIVE Settings window" loading="lazy" width="733" height="816">
-      <figcaption><b><span data-l="ar">الإعدادات</span><span data-l="en">Settings</span></b><span data-l="ar">الصق مفتاحك، اختر النموذج والاختصار وطريقة الكلام. بدون أوامر ولا PowerShell.</span><span data-l="en">Paste your key, pick a model, a shortcut and how to talk. No console, no PowerShell.</span></figcaption>
-    </figure>
-    <figure class="shot wide">
-      <img src="img/settings-models.jpg" alt="Choose your AI company" loading="lazy" width="733" height="816">
-      <figcaption><b><span data-l="ar">اختر شركة الذكاء الاصطناعي</span><span data-l="en">Pick your AI company</span></b><span data-l="ar">Google Gemini و OpenAI و OpenRouter و Anthropic Claude و DeepSeek.</span><span data-l="en">Google Gemini, OpenAI, OpenRouter, Anthropic Claude, DeepSeek.</span></figcaption>
-    </figure>
-    <figure class="shot">
-      <div class="barshot"><i class="ldot"></i><span>Live: I'm listening. Talk to me. (Ctrl+Space or Esc twice to end)</span></div>
-      <div class="barshot work"><i class="ldot"></i><span>Opening Chrome…</span></div>
-      <div class="barshot done"><i class="ldot"></i><span>Done</span></div>
-      <figcaption><b><span data-l="ar">شريط Live</span><span data-l="en">The Live bar</span></b><span data-l="ar">شريط صغير فوق الشاشة يوريك وش سمع ووش قاعد يسوي. (ويندوز يخفيه من تصوير الشاشة، فهذا رسم بنفس ألوانه ونصوصه.)</span><span data-l="en">A small bar at the top shows what it heard and what it's doing. (Windows hides it from screen capture, so this is drawn with its exact colors and text.)</span></figcaption>
-    </figure>
-    <figure class="shot">
-      <img src="img/ask.png" alt="WINDOLIVE asks before a step" loading="lazy" width="517" height="223">
-      <figcaption><b><span data-l="ar">يستأذنك</span><span data-l="en">It asks first</span></b><span data-l="ar">لما تكون الخطوة غير واضحة أو خطيرة، يوقف ويسألك: أسمح لهالخطوة؟</span><span data-l="en">When a step is unclear or risky, it stops and asks: allow this step?</span></figcaption>
-    </figure>
+    <figure class="shot reveal"><div class="sf"><img src="img/settings.jpg" alt="WINDOLIVE Settings window" loading="lazy" width="733" height="816"></div>
+      <figcaption><b><span data-l="ar">الإعدادات</span><span data-l="en">Settings</span></b><span data-l="ar">الصق مفتاحك واختر النموذج والاختصار وطريقة الكلام. بدون أوامر.</span><span data-l="en">Paste a key, pick a model, a shortcut and how to talk. No commands.</span></figcaption></figure>
+    <figure class="shot reveal"><div class="sf"><img src="img/settings-models.jpg" alt="Choose your AI company" loading="lazy" width="733" height="816"></div>
+      <figcaption><b><span data-l="ar">اختر شركتك</span><span data-l="en">Pick your company</span></b><span data-l="ar">Gemini و OpenAI و OpenRouter و Claude و DeepSeek.</span><span data-l="en">Gemini, OpenAI, OpenRouter, Claude, DeepSeek.</span></figcaption></figure>
+    <figure class="shot reveal"><div class="sf pad"><img src="img/ask.png" alt="WINDOLIVE asks before a step" loading="lazy" width="517" height="223"></div>
+      <figcaption><b><span data-l="ar">يستأذنك</span><span data-l="en">It asks first</span></b><span data-l="ar">لما تكون الخطوة غير واضحة أو خطيرة.</span><span data-l="en">When a step is unclear or risky.</span></figcaption></figure>
   </div>
 </section>
 
-<!-- INSTALL -->
-<section id="install" class="block">
-  <h2><span data-l="ar">التثبيت في دقيقة</span><span data-l="en">Install in a minute</span></h2>
-  <div class="install">
-    <ol>
-      <li><span data-l="ar">حمّل ملف <code>Windolive-windows-x64.msi</code> وشغّله.</span><span data-l="en">Download <code>Windolive-windows-x64.msi</code> and run it.</span></li>
-      <li><span data-l="ar">إذا طلع لك «<bdi>Windows protected your PC</bdi>»: اضغط <b><bdi>More info</bdi></b> ثم <b><bdi>Run anyway</bdi></b>.</span><span data-l="en">If you see "Windows protected your PC": click <b><bdi>More info</bdi></b>, then <b><bdi>Run anyway</bdi></b>.</span></li>
-      <li><span data-l="ar">يفتح لك الإعدادات: اختر الشركة، الصق مفتاحك، واضغط Save.</span><span data-l="en">Settings opens: pick a company, paste your key, press Save.</span></li>
-      <li><span data-l="ar">اضغط <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> وتكلّم.</span><span data-l="en">Press <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> and talk.</span></li>
-    </ol>
-    <div class="smart">
-      <img src="img/smartscreen.jpg" alt="Windows SmartScreen: Run anyway" loading="lazy" width="665" height="595">
-      <p><span data-l="ar"><b>ليش يطلع هالتحذير؟</b> لأن البرنامج جديد وما عليه توقيع رقمي مدفوع بعد، وويندوز يحذّر من أي برنامج جديد كذا. الملف يتبنى تلقائياً من الكود المفتوح على GitHub، وتقدر تتأكد منه بملف <code>SHA256SUMS</code>.</span><span data-l="en"><b>Why this warning?</b> The app is new and not code-signed yet, and Windows warns about every new unsigned app. The installer is built automatically from the open source on GitHub, and you can verify it with <code>SHA256SUMS</code>.</span></p>
+<!-- ============ OPEN SOURCE ============ -->
+<section class="block">
+  <div class="oss reveal">
+    <div class="oss-t">
+      <span class="eye"><span data-l="ar">مفتوح المصدر</span><span data-l="en">Open source</span></span>
+      <h2><span data-l="ar">مبني قدّام الكل.</span><span data-l="en">Built in the open.</span></h2>
+      <p><span data-l="ar">كل سطر كود موجود على GitHub. ملف التثبيت يتبنى تلقائياً من الكود نفسه، مع بصمة SHA256 وشهادة بناء تقدر تتحقق منها.</span><span data-l="en">Every line is on GitHub. The installer is built automatically from that code, with SHA256 sums and build attestations you can verify.</span></p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener">★ <span data-l="ar">ادعمه بنجمة</span><span data-l="en">Star it</span></a>
+        <a class="btn ghost" href="https://github.com/mustafabushra/WINDOLIVE/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener"><span data-l="ar">ساهم معنا</span><span data-l="en">Contribute</span></a>
+      </div>
+    </div>
+    <a class="repo" href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener" dir="ltr">
+      <div class="rh"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M2 2.5A2.5 2.5 0 014.5 0h8.75a.75.75 0 01.75.75v12.5a.75.75 0 01-.75.75h-2.5a.75.75 0 010-1.5h1.75v-2h-8a1 1 0 00-.714 1.7.75.75 0 11-1.072 1.05A2.495 2.495 0 012 11.5zm10.5-1h-8a1 1 0 00-1 1v6.708A2.486 2.486 0 014.5 9h8z"/></svg><b>mustafabushra / WINDOLIVE</b><span class="pub">Public</span></div>
+      <p>Open-source AI agent for Windows that you talk to: it sees your screen and does the clicking.</p>
+      <div class="topics"><span>computer-use</span><span>voice-assistant</span><span>windows</span><span>ai-agents</span><span>mcp</span><span>ollama</span></div>
+      <div class="langbar"><i style="width:71%;background:#3572A5"></i><i style="width:27%;background:#dea584"></i><i style="width:2%;background:#8a93a6"></i></div>
+      <div class="langs"><span><i style="background:#3572A5"></i>Python 71%</span><span><i style="background:#dea584"></i>Rust 27%</span><span><i style="background:#8a93a6"></i>Other 2%</span></div>
+      <div class="rf"><span>★ <b class="stars-n">Star</b></span><span>MIT</span><span class="vtag"></span></div>
+    </a>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section id="faq" class="block">
+  <header class="sh reveal">
+    <span class="eye"><span data-l="ar">أسئلة</span><span data-l="en">FAQ</span></span>
+    <h2><span data-l="ar">أسئلة… وأجوبتها.</span><span data-l="en">Questions, answered.</span></h2>
+  </header>
+  <div class="faq reveal">
+    <details><summary><span data-l="ar">هل هو مجاني فعلاً؟</span><span data-l="en">Is it really free?</span></summary>
+      <p><span data-l="ar">إيه، مجاني ومفتوح المصدر برخصة MIT. تدفع بس للشركة صاحبة النموذج حسب استخدامك لمفتاحك، وبعضها عندها خطة مجانية مثل Gemini. ولو تبي، تشغّله على نموذج محلي ببلاش.</span><span data-l="en">Yes, free and open source under MIT. You only pay the model company for your own key's usage, and some, like Gemini, have a free tier. Or run a local model for nothing.</span></p></details>
+    <details><summary><span data-l="ar">وش أفضل نموذج أستخدمه؟</span><span data-l="en">Which model should I use?</span></summary>
+      <p><span data-l="ar">للمحادثة الحيّة بالصوت: Google Gemini. وللتخطيط القوي والدقة: Claude Sonnet عن طريق OpenRouter أو Anthropic. النماذج الضعيفة تخلّيه يتلخبط.</span><span data-l="en">For live voice: Google Gemini. For strong, precise planning: Claude Sonnet via OpenRouter or Anthropic. Weak models make it confused.</span></p></details>
+    <details><summary><span data-l="ar">هل يقدر يسوي شي بدون إذني؟</span><span data-l="en">Can it do things without asking?</span></summary>
+      <p><span data-l="ar">لا. أول مرة يسألك إذا يستخدم الماوس والكيبورد، وبعدها يوقف قبل الإرسال والحذف والدفع. وتحريك ماوسك أو Esc مرتين يوقفه فوراً.</span><span data-l="en">No. It asks first whether it may use your mouse and keyboard, then stops before sending, deleting or paying. Moving your mouse or Esc twice stops it at once.</span></p></details>
+    <details><summary><span data-l="ar">يشوف كلمات السر حقتي؟</span><span data-l="en">Does it see my passwords?</span></summary>
+      <p><span data-l="ar">لا. ما يقرأ خانات كلمة السر أبداً، ولما تعلّمه مهمة ما يسجّل اللي تكتبه فيها. وما فيه أي تتبّع.</span><span data-l="en">No. Password fields are never read, and "Teach a job" never records what you type in them. No telemetry.</span></p></details>
+    <details><summary><span data-l="ar">ليش ويندوز يطلع لي تحذير وقت التثبيت؟</span><span data-l="en">Why does Windows warn me when installing?</span></summary>
+      <p><span data-l="ar">لأن البرنامج جديد وما عليه توقيع رقمي مدفوع بعد. اضغط More info ثم Run anyway. الملف يتبنى من الكود المفتوح وتقدر تتحقق منه بملف SHA256SUMS.</span><span data-l="en">The app is new and not code-signed yet. Click More info, then Run anyway. The installer is built from the open code and you can verify it with SHA256SUMS.</span></p></details>
+    <details><summary><span data-l="ar">يفهم عربي؟</span><span data-l="en">Does it understand Arabic?</span></summary>
+      <p><span data-l="ar">إيه، تكلّمه بالعربي ويرد عليك بالعربي، والشريط يكتب العربي من اليمين.</span><span data-l="en">Yes. Talk in Arabic and it answers in Arabic, and the bar writes right-to-left.</span></p></details>
+    <details><summary><span data-l="ar">يشتغل على ماك أو لينكس؟</span><span data-l="en">Does it run on Mac or Linux?</span></summary>
+      <p><span data-l="ar">WINDOLIVE مصنوع لويندوز 10 و 11 بالذات.</span><span data-l="en">WINDOLIVE is made for Windows 10 and 11 specifically.</span></p></details>
+  </div>
+  <p class="more reveal"><span data-l="ar">سؤالك مو موجود؟</span><span data-l="en">Question not here?</span> <a href="https://github.com/mustafabushra/WINDOLIVE/issues" target="_blank" rel="noopener"><span data-l="ar">اسأل في GitHub</span><span data-l="en">Ask on GitHub</span></a></p>
+</section>
+
+<!-- ============ INSTALL / FINAL ============ -->
+<section id="install" class="block final">
+  <div class="fin reveal">
+    <img class="fin-ic" src="img/windolive-icon.svg" alt="" width="84" height="84">
+    <h2><span data-l="ar">جهازك… بصوتك. ببلاش.</span><span data-l="en">Your PC, by voice. Free.</span></h2>
+    <p><span data-l="ar">دقيقة وحدة وتكون تكلّمه.</span><span data-l="en">One minute and you're talking to it.</span></p>
+  </div>
+  <div class="inst">
+    <div class="ic1 reveal">
+      <h3><span data-l="ar">ملف التثبيت</span><span data-l="en">Installer</span> <span class="rec-t"><span data-l="ar">الأسهل</span><span data-l="en">Easiest</span></span></h3>
+      <ol>
+        <li><span data-l="ar">حمّل <code>Windolive-windows-x64.msi</code> وشغّله.</span><span data-l="en">Download <code>Windolive-windows-x64.msi</code> and run it.</span></li>
+        <li><span data-l="ar">إذا طلع «<bdi>Windows protected your PC</bdi>» اضغط <b><bdi>More info</bdi></b> ثم <b><bdi>Run anyway</bdi></b>.</span><span data-l="en">If "Windows protected your PC" appears, click <b>More info</b>, then <b>Run anyway</b>.</span></li>
+        <li><span data-l="ar">في الإعدادات اختر الشركة، الصق مفتاحك، Save.</span><span data-l="en">In Settings pick a company, paste your key, Save.</span></li>
+        <li><span data-l="ar">اضغط <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> وتكلّم.</span><span data-l="en">Press <span class="keys" dir="ltr"><kbd>Ctrl</kbd>+<kbd>Space</kbd></span> and talk.</span></li>
+      </ol>
+      <a class="btn primary wide" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest/download/Windolive-windows-x64.msi" data-dl><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zm8.5-14.2L21 3v8.5h-9.5zm0 15.4L21 21v-8.4h-9.5z"/></svg><span><span data-l="ar">حمّل WINDOLIVE</span><span data-l="en">Download WINDOLIVE</span><small class="ver"></small></span></a>
+    </div>
+    <div class="ic2 reveal">
+      <figure><img src="img/smartscreen.jpg" alt="Windows SmartScreen: More info, then Run anyway" loading="lazy" width="665" height="595"><figcaption><span data-l="ar">هذا التحذير طبيعي لأي برنامج جديد بدون توقيع مدفوع. اضغط <b><bdi>Run anyway</bdi></b>.</span><span data-l="en">Normal for any new app without a paid signature. Click <b>Run anyway</b>.</span></figcaption></figure>
+      <div class="code"><div class="code-h"><span><span data-l="ar">أو من الكود (للمطوّرين)</span><span data-l="en">Or from source (developers)</span></span><button type="button" class="copy" data-copy="git clone https://github.com/mustafabushra/WINDOLIVE C:\windolive&#10;cd C:\windolive&#10;python -m venv .venv&#10;.venv\Scripts\python -m pip install -e &quot;.[dev]&quot;&#10;cargo build --release --locked --manifest-path clients\Cargo.toml -p windolive-windows"><span data-l="ar">نسخ</span><span data-l="en">Copy</span></button></div>
+<pre dir="ltr">git clone https://github.com/mustafabushra/WINDOLIVE C:\windolive
+cd C:\windolive
+python -m venv .venv
+.venv\Scripts\python -m pip install -e &quot;.[dev]&quot;
+cargo build --release --locked --manifest-path clients\Cargo.toml -p windolive-windows</pre></div>
     </div>
   </div>
-  <div class="cta center">
-    <a class="btn primary" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest/download/Windolive-windows-x64.msi"><span data-l="ar">حمّل WINDOLIVE</span><span data-l="en">Download WINDOLIVE</span><small class="ver"></small></a>
-    <a class="btn ghost" href="https://github.com/mustafabushra/WINDOLIVE/releases/latest" target="_blank" rel="noopener"><span data-l="ar">كل الإصدارات</span><span data-l="en">All releases</span></a>
-  </div>
-</section>
-
-<!-- FAQ -->
-<section id="faq" class="block">
-  <h2><span data-l="ar">أسئلة سريعة</span><span data-l="en">Quick questions</span></h2>
-  <div class="faq">
-    <details><summary><span data-l="ar">هل هو مجاني؟</span><span data-l="en">Is it free?</span></summary>
-      <p><span data-l="ar">إيه، مجاني ومفتوح المصدر (رخصة MIT). تدفع بس للشركة صاحبة النموذج حسب استخدامك لمفتاحك، وبعضها عنده خطة مجانية مثل Gemini.</span><span data-l="en">Yes, free and open source (MIT). You only pay the model company for your own key's usage, and some, like Gemini, have a free tier.</span></p></details>
-    <details><summary><span data-l="ar">وش أفضل نموذج أستخدمه؟</span><span data-l="en">Which model should I use?</span></summary>
-      <p><span data-l="ar">للمحادثة الحيّة بالصوت: Google Gemini. وللتخطيط القوي: Claude Sonnet عن طريق OpenRouter أو Anthropic. النماذج الضعيفة تخلّيه يتلخبط.</span><span data-l="en">For live voice: Google Gemini. For strong planning: Claude Sonnet via OpenRouter or Anthropic. Weak models make it confused.</span></p></details>
-    <details><summary><span data-l="ar">هل يقدر يسوي شي بدون إذني؟</span><span data-l="en">Can it do things without asking?</span></summary>
-      <p><span data-l="ar">أول مرة يسألك: تسمح له يستخدم الماوس والكيبورد؟ وبعدها يوقف ويسألك قبل الإرسال والحذف والدفع. وتحريكك للماوس أو ضغط Esc مرتين يوقفه فوراً.</span><span data-l="en">The first time, it asks whether it may use your mouse and keyboard. After that it stops before sending, deleting or paying. Moving your mouse or pressing Esc twice stops it at once.</span></p></details>
-    <details><summary><span data-l="ar">يشوف كلمات السر حقتي؟</span><span data-l="en">Does it see my passwords?</span></summary>
-      <p><span data-l="ar">لا. ما يقرأ خانات كلمة السر أبداً، وما فيه أي تتبّع.</span><span data-l="en">No. Password fields are never read, and there is no telemetry.</span></p></details>
-    <details><summary><span data-l="ar">يشتغل على ماك؟</span><span data-l="en">Does it run on Mac?</span></summary>
-      <p><span data-l="ar">WINDOLIVE مصنوع لويندوز 10 و 11 بالذات.</span><span data-l="en">WINDOLIVE is built for Windows 10 and 11 specifically.</span></p></details>
-  </div>
-</section>
-
-<!-- STAR -->
-<section class="star block">
-  <h2><span data-l="ar">عجبك؟ ادعمه بنجمة ⭐</span><span data-l="en">Like it? Give it a star ⭐</span></h2>
-  <p><span data-l="ar">النجمة على GitHub مجانية وتاخذ ثانيتين، وتساعد المشروع يوصل لناس أكثر.</span><span data-l="en">A GitHub star is free, takes two seconds, and helps the project reach more people.</span></p>
-  <a class="btn primary big" href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener">★ <span data-l="ar">نجمة على GitHub</span><span data-l="en">Star on GitHub</span> <b class="stars"></b></a>
 </section>
 
 </main>
 
-<footer>
-  <div class="brand small"><img src="img/windolive-icon.svg" alt="" width="22" height="22"><span>WINDOLIVE</span></div>
-  <p><span data-l="ar">مفتوح المصدر برخصة MIT · مبني على</span><span data-l="en">Open source, MIT license · Built on</span> <a href="https://github.com/walidboulanouar/freefall" target="_blank" rel="noopener">Freefall</a> · <a href="https://github.com/mustafabushra/WINDOLIVE/blob/main/PRIVACY.md" target="_blank" rel="noopener"><span data-l="ar">الخصوصية</span><span data-l="en">Privacy</span></a> · <a href="https://github.com/mustafabushra/WINDOLIVE/issues" target="_blank" rel="noopener"><span data-l="ar">بلّغ عن مشكلة</span><span data-l="en">Report an issue</span></a></p>
+<footer class="foot">
+  <div class="fcols">
+    <div class="fb">
+      <a class="brand" href="#top"><img src="img/windolive-icon.svg" alt="" width="28" height="28"><span>WINDOLIVE</span></a>
+      <p><span data-l="ar">وكيل ذكاء اصطناعي مفتوح المصدر لويندوز، تكلّمه ويشتغل.</span><span data-l="en">The open-source AI agent for Windows you talk to.</span></p>
+    </div>
+    <div><h4><span data-l="ar">البرنامج</span><span data-l="en">Product</span></h4><a href="#how"><span data-l="ar">طريقة العمل</span><span data-l="en">How it works</span></a><a href="#uses"><span data-l="ar">أمثلة</span><span data-l="en">Use cases</span></a><a href="#safety"><span data-l="ar">الأمان</span><span data-l="en">Safety</span></a><a href="#compare"><span data-l="ar">المقارنة</span><span data-l="en">Compare</span></a></div>
+    <div><h4><span data-l="ar">المشروع</span><span data-l="en">Project</span></h4><a href="https://github.com/mustafabushra/WINDOLIVE" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/mustafabushra/WINDOLIVE/releases" target="_blank" rel="noopener"><span data-l="ar">الإصدارات</span><span data-l="en">Releases</span></a><a href="https://github.com/mustafabushra/WINDOLIVE/blob/main/PRIVACY.md" target="_blank" rel="noopener"><span data-l="ar">الخصوصية</span><span data-l="en">Privacy</span></a><a href="https://github.com/mustafabushra/WINDOLIVE/blob/main/SECURITY.md" target="_blank" rel="noopener"><span data-l="ar">الأمان</span><span data-l="en">Security</span></a></div>
+    <div><h4><span data-l="ar">المجتمع</span><span data-l="en">Community</span></h4><a href="https://github.com/mustafabushra/WINDOLIVE/issues" target="_blank" rel="noopener"><span data-l="ar">بلّغ عن مشكلة</span><span data-l="en">Report an issue</span></a><a href="https://github.com/mustafabushra/WINDOLIVE/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener"><span data-l="ar">ساهم</span><span data-l="en">Contribute</span></a><a href="https://github.com/mustafabushra/WINDOLIVE/stargazers" target="_blank" rel="noopener"><span data-l="ar">النجوم</span><span data-l="en">Stargazers</span></a></div>
+  </div>
+  <div class="fbar"><span>Windows 10 · 11</span><span>MIT</span><span><span data-l="ar">مبني على</span><span data-l="en">Built on</span> <a href="https://github.com/walidboulanouar/freefall" target="_blank" rel="noopener">Freefall</a></span><span>© 2026 WINDOLIVE</span></div>
 </footer>
 
 <script src="app.js"></script>
