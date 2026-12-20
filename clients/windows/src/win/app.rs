@@ -1982,6 +1982,11 @@ numbers, no spaces) and paste it again.",
             "Saved. Click the Windolive icon next to the clock and type a request.".to_string()
         } else if matches!(live, app::Talk::Live(_)) {
             format!("Saved. Press {label} once and talk to me. Press it again to end.")
+        } else if !with_env(|e| app::voice_ready(e)) {
+            // A Claude or OpenRouter key alone: the work runs, the voice
+            // does not. Say so plainly, with what to do, so it never reads
+            // as an error (a customer took the old line for one).
+            format!("Saved. {}", app::NO_VOICE_YET)
         } else if settings.talk.as_deref() != Some("hold") {
             format!("Saved. {} Hold {label} to talk for now.", app::NO_LIVE)
         } else {

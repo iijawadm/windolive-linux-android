@@ -83,7 +83,7 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 **1. Start WINDOLIVE** from the Start menu. The first time, its **Settings** window opens:
 
 - pick the AI company (Google Gemini, OpenAI, OpenRouter, Anthropic or DeepSeek), click **Get a key**, and paste it. No PowerShell, no `setx`. The key is kept encrypted for your Windows account on this PC.
-- pick the model (the recommended one is first; Gemini 3.8 Flash by default for a Gemini key, Gemini 4 Argon if you want the smartest)
+- pick the model (the recommended one is first; Gemini 4 Carbon for a Gemini key, Claude Sonnet 5.5 for an OpenRouter or Anthropic key)
 - tick whether WINDOLIVE may click and type for you (off: it only shows each step)
 - pick the talk shortcut (Ctrl+Space, Ctrl+Alt+Space or F9), how to talk (Live conversation or push to talk) and whether it starts with Windows
 - by default it only stops to ask before risky steps (sending, deleting, paying). Tick "Ask me before every Enter or Space" if you want it more careful
@@ -97,7 +97,7 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 - **Esc twice** stops everything. Moving your mouse or typing also takes over.
 - Right-click the icon for Settings, real control on or off, the log, or quit.
 
-Live conversation needs a Gemini or OpenAI key. Push to talk uses the speech-to-text of a Gemini, OpenAI or DeepSeek key (an OpenRouter or Anthropic key alone has no speech-to-text: add one of those too). Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
+**Which keys?** Any one key does the thinking and the clicking. **Talking out loud needs a Gemini or OpenAI key** (a free Gemini key is enough). With only a Claude (Anthropic) or OpenRouter key, everything works by typing: click the icon next to the clock. Add a free Gemini key next to it in Settings and you can talk too; Claude keeps doing the work. Push to talk can also use a DeepSeek key for speech-to-text. Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
 
 ### Command line
 
@@ -268,6 +268,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 بعد التثبيت:
 
 1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
+   - **عشان تكلّمه بصوتك لازم مفتاح Gemini (مجاني) أو OpenAI.** لو عندك مفتاح Claude أو OpenRouter بس، كل شي يشتغل بالكتابة: اضغط على الأيقونة جنب الساعة واكتب طلبك. وإذا أضفت مفتاح Gemini مجاني معه، تقدر تتكلم، وClaude يكمّل الشغل.
 2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
 3. اضغط **Ctrl+Space** مرة وتكلّم، واضغطه مرة ثانية لما تخلص. (لو تبي الطريقة القديمة: اختر Push to talk في الإعدادات، واضغط مع الاستمرار وتكلّم.) أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
 

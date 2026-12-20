@@ -287,7 +287,7 @@ pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option
     } else if provider.voice {
         "This key also turns on voice."
     } else {
-        "Voice needs a Gemini, OpenAI or DeepSeek key as well (pick one above and paste it)."
+        "This key does the thinking and the clicking. To talk out loud, also add a free Gemini key: pick Google Gemini above, Get a key, paste it. Until then, click the icon by the clock and type."
     };
     format!("{have} {voice}")
 }
@@ -449,6 +449,10 @@ pub fn talk(settings: &Settings, env: &dyn Fn(&str) -> Option<String>) -> Talk {
 }
 
 /// Said when Live is chosen but no key can run it.
+/// Saved with a key that thinks and works but has no voice (Claude, OpenRouter).
+pub const NO_VOICE_YET: &str = "Your key works: it does the thinking and the clicking. \
+To talk out loud, also add a free Gemini key: in AI company pick Google Gemini, click Get a key, paste it, Save. \
+Until then, click the Windolive icon next to the clock and type what you want.";
 pub const NO_LIVE: &str = "Live conversation needs a Gemini or OpenAI key. Add one in Settings.";
 
 /// The brain's setting for Enter or Space with an unknown target.
@@ -485,7 +489,7 @@ pub fn model_ready(env: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 /// The bar's line when push to talk has no speech service.
-pub const NO_VOICE: &str = "Voice needs a Gemini, OpenAI or DeepSeek key. Add one in Settings.";
+pub const NO_VOICE: &str = "To talk out loud, add a free Gemini key in Settings (Google Gemini, Get a key). For now, click the icon by the clock and type.";
 
 /// Settings' check box: may Windolive use the mouse and keyboard. Off, it
 /// only shows each step it would take.
@@ -820,7 +824,7 @@ mod tests {
         let openrouter = PROVIDERS.iter().find(|p| p.name == "OpenRouter").unwrap();
         assert!(key_status(gemini, &Keys::default(), &none).contains("No key yet"));
         assert!(key_status(gemini, &Keys::default(), &none).contains("also turns on voice"));
-        assert!(key_status(openrouter, &Keys::default(), &none).contains("Voice needs"));
+        assert!(key_status(openrouter, &Keys::default(), &none).contains("free Gemini key"));
         let mut keys = Keys::default();
         keys.set("GEMINI_API_KEY", "gemini-key-0123456789");
         assert!(key_status(gemini, &keys, &none).starts_with("A key is saved"));
