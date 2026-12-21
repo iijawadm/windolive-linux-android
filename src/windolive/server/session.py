@@ -1594,7 +1594,7 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend, style
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1636,11 +1636,22 @@ class Session:
                 except ValueError:
                     continue
             candidates.append(alt)
+        # The voice chosen in the app: a model that refuses it (a voice it
+        # does not have) is tried again right away with its own voice.
+        voice = getattr(cfg, "live_voice", "") or ""
+        speed = getattr(cfg, "live_speed", "") or ""
+        attempts = []
+        for candidate in candidates:
+            kw, pace = style(candidate, voice, speed)
+            attempts.append((candidate, kw, pace))
+            if "voice" in kw:
+                attempts.append((candidate, {k: v for k, v in kw.items() if k != "voice"}, pace))
         first_reason = ""
-        for n, candidate in enumerate(candidates):
+        n = 0
+        for n, (candidate, kw, pace) in enumerate(attempts):
             backend = None
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms, **kw)
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1681,6 +1692,7 @@ class Session:
                     speak=speak,
                     memory=memory,
                     smart=bool(getattr(cfg, "live_smart", False)),
+                    pace=pace,
                 )
                 await agent.start()
                 break
@@ -1693,13 +1705,15 @@ class Session:
                 if backend is not None:
                     with suppress(Exception):  # keep the original startup error
                         await backend.close()
-                if n + 1 < len(candidates):
+                if n + 1 < len(attempts):
                     continue
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
                 raise LiveStartError(first_reason) from None
-        if n:
+        if attempts[n][0] != spec:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
+        elif voice and "voice" not in attempts[n][1]:
+            log("Live: the chosen voice was refused; using the model's own voice")
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False

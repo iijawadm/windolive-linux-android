@@ -38,6 +38,12 @@ pub fn tr(en: &str) -> String {
     if arabic() { to_arabic(en) } else { en.to_string() }
 }
 
+/// `en` in Arabic when `arabic`, else as it is (for code that is told the
+/// language instead of reading the app's).
+pub fn tr_if(arabic: bool, en: &str) -> String {
+    if arabic { to_arabic(en) } else { en.to_string() }
+}
+
 /// `en` in Arabic, as far as the table goes.
 pub fn to_arabic(en: &str) -> String {
     if let Some(ar) = lookup(en.trim()) {
@@ -527,6 +533,256 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Reinstall it from the releases page.", "ثبّته من جديد من صفحة الإصدارات."),
     ("Windolive cannot start: {}", "Windolive ما يقدر يشتغل: {}"),
+    // The redesigned Settings, control bar, tour and command log.
+    ("AI model", "الذكاء الاصطناعي"),
+    (
+        "Windolive thinks with the AI company you choose.",
+        "Windolive يفكر بشركة الذكاء الاصطناعي اللي تختارها.",
+    ),
+    ("Your key stays on this PC.", "مفتاحك يبقى على جهازك."),
+    ("Voice", "الصوت"),
+    (
+        "How you talk to Windolive, and how it answers.",
+        "كيف تكلّم Windolive، وكيف يرد عليك.",
+    ),
+    ("Control", "التحكم"),
+    (
+        "What Windolive may do on your PC, and when it asks first.",
+        "وش يقدر Windolive يسوي في جهازك، ومتى يستأذنك.",
+    ),
+    ("General", "عام"),
+    (
+        "Language, starting with Windows, and help.",
+        "اللغة، التشغيل مع ويندوز، والمساعدة.",
+    ),
+    ("AI company", "شركة الذكاء الاصطناعي"),
+    ("Your key", "مفتاحك"),
+    ("Model", "النموذج"),
+    ("Allow the microphone", "اسمح بالمايك"),
+    (
+        "Turns on Windows' microphone access for desktop apps.",
+        "يفعّل وصول برامج سطح المكتب للمايك في ويندوز.",
+    ),
+    ("How to talk", "طريقة الكلام"),
+    ("Talk shortcut", "اختصار الكلام"),
+    ("Windolive's voice", "صوت Windolive"),
+    ("Speaking speed", "سرعة الكلام"),
+    ("Ask before every Enter or Space", "استأذن قبل كل Enter أو Space"),
+    (
+        "Not only before sending, deleting or paying.",
+        "مو بس قبل الإرسال أو الحذف أو الدفع.",
+    ),
+    ("Safer, but slower.", "أأمن، بس أبطأ."),
+    ("Colored ring around the pointer", "دائرة ملوّنة حول المؤشر"),
+    (
+        "While Windolive moves the mouse, a ring shows it is Windolive and not you.",
+        "لما Windolive يحرك الماوس، تطلع دائرة توضّح إنه هو مو أنت.",
+    ),
+    (
+        "Press Esc twice, or Stop on the bar, to stop everything at once.",
+        "اضغط Esc مرتين، أو زر الإيقاف في الشريط، ويوقف كل شي فوراً.",
+    ),
+    (
+        "It waits next to the clock, ready for the shortcut.",
+        "يجلس جنب الساعة، جاهز للاختصار.",
+    ),
+    ("Show the welcome tour", "اعرض الجولة التعريفية"),
+    ("Open the command log", "افتح سجل الأوامر"),
+    (
+        "What Windolive heard and did in this session, in your language.",
+        "وش سمع Windolive ووش سوّى في هالجلسة، بلغتك.",
+    ),
+    ("Kept only until you quit.", "ينحفظ بس لين تقفل البرنامج."),
+    ("Language", "اللغة"),
+    ("Version", "الإصدار"),
+    ("Let Windolive click and type for me", "خلّ Windolive يضغط ويكتب عني"),
+    (
+        "It asks before risky steps (sending, deleting, paying).",
+        "يستأذنك قبل الخطوات الخطيرة (الإرسال، الحذف، الدفع).",
+    ),
+    (
+        "Off: it only shows the steps it would take.",
+        "إذا طفيته: يعرض الخطوات بس وما ينفذها.",
+    ),
+    ("Live conversation", "محادثة مباشرة"),
+    ("Push to talk", "اضغط وتكلم"),
+    (
+        "Live conversation: press the shortcut once and just talk; Windolive answers out loud and you can cut in.",
+        "المحادثة المباشرة: اضغط الاختصار مرة وتكلم على طول؛ Windolive يرد بصوت وتقدر تقاطعه.",
+    ),
+    (
+        "Push to talk: hold the shortcut while you speak, or tap it, talk, and tap it again.",
+        "اضغط وتكلم: اضغط الاختصار وأنت تتكلم، أو اضغطه مرة، تكلم، واضغطه مرة ثانية.",
+    ),
+    (
+        "The voice Windolive answers with in a live conversation.",
+        "الصوت اللي يرد فيه Windolive في المحادثة المباشرة.",
+    ),
+    (
+        "Windolive talks back in a live conversation, which needs a Gemini or OpenAI key (Gemini's is free).",
+        "Windolive يرد بصوت في المحادثة المباشرة، وهذي تحتاج مفتاح Gemini أو OpenAI (مفتاح Gemini مجاني).",
+    ),
+    ("Default voice", "الصوت الافتراضي"),
+    ("Slower", "أبطأ"),
+    ("Normal", "عادي"),
+    ("Faster", "أسرع"),
+    ("Kore (firm, clear)", "Kore (ثابت وواضح)"),
+    ("Puck (upbeat)", "Puck (حيوي)"),
+    ("Charon (calm, informative)", "Charon (هادي ومعلوماتي)"),
+    ("Aoede (light, breezy)", "Aoede (خفيف ولطيف)"),
+    ("Fenrir (lively)", "Fenrir (نشيط)"),
+    ("Leda (young)", "Leda (شبابي)"),
+    ("Orus (firm, deep)", "Orus (ثابت وعميق)"),
+    ("Zephyr (bright)", "Zephyr (مشرق)"),
+    ("Marin (natural)", "Marin (طبيعي)"),
+    ("Cedar (warm, deep)", "Cedar (دافي وعميق)"),
+    ("Coral (friendly)", "Coral (ودود)"),
+    ("Sage (calm)", "Sage (هادي)"),
+    ("Verse (expressive)", "Verse (معبّر)"),
+    ("Ash (clear)", "Ash (واضح)"),
+    ("{} (recommended)", "{} (ننصح فيه)"),
+    (
+        "Plans the big jobs carefully; Live does the quick ones.",
+        "يخطط للمهام الكبيرة بدقة؛ والمحادثة المباشرة تسوي السريعة.",
+    ),
+    ("Faster, less careful.", "أسرع، بس أقل دقة."),
+    (
+        "Fastest and cheapest, makes more mistakes.",
+        "الأسرع والأرخص، بس يغلط أكثر.",
+    ),
+    (
+        "OpenAI's model for seeing the screen and acting.",
+        "نموذج OpenAI لقراءة الشاشة والتنفيذ.",
+    ),
+    (
+        "Sees the screen best, fewest mistakes.",
+        "يشوف الشاشة أحسن شي، وأقل أخطاء.",
+    ),
+    ("Faster and cheaper, guesses more.", "أسرع وأرخص، بس يخمّن أكثر."),
+    (
+        "Google's fast model, through OpenRouter.",
+        "نموذج Google السريع، عن طريق OpenRouter.",
+    ),
+    ("DeepSeek's fast model.", "نموذج DeepSeek السريع."),
+    ("Thinking", "يفكر"),
+    ("Working", "يشتغل"),
+    ("Speaking", "يتكلم"),
+    ("Done", "تم"),
+    ("Heads up", "تنبيه"),
+    ("Unmute the microphone", "شغّل المايك"),
+    ("Mute the microphone", "اكتم المايك"),
+    ("Send what I said", "أرسل اللي قلته"),
+    ("Talk", "تكلم"),
+    ("Stop now (same as Esc twice)", "وقّف الحين (مثل Esc مرتين)"),
+    ("Switch to typing (ends the voice)", "حوّل للكتابة (ينهي الصوت)"),
+    ("Type a request", "اكتب طلب"),
+    ("End the conversation", "أنهِ المحادثة"),
+    ("Stop the task and hide the bar", "وقّف المهمة وأخفِ الشريط"),
+    ("Answers", "الردود"),
+    (
+        "How Windolive answers you: its voice and speed, or silently in writing.",
+        "كيف يرد عليك Windolive: صوته وسرعته، أو بصمت كتابة.",
+    ),
+    ("How you talk to Windolive.", "كيف تكلّم Windolive."),
+    ("Count me anonymously", "احسبني بدون ما تعرفني"),
+    (
+        "Once a day, download a tiny file from GitHub named after this version, so the project can count versions.",
+        "مرة في اليوم ينزّل ملف صغير من GitHub اسمه رقم النسخة، عشان نعرف عدد كل نسخة.",
+    ),
+    (
+        "Nothing about you or this PC is sent.",
+        "ما ينرسل أي شي عنك أو عن جهازك.",
+    ),
+    ("Work silently", "اشتغل بصمت"),
+    (
+        "Windolive does the work without talking and writes its answers on the bar.",
+        "Windolive ينفذ الشغل بدون ما يتكلم ويكتب ردوده في الشريط.",
+    ),
+    (
+        "The speaker button on the bar switches this too.",
+        "وزر السماعة في الشريط يبدّلها بعد.",
+    ),
+    (
+        "Working silently: answers appear here as text.",
+        "أشتغل بصمت: الردود تطلع هنا كتابة.",
+    ),
+    ("Answering out loud again.", "رجعت أرد بالصوت."),
+    ("Answer out loud again", "رجّع الرد بالصوت"),
+    ("Work silently (answers as text only)", "اشتغل بصمت (الرد كتابة بس)"),
+    ("Hide the bar", "أخفِ الشريط"),
+    ("Command log…", "سجل الأوامر…"),
+    ("Welcome tour", "الجولة التعريفية"),
+    (
+        "Microphone muted. Windolive does not hear you until you unmute it.",
+        "المايك مكتوم. Windolive ما يسمعك لين تشغّله.",
+    ),
+    ("Microphone on. Talk to me.", "المايك شغّال. كلمني."),
+    ("Cancelled: nothing was sent.", "انلغى: ما انرسل شي."),
+    ("Stopping now…", "يوقف الحين…"),
+    ("Ending the voice, then you can type…", "ينهي الصوت، وبعدها تقدر تكتب…"),
+    ("Windolive: command log", "Windolive: سجل الأوامر"),
+    ("Copy", "نسخ"),
+    ("Clear", "مسح"),
+    ("Close", "إغلاق"),
+    ("Welcome to Windolive", "هلا فيك في Windolive"),
+    (
+        "Your assistant that sees the screen and does the work for you.",
+        "مساعدك اللي يشوف الشاشة ويسوي الشغل عنك.",
+    ),
+    (
+        "It lives next to the clock: if you do not see its icon, click the ^ arrow there.",
+        "مكانه جنب الساعة: إذا ما شفت أيقونته، اضغط السهم ^ هناك.",
+    ),
+    ("Just ask", "بس اطلب"),
+    (
+        "Click the Windolive icon next to the clock and type what you want done.",
+        "اضغط أيقونة Windolive جنب الساعة واكتب وش تبي يسوي.",
+    ),
+    ("Just talk", "بس تكلم"),
+    ("Press {hotkey} once and talk.", "اضغط {hotkey} مرة وتكلم."),
+    (
+        "Windolive answers out loud and works on the PC while you watch.",
+        "Windolive يرد بصوت ويشتغل على الجهاز وأنت تشوف.",
+    ),
+    ("You can also click the icon and type.", "وتقدر بعد تضغط الأيقونة وتكتب."),
+    ("The control bar", "شريط التحكم"),
+    (
+        "It appears when you talk, and you can drag it anywhere.",
+        "يطلع لما تتكلم، وتقدر تسحبه لأي مكان.",
+    ),
+    (
+        "Its color says what Windolive is doing.",
+        "لونه يقول لك وش يسوي Windolive.",
+    ),
+    (
+        "Its buttons mute the microphone, stop, switch to typing and end.",
+        "أزراره: كتم المايك، الإيقاف، التحويل للكتابة، والإنهاء.",
+    ),
+    ("You stay in charge", "التحكم بيدك"),
+    (
+        "Windolive asks before anything risky: sending, deleting or paying.",
+        "Windolive يستأذنك قبل أي شي خطير: الإرسال أو الحذف أو الدفع.",
+    ),
+    (
+        "Press Esc twice, or Stop on the bar, and it stops at once.",
+        "اضغط Esc مرتين، أو زر الإيقاف في الشريط، ويوقف فوراً.",
+    ),
+    ("One last step", "آخر خطوة"),
+    (
+        "Pick your AI company in Settings and paste its key.",
+        "اختر شركة الذكاء الاصطناعي من الإعدادات والصق مفتاحها.",
+    ),
+    ("Google Gemini's key is free.", "مفتاح Google Gemini مجاني."),
+    ("You're all set", "كل شي جاهز"),
+    ("Everything is ready.", "كل شي جاهز."),
+    (
+        "You can change any choice later in Settings.",
+        "تقدر تغيّر أي خيار بعدين من الإعدادات.",
+    ),
+    ("Back", "رجوع"),
+    ("Next", "التالي"),
+    ("Skip", "تخطي"),
+    ("Open Settings", "افتح الإعدادات"),
 ];
 
 #[cfg(test)]
@@ -615,6 +871,159 @@ mod tests {
         assert!(wants_arabic(Some("auto"), true));
         assert!(!wants_arabic(Some("en"), true));
         assert!(wants_arabic(Some("ar"), false));
+    }
+
+    /// The sentences of `en` that have no Arabic.
+    fn missing(en: &str) -> Vec<String> {
+        if lookup(en.trim()).is_some() {
+            return Vec::new();
+        }
+        sentences(en)
+            .into_iter()
+            .map(|(p, _)| p.trim())
+            .filter(|p| !p.is_empty() && lookup(p).is_none())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The string literals of Rust source, outside comments and tests.
+    fn literals(src: &str) -> Vec<String> {
+        let src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let b: Vec<char> = src.chars().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == '/' && b.get(i + 1) == Some(&'/') {
+                while i < b.len() && b[i] != '\n' {
+                    i += 1;
+                }
+            } else if b[i] == '\'' {
+                // A char literal ('x', '\n', '\u{E720}') or a lifetime.
+                let end = (i + 1..b.len().min(i + 12)).find(|&j| b[j] == '\'' && b[j - 1] != '\\');
+                i = match end {
+                    Some(j) if b[i + 1] != '\'' && (j == i + 2 || b[i + 1] == '\\') => j + 1,
+                    _ => i + 1,
+                };
+            } else if b[i] == '"' {
+                let mut s = String::new();
+                i += 1;
+                while i < b.len() && b[i] != '"' {
+                    if b[i] == '\\' {
+                        match b[i + 1] {
+                            // A line continuation (CRLF in a Windows checkout).
+                            '\n' | '\r' => {
+                                i += 1;
+                                while b[i].is_whitespace() {
+                                    i += 1;
+                                }
+                                continue;
+                            }
+                            'n' => s.push('\n'),
+                            c => s.push(c),
+                        }
+                        i += 2;
+                    } else {
+                        s.push(b[i]);
+                        i += 1;
+                    }
+                }
+                out.push(s);
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_new_windows_are_all_arabic() {
+        // Not words a person reads: class names, fonts, log lines.
+        let skip = |t: &str| {
+            !t.chars().any(|c| c.is_ascii_lowercase())
+                || t.starts_with("Windolive") && !t.contains(' ')
+                || t.contains(": {")
+                || t.starts_with('{') && t.ends_with('}')
+                || t.contains(": cannot")
+                || ["Segoe UI", "ComboBox", "system", "Type"].contains(&t)
+        };
+        let mut texts: Vec<String> = Vec::new();
+        for src in [
+            include_str!("win/settings.rs"),
+            include_str!("win/tour.rs"),
+            include_str!("win/cmdlog.rs"),
+        ] {
+            texts.extend(literals(src).into_iter().filter(|t| !skip(t)));
+        }
+        let state = |live, muted, busy, recording| crate::bar::State {
+            live,
+            muted,
+            busy,
+            recording,
+            silent: busy,
+        };
+        for s in [
+            state(false, false, false, false),
+            state(true, false, false, false),
+            state(true, true, true, false),
+            state(false, false, true, false),
+            state(false, false, false, true),
+        ] {
+            for b in crate::bar::BUTTONS {
+                texts.push(b.tip(&s).into());
+            }
+        }
+        use crate::bar::Phase;
+        for p in [
+            Phase::Listening,
+            Phase::Thinking,
+            Phase::Acting,
+            Phase::Speaking,
+            Phase::Done,
+            Phase::Problem,
+        ] {
+            texts.push(p.word().into());
+        }
+        use crate::app;
+        for p in app::PROVIDERS {
+            for (spec, label) in p.models {
+                texts.push(app::model_note(spec).into());
+                if label.contains("(recommended)") {
+                    texts.push((*label).into());
+                }
+            }
+        }
+        for (_, label) in app::GEMINI_VOICES.iter().chain(&app::OPENAI_VOICES) {
+            texts.push((*label).into());
+        }
+        for (_, label) in app::SPEEDS.iter().chain(&app::TALK_CHOICES) {
+            texts.push((*label).into());
+        }
+        texts.extend(app::key_status_texts());
+        for t in [
+            app::TALK_NOTE,
+            app::VOICE_NOTE,
+            app::NO_VOICE_CHOICE,
+            app::DRIVE_TITLE,
+            app::DRIVE_NOTE,
+            // win::app's new lines.
+            "Version",
+            "Command log…",
+            "Welcome tour",
+            "Default voice",
+            "Microphone muted. Windolive does not hear you until you unmute it.",
+            "Microphone on. Talk to me.",
+            "Cancelled: nothing was sent.",
+            "Stopping now…",
+            "Ending the conversation…",
+            "Ending the voice, then you can type…",
+            "Conversation ended",
+            "Connecting the live conversation…",
+        ] {
+            texts.push(t.into());
+        }
+        let gaps: Vec<String> = texts.iter().flat_map(|t| missing(t)).collect();
+        assert!(gaps.is_empty(), "no Arabic for:\n{}", gaps.join("\n"));
     }
 
     #[test]

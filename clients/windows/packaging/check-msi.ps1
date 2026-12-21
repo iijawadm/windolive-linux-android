@@ -18,7 +18,7 @@
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.9.5-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.9.6-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
@@ -116,8 +116,9 @@ Write-Host "Start menu: Windolive -> $($Link.TargetPath) (icon $($Link.IconLocat
 # (PowerShell turns $null into "" for a string argument: [NullString]::Value
 # is the real null FindWindowW needs to match any title.)
 # A first start as a new user would see it: the app starts, writes its log,
-# stays up and opens Settings by itself. The check then fills Settings the
-# way a person does (picks Gemini, pastes a key, Save), and holds the talk
+# stays up and opens the welcome tour, then Settings, by itself. The check
+# then fills Settings the way a person does (picks Gemini, pastes a key,
+# Save), and holds the talk
 # shortcut: with no microphone on this machine the app must say so, not
 # crash. A start-up failure shows a dialog and logs "cannot start".
 $AppLog = Join-Path $env:LOCALAPPDATA "Windolive\app.log"
@@ -136,6 +137,14 @@ $env:WINDOLIVE_APP_TRACE = "1"
 $App = Start-Process -FilePath $Want -PassThru
 $env:WINDOLIVE_APP_TRACE = $null
 Start-Sleep -Seconds 8
+# A first start opens the short welcome tour; skipping it (as closing it
+# does) opens Settings, since there is no key yet.
+$Tour = [Wl.U]::FindWindowW("WindoliveTour", [NullString]::Value)
+$TourShown = $Tour -ne [IntPtr]::Zero -and [Wl.U]::IsWindowVisible($Tour)
+if ($TourShown) {
+  [void][Wl.U]::PostMessageW($Tour, 0x0010, [IntPtr]0, [IntPtr]0)  # WM_CLOSE
+  Start-Sleep -Seconds 2
+}
 $Settings = [Wl.U]::FindWindowW("WindoliveSettings", [NullString]::Value)
 $SettingsShown = $Settings -ne [IntPtr]::Zero -and [Wl.U]::IsWindowVisible($Settings)
 $FakeKey = "check-msi-key-0123456789abcdef"
@@ -183,7 +192,8 @@ if (-not $Alive) { throw "the app exited at start (code $($App.ExitCode)). Log:`
 if ($Started -notmatch "Windolive app ") { throw "the app wrote no log at $AppLog" }
 if ($Started -match "cannot start|panic") { throw "the app could not start:`n$Started" }
 if ($Started -notmatch "ready: hotkey") { throw "the app did not finish starting:`n$Started" }
-if (-not $SettingsShown) { throw "Settings did not open on the first start:`n$Started" }
+if (-not $TourShown) { throw "the welcome tour did not open on the first start:`n$Started" }
+if (-not $SettingsShown) { throw "Settings did not open after the welcome tour:`n$Started" }
 if (-not $SettingsHidden) { throw "Save did not close Settings:`n$Started" }
 if ($Started -notmatch "a Google Gemini key was saved") { throw "Save did not keep the key:`n$Started" }
 if (-not (Test-Path -LiteralPath $Keys)) { throw "no saved keys at $Keys" }
@@ -198,10 +208,19 @@ Write-Host "app: started, Settings saved an encrypted key, the talk shortcut ans
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import windolive.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
-# Voice for any key: the installed Whisper model loads from Program Files
-# (read only) and transcribes, without downloading anything.
-$env:WINDOLIVE_MODELS_DIR = ""
-& $Python -I -B -c "from windolive.audio import local_speech as l; d = l.model_dir('whisper:small'); assert 'Program Files' in str(d) or 'Windolive' in str(d), d; assert l.installed('whisper:small'); m = l.Model('whisper:small'); print('installed speech ok:', repr(m.transcribe(bytes(32000), 16000)), d)"
+# Voice for any key: no speech model ships (the MSI stays small); the app
+# downloads it on demand. The installed brain says so, then loads the model
+# build-msi.ps1 downloaded and transcribes with it.
+if (Test-Path -LiteralPath (Join-Path $InstallDir "brain\models")) { throw "a speech model was installed with the MSI" }
+$env:WINDOLIVE_MODELS_DIR = Join-Path $PSScriptRoot "out\speech-check-empty"
+$Fresh = & $Python -I -B -m windolive.cli speech-model status whisper:small
+Write-Host "a new PC: $Fresh"
+if ("$Fresh" -match "whisper:small ready") { throw "a new PC should have to download the speech model: $Fresh" }
+$Cached = Join-Path $PSScriptRoot "out\speech-check"
+if (-not (Test-Path -LiteralPath $Cached)) { $Cached = Join-Path $env:TEMP "windolive-speech-check" }
+$env:WINDOLIVE_MODELS_DIR = $Cached
+& $Python -I -B -m windolive.cli speech-model install whisper:small | Out-Null
+& $Python -I -B -c "from windolive.audio import local_speech as l; assert l.installed('whisper:small'); m = l.Model('whisper:small'); print('installed speech ok:', repr(m.transcribe(bytes(32000), 16000)), l.model_dir('whisper:small'))"
 $SpeechOk = $LASTEXITCODE
 Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR -ErrorAction SilentlyContinue
 if ($SpeechOk -ne 0) { throw "the installed on-device speech does not work" }

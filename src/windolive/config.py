@@ -284,6 +284,11 @@ class Config:
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # The live model's voice (a prebuilt voice name of its company; "" = its
+    # default) and how fast it talks ("slow", "normal", "fast"). The app
+    # sets both from its Settings (WINDOLIVE_LIVE_VOICE, WINDOLIVE_LIVE_SPEED).
+    live_voice: str = ""
+    live_speed: str = ""
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

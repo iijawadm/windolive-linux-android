@@ -19,13 +19,10 @@ use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateRoundRectRgn,
-    CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HFONT, HGDIOBJ, InvalidateRect,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET, HBRUSH, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::Media::Audio::{
     CALLBACK_NULL, HWAVEIN, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveInAddBuffer,
@@ -37,8 +34,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_CONTROL,
-    VK_MENU, VK_SPACE,
+    EnableWindow, GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, UnregisterHotKey,
+    VK_CONTROL, VK_MENU, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE,
@@ -47,8 +44,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PSTR, w};
 
+use super::settings::{self as look, SettingsUi, *};
 use super::store;
 use crate::app::{self, Hotkey, Request, Settings};
+use crate::bar::{self as barlogic, Phase};
 use crate::i18n::{self, tr};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -81,42 +80,23 @@ const ID_TEACH: usize = 15;
 const ID_MEMORY: usize = 16;
 const ID_UPDATE: usize = 17;
 const ID_CHECK_UPDATE: usize = 18;
+const ID_CMDLOG: usize = 19;
+const ID_TOUR: usize = 20;
 const ID_EDIT: i32 = 100;
-// Settings window controls.
-const ID_S_PROVIDER: i32 = 200;
-const ID_S_KEY: i32 = 201;
-const ID_S_GETKEY: i32 = 202;
-const ID_S_STATUS: i32 = 203;
-const ID_S_MODEL: i32 = 204;
-const ID_S_DRIVE: i32 = 205;
-const ID_S_HOTKEY: i32 = 206;
-const ID_S_LOGIN: i32 = 207;
-const ID_S_INTRO: i32 = 208;
-const ID_S_TALK: i32 = 209;
-const ID_S_CAREFUL: i32 = 210;
-const ID_S_MIC: i32 = 211;
-const ID_S_LANG: i32 = 212;
-const ID_S_COUNT: i32 = 213;
-
 const TITLE: PCWSTR = w!("Windolive");
 
-/// How the bar's dot is colored.
-#[derive(Clone, Copy, PartialEq)]
-enum Tone {
-    Listening,
-    Working,
-    Done,
-    Problem,
-}
-
-/// What the bar shows; written by both threads.
-static BAR: Mutex<(String, Tone)> = Mutex::new((String::new(), Tone::Working));
+/// The Live microphone is muted (the bar's microphone button).
+static MUTED: AtomicBool = AtomicBool::new(false);
 /// A task runs (the worker owns it).
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// A Live conversation is on (the worker runs it).
 static LIVE_ON: AtomicBool = AtomicBool::new(false);
 /// The person pressed the shortcut again: end the Live conversation.
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
+/// Windolive's voice is not played: answers are text on the bar only.
+static SILENT: AtomicBool = AtomicBool::new(false);
+/// Silent was turned on mid-answer: the live loop flushes the speaker.
+static STOP_VOICE: AtomicBool = AtomicBool::new(false);
 /// Quit was asked while a task ran: quit once it has stopped (WM_DONE).
 static QUIT_AFTER_TASK: AtomicBool = AtomicBool::new(false);
 /// A verified update with its rollback copy, waiting for "Update now".
@@ -153,7 +133,6 @@ enum Job {
 
 struct Ui {
     main: HWND,
-    bar: HWND,
     ask: HWND,
     edit: HWND,
     jobs: Sender<Job>,
@@ -163,7 +142,6 @@ struct Ui {
     settings: SettingsUi,
     taskbar_created: u32,
     icon: HICON,
-    font: HFONT,
 }
 
 thread_local! {
@@ -259,18 +237,38 @@ fn yes(text: &str, style: MESSAGEBOX_STYLE) -> bool {
     message(text, MB_YESNO | style) == IDYES
 }
 
-/// Show `text` on the bar (from any thread).
-fn show(text: &str, tone: Tone) {
+/// Show `text` on the bar in `phase` (from any thread).
+fn show(text: &str, phase: Phase) {
     log(&format!("bar: {text}"));
-    if let Ok(mut bar) = BAR.lock() {
-        *bar = (tr(text), tone);
-    }
+    super::bar::set(&tr(text), phase);
     if let Some(&main) = MAIN.get() {
         // SAFETY: posting to our own window; a closed window only drops it.
         unsafe {
             let _ = PostMessageW(Some(HWND(main as _)), WM_OVERLAY, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// A progress line of the run: on the bar (in its state's color), in the
+/// command log, and in app.log.
+fn progress(line: &str) {
+    log(line);
+    remember(line);
+    if let Some(text) = app::overlay_line(line) {
+        let phase = barlogic::phase_of(line).unwrap_or(Phase::Thinking);
+        show(&text, phase);
+    } else if let Some(phase) = barlogic::phase_of(line) {
+        super::bar::set_phase(phase);
+    }
+}
+
+fn remember(line: &str) {
+    super::cmdlog::remember(line);
+}
+
+/// The app's icon at `size` pixels (made once per size).
+pub fn app_icon(size: i32) -> HICON {
+    load_icon(size)
 }
 
 /// The app. Returns the process exit code.
@@ -359,15 +357,10 @@ fn start() -> Result<(), String> {
         let icon = load_icon(32);
         let small = load_icon(16);
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        let procs: [(PCWSTR, WNDPROC, HBRUSH); 4] = [
+        let procs: [(PCWSTR, WNDPROC, HBRUSH); 3] = [
             (
                 w!("WindoliveMain"),
                 Some(main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
-                HBRUSH::default(),
-            ),
-            (
-                w!("WindoliveBar"),
-                Some(bar_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
                 HBRUSH::default(),
             ),
             (
@@ -378,7 +371,7 @@ fn start() -> Result<(), String> {
             (
                 w!("WindoliveSettings"),
                 Some(settings_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
-                HBRUSH((COLOR_BTNFACE.0 + 1) as isize as _),
+                HBRUSH::default(),
             ),
         ];
         for (name, proc_, bg) in procs {
@@ -414,24 +407,6 @@ fn start() -> Result<(), String> {
         )
         .map_err(|e| format!("main window: {e}"))?;
         let _ = MAIN.set(main.0 as isize);
-        let bar = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-            w!("WindoliveBar"),
-            TITLE,
-            WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-        .map_err(|e| format!("bar window: {e}"))?;
-        let _ = SetLayeredWindowAttributes(bar, COLORREF(0), 238, LWA_ALPHA);
-        // The bar is never in a screenshot the brain gets (Windows 10 2004+).
-        let _ = SetWindowDisplayAffinity(bar, WDA_EXCLUDEFROMCAPTURE);
         let (ask, edit, go) = ask_window(instance)?;
         let font = CreateFontW(
             -scaled(main, 17),
@@ -453,7 +428,15 @@ fn start() -> Result<(), String> {
             SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
         }
         apply_language(&load_settings());
-        let settings = settings_window(instance, font)?;
+        let first = load_settings();
+        super::bar::create(instance, main, first.bar_at).map_err(|e| format!("bar: {e}"))?;
+        super::bar::ring_wanted(!first.plain_pointer);
+        SILENT.store(first.silent, Ordering::SeqCst);
+        super::bar::state(|s| s.silent = first.silent);
+        let settings = look::create(instance, &version_label())?;
+        super::cmdlog::create(instance)?;
+        super::tour::create(instance)?;
+        super::tour::notify(main);
         // 0.7.0, once: the planner becomes the strong model (split brain).
         if let Some(path) = settings_path() {
             let mut saved = Settings::load(&path);
@@ -471,11 +454,15 @@ fn start() -> Result<(), String> {
             .name("windolive-worker".into())
             .spawn(move || worker(rx))
             .map_err(|e| format!("worker: {e}"))?;
-        let _ = jobs.send(Job::Warm);
-        start_update_checks();
-        prepare_speech(false);
+        // Pictures only: no brain, no update check, no download.
+        let shots = std::env::var_os("WINDOLIVE_APP_SHOTS").is_some();
+        if !shots {
+            let _ = jobs.send(Job::Warm);
+            start_update_checks();
+            prepare_speech(false);
+        }
         if let Some(r) = super::update::take_result() {
-            show(&r, Tone::Done);
+            show(&r, Phase::Done);
             hide_later_any(15000);
         }
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -483,7 +470,6 @@ fn start() -> Result<(), String> {
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
                 main,
-                bar,
                 ask,
                 edit,
                 jobs,
@@ -492,7 +478,6 @@ fn start() -> Result<(), String> {
                 settings,
                 taskbar_created,
                 icon: small,
-                font,
             })
         });
         tray(NIM_ADD, true);
@@ -507,14 +492,26 @@ fn start() -> Result<(), String> {
         {
             show(
                 &format!("{chosen} is taken by another program. Using {} instead.", used.label),
-                Tone::Problem,
+                Phase::Problem,
             );
             hide_later(8000);
         }
     }
-    // The first start (or no key yet): Settings says where the app lives,
-    // takes a key and asks about the mouse and keyboard, before any task.
-    if !load_settings().welcomed || !with_env(|e| app::model_ready(e)) {
+    // The first start: a short welcome tour, then Settings (where the app
+    // lives, a key, the mouse and keyboard question) before any task.
+    // Later starts with no key go straight to Settings.
+    if let Some(dir) = std::env::var_os("WINDOLIVE_APP_SHOTS") {
+        take_shots(std::path::Path::new(&dir));
+        // SAFETY: our own window: closing it ends the app as Quit does.
+        unsafe {
+            let _ = DestroyWindow(main_window());
+        }
+        return Ok(());
+    }
+    let now = load_settings();
+    if !now.toured {
+        super::tour::open(hotkey_label(), now.welcomed && with_env(|e| app::model_ready(e)));
+    } else if !now.welcomed || !with_env(|e| app::model_ready(e)) {
         show_settings();
     }
     Ok(())
@@ -757,14 +754,15 @@ fn submit(request: Request) {
     if BUSY.load(Ordering::SeqCst) {
         show(
             "Still working on the last task. Press Esc twice to stop it.",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(4000);
         return;
     }
     let drive = drive_allowed();
     BUSY.store(true, Ordering::SeqCst);
-    show("Starting…", Tone::Working);
+    super::bar::state(|s| s.busy = true);
+    show("Starting…", Phase::Thinking);
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
             let _ = ui.jobs.send(Job::Run(request, drive));
@@ -781,6 +779,177 @@ fn hide_later(ms: u32) {
             }
         }
     });
+}
+
+/// Push to talk is recording.
+fn recording() -> bool {
+    UI.with(|ui| ui.borrow().as_ref().is_some_and(|u| u.recorder.is_some()))
+}
+
+/// "Version 0.9.6", for Settings' side panel.
+fn version_label() -> String {
+    format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"))
+}
+
+/// Open the type box once the running Live conversation has ended (the
+/// bar's keyboard button during Live).
+static TYPE_AFTER: AtomicBool = AtomicBool::new(false);
+
+/// The talk shortcut, pressed or clicked on the bar's microphone.
+fn talk_pressed(hwnd: HWND) {
+    if LIVE_ON.load(Ordering::SeqCst) {
+        // Pressed again: end the conversation.
+        LIVE_STOP.store(true, Ordering::SeqCst);
+        show("Ending the conversation…", Phase::Thinking);
+        return;
+    }
+    let talk = with_env(|e| app::talk(&load_settings(), e));
+    match talk {
+        app::Talk::Live(provider) => live_start(provider),
+        app::Talk::Hold if !recording() => talk_start(hwnd),
+        app::Talk::Hold => {
+            // Tapped to start, tapped again: send.
+            UI.with(|ui| {
+                if let Some(rec) = ui.borrow_mut().as_mut().and_then(|u| u.recorder.as_mut())
+                    && rec.tap
+                {
+                    rec.tap_done = true;
+                }
+            });
+        }
+    }
+}
+
+/// Drops a push-to-talk recording without sending it.
+fn cancel_recording(hwnd: HWND) {
+    let rec = UI.with(|ui| ui.borrow_mut().as_mut().and_then(|u| u.recorder.take()));
+    if rec.is_some() {
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_TALK);
+        }
+        super::bar::state(|s| s.recording = false);
+        log("recording cancelled");
+        show("Cancelled: nothing was sent.", Phase::Done);
+        hide_later(2500);
+    }
+}
+
+/// A click on one of the bar's buttons.
+fn bar_button(hwnd: HWND, b: barlogic::Button) {
+    use barlogic::Button;
+    log(&format!("bar button: {b:?}"));
+    let live = LIVE_ON.load(Ordering::SeqCst);
+    match b {
+        Button::Mic if live => {
+            let muted = !MUTED.load(Ordering::SeqCst);
+            MUTED.store(muted, Ordering::SeqCst);
+            super::bar::state(|s| s.muted = muted);
+            show(
+                if muted {
+                    "Microphone muted. Windolive does not hear you until you unmute it."
+                } else {
+                    "Microphone on. Talk to me."
+                },
+                if muted { Phase::Idle } else { Phase::Listening },
+            );
+        }
+        Button::Mic if recording() => {
+            // Send what was said, as a second press of the shortcut does.
+            UI.with(|ui| {
+                if let Some(rec) = ui.borrow_mut().as_mut().and_then(|u| u.recorder.as_mut()) {
+                    rec.tap = true;
+                    rec.tap_done = true;
+                }
+            });
+        }
+        Button::Mic => talk_pressed(hwnd),
+        Button::Voice => {
+            let silent = !SILENT.load(Ordering::SeqCst);
+            set_silent(silent);
+            if let Some(path) = settings_path() {
+                let mut s = Settings::load(&path);
+                s.silent = silent;
+                if let Err(e) = s.save(&path) {
+                    log(&e);
+                }
+            }
+            show(
+                if silent {
+                    "Working silently: answers appear here as text."
+                } else {
+                    "Answering out loud again."
+                },
+                super::bar::phase(),
+            );
+        }
+        Button::Stop => {
+            if recording() {
+                cancel_recording(hwnd);
+            } else if BUSY.load(Ordering::SeqCst) {
+                // Esc twice: lets go of every key and button at once.
+                super::monitor::stop_task();
+                LIVE_STOP.store(true, Ordering::SeqCst);
+                show("Stopping now…", Phase::Problem);
+            }
+        }
+        Button::Type => {
+            if live {
+                TYPE_AFTER.store(true, Ordering::SeqCst);
+                LIVE_STOP.store(true, Ordering::SeqCst);
+                show("Ending the voice, then you can type…", Phase::Thinking);
+            } else if recording() {
+                cancel_recording(hwnd);
+                show_ask();
+            } else if !BUSY.load(Ordering::SeqCst) {
+                show_ask();
+            }
+        }
+        Button::End => {
+            if live {
+                LIVE_STOP.store(true, Ordering::SeqCst);
+                show("Ending the conversation…", Phase::Thinking);
+            } else if recording() {
+                cancel_recording(hwnd);
+                super::bar::hide();
+            } else if BUSY.load(Ordering::SeqCst) {
+                super::monitor::stop_task();
+                show("Stopping now…", Phase::Problem);
+                hide_later(3000);
+            } else {
+                super::bar::hide();
+            }
+        }
+    }
+}
+
+/// Windolive's voice on or off, at once: what is already playing stops.
+fn set_silent(on: bool) {
+    SILENT.store(on, Ordering::SeqCst);
+    super::bar::state(|s| s.silent = on);
+    if on {
+        STOP_VOICE.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The welcome tour ended (`finished`: read to the end; else skipped). It
+/// is not shown again; Settings opens when a key or the first choices are
+/// still missing.
+fn tour_done(finished: bool) {
+    log(&format!("tour: {}", if finished { "finished" } else { "skipped" }));
+    if let Some(path) = settings_path() {
+        let mut s = Settings::load(&path);
+        if !s.toured {
+            s.toured = true;
+            if let Err(e) = s.save(&path) {
+                log(&e);
+            }
+        }
+    }
+    let s = load_settings();
+    if !s.welcomed || !with_env(|e| app::model_ready(e)) {
+        show_settings();
+    }
 }
 
 fn show_ask() {
@@ -837,6 +1006,7 @@ fn menu(hwnd: HWND) {
             ID_MEMORY,
             PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
         );
+        let _ = AppendMenuW(menu, MF_STRING, ID_CMDLOG, PCWSTR(wide(&tr("Command log…")).as_ptr()));
         if let Some(v) = pending_version() {
             let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
@@ -851,6 +1021,7 @@ fn menu(hwnd: HWND) {
             ID_SETTINGS,
             PCWSTR(wide(&tr("Settings (key, model, shortcut)…")).as_ptr()),
         );
+        let _ = AppendMenuW(menu, MF_STRING, ID_TOUR, PCWSTR(wide(&tr("Welcome tour")).as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, PCWSTR(wide(&tr("Open the log")).as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(wide(&tr("Quit Windolive")).as_ptr()));
@@ -872,25 +1043,27 @@ fn command(hwnd: HWND, id: usize) {
             } else if BUSY.load(Ordering::SeqCst) {
                 show(
                     "Still working on the last task. Press Esc twice to stop it.",
-                    Tone::Problem,
+                    Phase::Problem,
                 );
                 hide_later(4000);
             } else {
                 ASK_TEACH.store(true, Ordering::SeqCst);
                 show(
                     "Name the job you will show me (e.g. weekly ads report), then press Enter.",
-                    Tone::Working,
+                    Phase::Thinking,
                 );
                 open_ask();
             }
         }
         ID_MEMORY => open_memory(),
+        ID_CMDLOG => open_command_log(),
+        ID_TOUR => super::tour::open(hotkey_label(), true),
         ID_CHECK_UPDATE => check_updates_now(),
         ID_UPDATE => {
             if BUSY.load(Ordering::SeqCst) {
                 show(
                     "Still working on the last task. Press Esc twice to stop it.",
-                    Tone::Problem,
+                    Phase::Problem,
                 );
                 hide_later(4000);
                 return;
@@ -924,7 +1097,7 @@ fn command(hwnd: HWND, id: usize) {
                     } else {
                         "Preview only: Windolive shows each step and does nothing."
                     },
-                    Tone::Done,
+                    Phase::Done,
                 );
                 hide_later(4000);
             }
@@ -951,7 +1124,7 @@ fn command(hwnd: HWND, id: usize) {
                 QUIT_AFTER_TASK.store(true, Ordering::SeqCst);
                 LIVE_STOP.store(true, Ordering::SeqCst);
                 super::monitor::close();
-                show("Stopping the task, then quitting…", Tone::Working);
+                show("Stopping the task, then quitting…", Phase::Thinking);
                 // SAFETY: a timer on our own window.
                 unsafe {
                     SetTimer(Some(hwnd), TIMER_QUIT, crate::stop::CLOSE_WAIT_MS as u32, None);
@@ -966,13 +1139,13 @@ fn talk_start(hwnd: HWND) {
     if BUSY.load(Ordering::SeqCst) {
         show(
             "Still working on the last task. Press Esc twice to stop it.",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(4000);
         return;
     }
     if !with_env(|e| app::voice_ready(e)) {
-        show(app::NO_VOICE, Tone::Problem);
+        show(app::NO_VOICE, Phase::Problem);
         hide_later(8000);
         show_settings();
         return;
@@ -988,7 +1161,7 @@ fn talk_start(hwnd: HWND) {
                 } else {
                     format!("{} {pct}%", app::SPEECH_DOWNLOADING)
                 };
-                show(&text, Tone::Working);
+                show(&text, Phase::Thinking);
                 hide_later(6000);
                 return;
             }
@@ -1004,7 +1177,7 @@ fn talk_start(hwnd: HWND) {
         // of one (a dialog here would eat the press).
         show(
             "First choose in Settings, then hold the keys again and speak.",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(8000);
         show_settings();
@@ -1015,11 +1188,12 @@ fn talk_start(hwnd: HWND) {
             UI.with(|ui| {
                 if let Some(ui) = ui.borrow_mut().as_mut() {
                     ui.recorder = Some(r);
+                    super::bar::state(|s| s.recording = true);
                 }
             });
             show(
                 "Listening… press the shortcut again when you are done (or hold it while you talk).",
-                Tone::Listening,
+                Phase::Listening,
             );
             // SAFETY: a timer on our own window.
             unsafe {
@@ -1028,7 +1202,7 @@ fn talk_start(hwnd: HWND) {
             }
         }
         Err(e) => {
-            show(&e, Tone::Problem);
+            show(&e, Phase::Problem);
             hide_later(6000);
         }
     }
@@ -1039,13 +1213,13 @@ fn live_start(provider: Option<String>) {
     if BUSY.load(Ordering::SeqCst) {
         show(
             "Still working on the last task. Press Esc twice to stop it.",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(4000);
         return;
     }
     if load_settings().drive.is_none() {
-        show("First choose in Settings, then press the keys again.", Tone::Problem);
+        show("First choose in Settings, then press the keys again.", Phase::Problem);
         hide_later(8000);
         show_settings();
         return;
@@ -1054,7 +1228,13 @@ fn live_start(provider: Option<String>) {
     BUSY.store(true, Ordering::SeqCst);
     LIVE_STOP.store(false, Ordering::SeqCst);
     LIVE_ON.store(true, Ordering::SeqCst);
-    show("Connecting the live conversation…", Tone::Listening);
+    MUTED.store(false, Ordering::SeqCst);
+    super::bar::state(|s| {
+        s.busy = true;
+        s.live = true;
+        s.muted = false;
+    });
+    show("Connecting the live conversation…", Phase::Listening);
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: a timer on our own window.
@@ -1089,7 +1269,7 @@ fn talk_tick(hwnd: HWND) {
             rec.tap = true;
             show(
                 "Listening… press the shortcut again when you are done.",
-                Tone::Listening,
+                Phase::Listening,
             );
         }
         if rec.tap && !rec.tap_done && rec.started.elapsed() < Duration::from_millis(app::MAX_SPEECH_MS) {
@@ -1121,6 +1301,7 @@ fn talk_tick(hwnd: HWND) {
             return None;
         }
         let rec = ui.as_mut()?.recorder.take()?;
+        super::bar::state(|s| s.recording = false);
         let silent = rec.started.elapsed() >= Duration::from_secs(1) && !rec.heard;
         Some((rec.finish(), silent))
     });
@@ -1132,7 +1313,7 @@ fn talk_tick(hwnd: HWND) {
         }
         log("microphone: the recording was only digital silence");
         open_mic_settings();
-        show(app::MIC_SILENT, Tone::Problem);
+        show(app::MIC_SILENT, Phase::Problem);
         hide_later(15000);
         return;
     }
@@ -1149,29 +1330,9 @@ fn talk_tick(hwnd: HWND) {
     } else {
         show(
             "I did not catch that. Press the shortcut, talk, then press it again.",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(3000);
-    }
-}
-
-fn place_bar(bar: HWND) {
-    // SAFETY: a window of this thread; `work` lives for the call.
-    unsafe {
-        let mut work = RECT::default();
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut work as *mut RECT as *mut _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-        let (w, h) = (scaled(bar, 640), scaled(bar, 52));
-        let x = work.left + (work.right - work.left - w) / 2;
-        let y = work.top + scaled(bar, 14);
-        let _ = SetWindowPos(bar, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let r = scaled(bar, 26);
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
-        SetWindowRgn(bar, Some(rgn), true);
     }
 }
 
@@ -1183,28 +1344,7 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
     let taskbar_created = UI.with(|ui| ui.borrow().as_ref().map(|u| u.taskbar_created));
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
-            if LIVE_ON.load(Ordering::SeqCst) {
-                // Pressed again: end the conversation.
-                LIVE_STOP.store(true, Ordering::SeqCst);
-                show("Ending the conversation…", Tone::Working);
-                return LRESULT(0);
-            }
-            let talk = with_env(|e| app::talk(&load_settings(), e));
-            let recording = UI.with(|ui| ui.borrow().as_ref().is_some_and(|u| u.recorder.is_some()));
-            match talk {
-                app::Talk::Live(provider) => live_start(provider),
-                app::Talk::Hold if !recording => talk_start(hwnd),
-                app::Talk::Hold => {
-                    // Tapped to start, tapped again: send.
-                    UI.with(|ui| {
-                        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|u| u.recorder.as_mut())
-                            && rec.tap
-                        {
-                            rec.tap_done = true;
-                        }
-                    });
-                }
-            }
+            talk_pressed(hwnd);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_TALK => {
@@ -1221,14 +1361,13 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_HIDE => {
-            // SAFETY: windows of this thread.
+            // SAFETY: our own timer.
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_HIDE);
-                UI.with(|ui| {
-                    if let Some(ui) = ui.borrow().as_ref() {
-                        let _ = ShowWindow(ui.bar, SW_HIDE);
-                    }
-                });
+            }
+            // A Live conversation or a task keeps its bar.
+            if !BUSY.load(Ordering::SeqCst) && !recording() {
+                super::bar::hide();
             }
             LRESULT(0)
         }
@@ -1249,16 +1388,32 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_OVERLAY => {
-            UI.with(|ui| {
-                if let Some(ui) = ui.borrow().as_ref() {
-                    place_bar(ui.bar);
-                    // SAFETY: windows of this thread.
-                    unsafe {
-                        let _ = InvalidateRect(Some(ui.bar), None, true);
-                        let _ = KillTimer(Some(hwnd), TIMER_HIDE);
-                    }
+            // Something new on the bar: it stays until told to hide again.
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_HIDE);
+            }
+            LRESULT(0)
+        }
+        super::bar::WM_BAR_BUTTON => {
+            if let Some(b) = barlogic::BUTTONS.get(wparam.0) {
+                bar_button(hwnd, *b);
+            }
+            LRESULT(0)
+        }
+        super::bar::WM_BAR_MOVED => {
+            let at = (wparam.0 as isize as i32, lparam.0 as i32);
+            if let Some(path) = settings_path() {
+                let mut s = Settings::load(&path);
+                s.bar_at = Some(at);
+                if let Err(e) = s.save(&path) {
+                    log(&e);
                 }
-            });
+            }
+            LRESULT(0)
+        }
+        super::tour::WM_TOUR_DONE => {
+            tour_done(wparam.0 == 1);
             LRESULT(0)
         }
         WM_OPEN_SETTINGS => {
@@ -1271,6 +1426,17 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
+            super::monitor::stop_used_up();
+            super::bar::state(|s| {
+                s.busy = false;
+                s.live = false;
+                s.muted = false;
+            });
+            MUTED.store(false, Ordering::SeqCst);
+            super::bar::talking(false);
+            if TYPE_AFTER.swap(false, Ordering::SeqCst) && !QUIT_AFTER_TASK.load(Ordering::SeqCst) {
+                show_ask();
+            }
             if QUIT_AFTER_TASK.load(Ordering::SeqCst) {
                 log("quit: the task stopped");
                 // SAFETY: our own window.
@@ -1284,7 +1450,7 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             if let Some(v) = pending_version()
                 && !UPDATE_TOLD.swap(true, Ordering::SeqCst)
             {
-                show(&update_ready_text(&v), Tone::Done);
+                show(&update_ready_text(&v), Phase::Done);
                 hide_later(15000);
             } else {
                 hide_later(7000);
@@ -1319,88 +1485,6 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
     }
 }
 
-extern "system" fn bar_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    guarded("bar_proc", hwnd, msg, wparam, lparam, bar_proc_inner)
-}
-
-fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg != WM_PAINT {
-        // SAFETY: default handling.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    }
-    let (text, tone) = BAR.lock().map(|b| b.clone()).unwrap_or_default_bar();
-    let font = UI.with(|ui| ui.borrow().as_ref().map(|u| u.font));
-    // SAFETY: painting our own window between BeginPaint and EndPaint; GDI
-    // objects made here are deleted here.
-    unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut ps);
-        let mut rc = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rc);
-        let bg = CreateSolidBrush(rgb(18, 22, 32));
-        FillRect(dc, &rc, bg);
-        let _ = DeleteObject(HGDIOBJ(bg.0));
-        let dot = match tone {
-            Tone::Listening => rgb(255, 72, 88),
-            Tone::Working => rgb(0, 160, 255),
-            Tone::Done => rgb(46, 204, 113),
-            Tone::Problem => rgb(255, 170, 0),
-        };
-        let brush = CreateSolidBrush(dot);
-        let old = SelectObject(dc, HGDIOBJ(brush.0));
-        let d = scaled(hwnd, 12);
-        let cx = scaled(hwnd, 22);
-        let cy = (rc.bottom - rc.top) / 2;
-        let _ = Ellipse(dc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2);
-        SelectObject(dc, old);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
-        if let Some(font) = font {
-            SelectObject(dc, HGDIOBJ(font.0));
-        }
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, rgb(240, 244, 250));
-        // Never an empty slice: its pointer is dangling, and DrawTextW reads
-        // it even for zero characters (the first start crashed here, painting
-        // the bar before it had anything to say).
-        let bar_text = text;
-        let mut text: Vec<u16> = bar_text.encode_utf16().collect();
-        if !text.is_empty() {
-            let mut area = RECT {
-                left: scaled(hwnd, 40),
-                right: rc.right - scaled(hwnd, 16),
-                ..rc
-            };
-            let dir = if app::right_to_left(&bar_text) {
-                DT_RIGHT | DT_RTLREADING
-            } else {
-                DT_LEFT
-            };
-            DrawTextW(
-                dc,
-                &mut text,
-                &mut area,
-                dir | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-        }
-        let _ = EndPaint(hwnd, &ps);
-    }
-    LRESULT(0)
-}
-
-trait BarOr {
-    fn unwrap_or_default_bar(self) -> (String, Tone);
-}
-
-impl<E> BarOr for Result<(String, Tone), E> {
-    fn unwrap_or_default_bar(self) -> (String, Tone) {
-        self.unwrap_or((String::new(), Tone::Working))
-    }
-}
-
-fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
-}
-
 extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     guarded("ask_proc", hwnd, msg, wparam, lparam, ask_proc_inner)
 }
@@ -1420,7 +1504,7 @@ fn ask_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 }
                 if ASK_TEACH.swap(false, Ordering::SeqCst) {
                     if text.is_empty() {
-                        show("Nothing to teach without a name.", Tone::Problem);
+                        show("Nothing to teach without a name.", Phase::Problem);
                         hide_later(4000);
                     } else {
                         start_teach(text);
@@ -1501,14 +1585,14 @@ fn worker(rx: Receiver<Job>) {
                         brain = None;
                     }
                 }
-                let (text, tone) = match &result {
-                    Ok(()) => ("Conversation ended".to_string(), Tone::Done),
+                let (text, phase) = match &result {
+                    Ok(()) => ("Conversation ended".to_string(), Phase::Done),
                     Err(e) => (
                         app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
-                        Tone::Problem,
+                        Phase::Problem,
                     ),
                 };
-                show(&text, tone);
+                show(&text, phase);
                 if let Some(&main) = MAIN.get() {
                     // SAFETY: posting to our own window.
                     unsafe {
@@ -1527,17 +1611,7 @@ fn worker(rx: Receiver<Job>) {
                     MB_ICONWARNING,
                 )
             });
-            let progress: Box<dyn FnMut(String)> = Box::new(|line: String| {
-                log(&line);
-                if let Some(text) = app::overlay_line(&line) {
-                    let tone = if line.starts_with("error:") {
-                        Tone::Problem
-                    } else {
-                        Tone::Working
-                    };
-                    show(&text, tone);
-                }
-            });
+            let progress: Box<dyn FnMut(String)> = Box::new(|line: String| progress(&line));
             crate::run_on_desktop(
                 &a,
                 ensured.owner_token.clone(),
@@ -1557,8 +1631,8 @@ fn worker(rx: Receiver<Job>) {
                 brain = None;
             }
         }
-        let tone = if result.is_ok() { Tone::Done } else { Tone::Problem };
-        show(&app::finished_line(&result, drive), tone);
+        let phase = if result.is_ok() { Phase::Done } else { Phase::Problem };
+        show(&app::finished_line(&result, drive), phase);
         if let Some(&main) = MAIN.get() {
             // SAFETY: posting to our own window.
             unsafe {
@@ -1584,16 +1658,11 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     });
     let hotkey = hotkey_label().to_string();
     let progress: Box<dyn FnMut(String)> = Box::new(move |line: String| {
-        log(&line);
         if line == "live: on" {
-            show(&app::live_bar(&hotkey, drive), Tone::Listening);
-        } else if let Some(text) = app::overlay_line(&line) {
-            let tone = if line.starts_with("error:") {
-                Tone::Problem
-            } else {
-                Tone::Working
-            };
-            show(&text, tone);
+            log(&line);
+            show(&app::live_bar(&hotkey, drive), Phase::Listening);
+        } else {
+            progress(&line);
         }
     });
     let player = match super::audio::Player::open() {
@@ -1608,6 +1677,8 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     let voice: windolive_client_core::session::VoiceSink = Box::new(move |pcm: Option<&[u8]>| {
         if let Some(p) = &speaker {
             match pcm {
+                // Silent: the answer is still on the bar, as text.
+                Some(_) if SILENT.load(Ordering::SeqCst) => {}
                 Some(pcm) => p.borrow_mut().play(pcm),
                 None => p.borrow_mut().flush(),
             }
@@ -1617,9 +1688,21 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     let mic = Box::new(move || {
         let pcm = recorder.drain();
         if recorder.silent_too_long() {
-            show(app::MIC_SILENT, Tone::Problem);
+            show(app::MIC_SILENT, Phase::Problem);
+        }
+        // Silent was just turned on: what is still playing stops now.
+        if STOP_VOICE.swap(false, Ordering::SeqCst)
+            && let Some(p) = &player
+        {
+            p.borrow_mut().flush();
         }
         let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
+        super::bar::talking(talking);
+        if MUTED.load(Ordering::SeqCst) {
+            // Muted on the bar: the live model hears silence, not nothing,
+            // so its stream keeps its timing.
+            return vec![0u8; pcm.len()];
+        }
         match mic_gate.chunk(&pcm, talking, Instant::now()) {
             app::Mic::Send => pcm,
             app::Mic::BargeIn => {
@@ -1661,8 +1744,13 @@ pub fn brain_env(log: &dyn Fn(&str)) -> Vec<(String, String)> {
         log(&format!("push to talk uses {company} speech-to-text ({spec})"));
         extra.push((app::STT_ENV.to_string(), spec));
     }
-    let (name, value) = app::ask_unknown_focus(&load_settings());
+    let saved = load_settings();
+    let (name, value) = app::ask_unknown_focus(&saved);
     extra.push((name.to_string(), value.to_string()));
+    for (name, value) in app::live_style(&saved, &all) {
+        log(&format!("live voice: {name}={value}"));
+        extra.push((name, value));
+    }
     if let Some(spec) = app::verifier(&all) {
         log(&format!("live checker: {spec}"));
         extra.push(("WINDOLIVE_VERIFIER".to_string(), spec.to_string()));
@@ -1695,7 +1783,7 @@ fn ensure_brain<'a>(
         if BUSY.load(Ordering::SeqCst) {
             show(
                 "Starting the Windolive brain (the first start can take a minute)…",
-                Tone::Working,
+                Phase::Thinking,
             );
         }
         let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
@@ -1945,7 +2033,7 @@ fn speech_model(loud: bool) -> bool {
     }
     log("speech: downloading the on-device model");
     if loud {
-        show(app::SPEECH_DOWNLOADING, Tone::Working);
+        show(app::SPEECH_DOWNLOADING, Phase::Thinking);
     }
     let mut child = match run("install") {
         Ok(c) => c,
@@ -1961,7 +2049,7 @@ fn speech_model(loud: bool) -> bool {
             if let Some(p) = line.strip_prefix("progress ").and_then(|p| p.parse::<f32>().ok()) {
                 let pct = (p * 100.0).clamp(0.0, 100.0) as u8;
                 if pct / 10 != SPEECH_PCT.swap(pct, std::sync::atomic::Ordering::SeqCst) / 10 && loud {
-                    show(&format!("{} {pct}%", app::SPEECH_DOWNLOADING), Tone::Working);
+                    show(&format!("{} {pct}%", app::SPEECH_DOWNLOADING), Phase::Thinking);
                 }
             } else if line == "ready" {
                 done = true;
@@ -1978,9 +2066,9 @@ fn speech_model(loud: bool) -> bool {
     });
     if loud {
         if done {
-            show(app::SPEECH_READY, Tone::Done);
+            show(app::SPEECH_READY, Phase::Done);
         } else {
-            show(app::SPEECH_FAILED, Tone::Problem);
+            show(app::SPEECH_FAILED, Phase::Problem);
         }
         hide_later_any(8000);
     }
@@ -2003,27 +2091,6 @@ fn open_mic_settings() {
     }
 }
 
-/// The Settings window: where the app lives, the key, the model, the mouse
-/// and keyboard question, the talk shortcut and start with Windows. It
-/// opens by itself on the first start and whenever something it holds is
-/// missing.
-struct SettingsUi {
-    window: HWND,
-    intro: HWND,
-    provider: HWND,
-    key: HWND,
-    status: HWND,
-    model: HWND,
-    drive: HWND,
-    hotkey: HWND,
-    talk: HWND,
-    careful: HWND,
-    login: HWND,
-    mic: HWND,
-    lang: HWND,
-    count: HWND,
-}
-
 /// Windows shows its menus in Arabic.
 fn windows_arabic() -> bool {
     // SAFETY: no arguments.
@@ -2035,188 +2102,6 @@ fn apply_language(settings: &Settings) {
     let on = i18n::wants_arabic(settings.lang.as_deref(), windows_arabic());
     i18n::set_arabic(on);
     log(&format!("language: {}", if on { "Arabic" } else { "English" }));
-}
-
-fn settings_window(instance: HINSTANCE, font: HFONT) -> Result<SettingsUi, String> {
-    // SAFETY: windows of this thread; strings live for each call.
-    unsafe {
-        let k = |px: i32| px * GetDpiForSystem().max(96) as i32 / 96;
-        let (w, h) = (k(600), k(740));
-        let sx = GetSystemMetrics(SM_CXSCREEN);
-        let sy = GetSystemMetrics(SM_CYSCREEN);
-        let window = CreateWindowExW(
-            if i18n::arabic() {
-                WS_EX_TOPMOST | WS_EX_LAYOUTRTL
-            } else {
-                WS_EX_TOPMOST
-            },
-            w!("WindoliveSettings"),
-            PCWSTR(wide(&tr("Windolive Settings")).as_ptr()),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU,
-            (sx - w) / 2,
-            ((sy - h) / 2).max(0),
-            w,
-            h,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-        .map_err(|e| format!("settings window: {e}"))?;
-        let control = |class: PCWSTR, text: &str, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, id: i32, r: [i32; 4]| {
-            let text = wide(&tr(text));
-            let hwnd = CreateWindowExW(
-                ex,
-                class,
-                PCWSTR(text.as_ptr()),
-                WS_CHILD | WS_VISIBLE | style,
-                k(r[0]),
-                k(r[1]),
-                k(r[2]),
-                k(r[3]),
-                Some(window),
-                Some(HMENU(id as isize as _)),
-                Some(instance),
-                None,
-            )
-            .unwrap_or_default();
-            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-            hwnd
-        };
-        let none = WINDOW_EX_STYLE(0);
-        let label = |text: &str, r: [i32; 4]| control(w!("STATIC"), text, WINDOW_STYLE(0), none, -1, r);
-        let intro = control(w!("STATIC"), "", WINDOW_STYLE(0), none, ID_S_INTRO, [16, 12, 560, 70]);
-        label("AI company:", [16, 94, 150, 24]);
-        let combo = WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32);
-        let provider = control(w!("COMBOBOX"), "", combo, none, ID_S_PROVIDER, [170, 90, 230, 300]);
-        control(
-            w!("BUTTON"),
-            "Get a key…",
-            WS_TABSTOP,
-            none,
-            ID_S_GETKEY,
-            [410, 89, 170, 30],
-        );
-        label("Paste your key:", [16, 132, 150, 24]);
-        let key = control(
-            w!("EDIT"),
-            "",
-            WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32),
-            WS_EX_CLIENTEDGE,
-            ID_S_KEY,
-            [170, 128, 410, 30],
-        );
-        let status = control(
-            w!("STATIC"),
-            "",
-            WINDOW_STYLE(0),
-            none,
-            ID_S_STATUS,
-            [170, 164, 410, 48],
-        );
-        label("Model:", [16, 222, 150, 24]);
-        let model = control(w!("COMBOBOX"), "", combo, none, ID_S_MODEL, [170, 218, 410, 300]);
-        let drive = control(
-            w!("BUTTON"),
-            app::DRIVE_CHECK,
-            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
-            none,
-            ID_S_DRIVE,
-            [16, 262, 564, 52],
-        );
-        label("Talk shortcut:", [16, 330, 150, 24]);
-        let hotkey = control(w!("COMBOBOX"), "", combo, none, ID_S_HOTKEY, [170, 326, 410, 200]);
-        label("How to talk:", [16, 370, 150, 24]);
-        let talk = control(w!("COMBOBOX"), "", combo, none, ID_S_TALK, [170, 366, 410, 200]);
-        let careful = control(
-            w!("BUTTON"),
-            "Ask me before every Enter or Space, not only before sending, deleting or paying (slower)",
-            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
-            none,
-            ID_S_CAREFUL,
-            [16, 404, 564, 44],
-        );
-        let login = control(
-            w!("BUTTON"),
-            "Start Windolive when I sign in to Windows",
-            WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-            none,
-            ID_S_LOGIN,
-            [16, 452, 564, 28],
-        );
-        let mic = control(
-            w!("BUTTON"),
-            "Allow the microphone (turns on Windows' microphone access for desktop apps)",
-            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
-            none,
-            ID_S_MIC,
-            [16, 484, 564, 44],
-        );
-        label("Language:", [16, 542, 150, 24]);
-        let lang = control(w!("COMBOBOX"), "", combo, none, ID_S_LANG, [170, 538, 410, 200]);
-        let count = control(
-            w!("BUTTON"),
-            app::COUNT_CHECK,
-            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_MULTILINE) as u32),
-            none,
-            ID_S_COUNT,
-            [16, 576, 564, 48],
-        );
-        label(
-            "Keys are kept encrypted for your Windows account on this PC, and are only sent to the company \
-they belong to.",
-            // Beside Save and Cancel: the window stays 740 tall (fits a 768-pixel screen).
-            [16, 630, 320, 58],
-        );
-        control(
-            w!("BUTTON"),
-            "Save",
-            WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-            none,
-            IDOK.0,
-            [350, 640, 110, 34],
-        );
-        control(
-            w!("BUTTON"),
-            "Cancel",
-            WS_TABSTOP,
-            none,
-            IDCANCEL.0,
-            [470, 640, 110, 34],
-        );
-        for p in app::PROVIDERS {
-            let name = wide(p.name);
-            SendMessageW(provider, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
-        }
-        for h in app::HOTKEYS {
-            let name = wide(h.label);
-            SendMessageW(hotkey, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
-        }
-        for (_, label) in app::TALK_CHOICES {
-            let name = wide(&tr(label));
-            SendMessageW(talk, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
-        }
-        for (_, label) in i18n::LANGUAGES {
-            let name = wide(label);
-            SendMessageW(lang, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
-        }
-        Ok(SettingsUi {
-            window,
-            intro,
-            provider,
-            key,
-            status,
-            model,
-            drive,
-            hotkey,
-            talk,
-            careful,
-            login,
-            mic,
-            lang,
-            count,
-        })
-    }
 }
 
 fn selected(combo: HWND) -> Option<usize> {
@@ -2241,21 +2126,35 @@ fn set_text(hwnd: HWND, text: &str) {
 }
 
 /// The provider's models in the model box, `chosen` selected when it is one.
-fn fill_models(s: &SettingsUi, provider: &app::Provider, chosen: Option<&str>) {
+fn fill(combo: HWND, items: impl IntoIterator<Item = String>) {
     // SAFETY: our own combo box; strings live for each call.
     unsafe {
-        SendMessageW(s.model, CB_RESETCONTENT, None, None);
-        for (_, label) in provider.models {
-            let label = wide(label);
-            SendMessageW(s.model, CB_ADDSTRING, None, Some(LPARAM(label.as_ptr() as isize)));
+        SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for item in items {
+            let item = wide(&item);
+            SendMessageW(combo, CB_ADDSTRING, None, Some(LPARAM(item.as_ptr() as isize)));
         }
     }
+}
+
+fn fill_models(s: &SettingsUi, provider: &app::Provider, chosen: Option<&str>) {
+    fill(s.model, provider.models.iter().map(|(_, name)| tr(name)));
     let at = provider
         .models
         .iter()
         .position(|(spec, _)| Some(*spec) == chosen)
         .unwrap_or(0);
     select(s.model, at);
+    model_changed(s);
+}
+
+/// The note under the model box, for the model picked in it.
+fn model_changed(s: &SettingsUi) {
+    let spec = selected(s.provider)
+        .and_then(|i| app::PROVIDERS.get(i))
+        .and_then(|p| selected(s.model).and_then(|m| p.models.get(m)))
+        .map(|(spec, _)| *spec);
+    set_text(s.model_note, spec.map(app::model_note).unwrap_or_default());
 }
 
 /// The key status and models for the company picked in the box.
@@ -2269,6 +2168,25 @@ fn provider_changed(s: &SettingsUi, chosen_model: Option<&str>) {
     fill_models(s, p, chosen_model);
 }
 
+/// The voices the saved keys allow, the saved one picked.
+fn fill_voices(s: &SettingsUi, chosen: Option<&str>) {
+    let voices = with_env(|e| app::voices(e));
+    // SAFETY: our own control.
+    unsafe {
+        let _ = EnableWindow(s.voice, !voices.is_empty());
+    }
+    if voices.is_empty() {
+        fill(s.voice, [tr("Default voice")]);
+        select(s.voice, 0);
+        set_text(s.voice_note, app::NO_VOICE_CHOICE);
+        return;
+    }
+    fill(s.voice, voices.iter().map(|(_, label)| tr(label)));
+    let at = voices.iter().position(|(id, _)| Some(*id) == chosen).unwrap_or(0);
+    select(s.voice, at);
+    set_text(s.voice_note, app::VOICE_NOTE);
+}
+
 fn show_settings() {
     let settings = load_settings();
     let keys = store::load_keys();
@@ -2277,8 +2195,6 @@ fn show_settings() {
         let ui = ui.borrow();
         let Some(ui) = ui.as_ref() else { return };
         let s = &ui.settings;
-        let live = matches!(with_env(|e| app::talk(&settings, e)), app::Talk::Live(_));
-        set_text(s.intro, &app::welcome(hotkey, live));
         // The company of the chosen model, else the first with a key, else Gemini.
         let all = app::merged(&keys, &env);
         let has = |p: &app::Provider| all(p.env).is_some_and(|v| !v.trim().is_empty());
@@ -2294,41 +2210,46 @@ fn show_settings() {
             .unwrap_or(0);
         select(s.provider, at);
         provider_changed(s, settings.model.as_deref());
-        let check = |hwnd: HWND, on: bool| {
-            // SAFETY: our own check box.
-            unsafe {
-                SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(on as usize)), None);
-            }
-        };
         // Unanswered: off, so nothing is clicked until the person ticks it.
-        check(s.drive, settings.drive == Some(true));
+        look::check(s.drive, settings.drive == Some(true));
         // First time: on (people expect the app back after a restart).
-        check(s.login, !settings.welcomed || store::starts_with_windows());
+        look::check(s.login, !settings.welcomed || store::starts_with_windows());
         let hk = app::HOTKEYS.iter().position(|h| h.label == hotkey).unwrap_or(0);
         select(s.hotkey, hk);
         // Live unless push to talk was chosen (Live needs its key, said on Save).
         select(s.talk, usize::from(settings.talk.as_deref() == Some("hold")));
-        check(s.careful, settings.careful);
-        check(s.mic, !store::mic_blocked());
+        fill_voices(s, settings.voice.as_deref());
+        let speed = settings.speed.as_deref().unwrap_or("normal");
+        select(s.speed, app::SPEEDS.iter().position(|(v, _)| *v == speed).unwrap_or(1));
+        look::check(s.careful, settings.careful);
+        look::check(s.pointer, !settings.plain_pointer);
+        look::check(s.silent, settings.silent);
+        look::check(s.mic, !store::mic_blocked());
         // Unanswered: off, so nothing is sent before a yes.
-        check(s.count, settings.count == Some(true));
+        look::check(s.count, settings.count == Some(true));
         let lang = settings.lang.as_deref().unwrap_or("auto");
         select(
             s.lang,
             i18n::LANGUAGES.iter().position(|(v, _)| *v == lang).unwrap_or(0),
         );
+        // No key yet: the AI section first, with the cursor in the key box.
+        let no_key = !with_env(|e| app::model_ready(e));
+        if no_key {
+            look::show_page(0);
+        }
         // SAFETY: windows of this thread.
         unsafe {
             let _ = ShowWindow(s.window, SW_SHOW);
             let _ = SetForegroundWindow(s.window);
-            let _ = SetFocus(Some(s.key));
+            if look::current_page() == 0 {
+                let _ = SetFocus(Some(s.key));
+            }
         }
     });
 }
 
 fn checked(hwnd: HWND) -> bool {
-    // SAFETY: our own check box.
-    unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 == 1
+    look::checked(hwnd)
 }
 
 fn window_text(hwnd: HWND) -> String {
@@ -2366,7 +2287,39 @@ fn save_settings() {
             checked(s.count),
         )
     });
+    // Windolive's voice: the voice and speed picked, and the pointer ring.
+    let (voice, speed, ring, silent) = UI.with(|ui| {
+        let ui = ui.borrow();
+        let ui = ui.as_ref().expect("settings belong to the app");
+        let s = &ui.settings;
+        let voices = with_env(|e| app::voices(e));
+        let voice = if voices.is_empty() {
+            settings.voice.clone() // nothing to pick from: keep what was saved
+        } else {
+            selected(s.voice)
+                .and_then(|i| voices.get(i))
+                .map(|(id, _)| id.to_string())
+                .filter(|id| !id.is_empty())
+        };
+        (
+            voice,
+            selected(s.speed)
+                .and_then(|i| app::SPEEDS.get(i))
+                .map(|(id, _)| id.to_string()),
+            checked(s.pointer),
+            checked(s.silent),
+        )
+    });
     let mut restart = false;
+    if voice != settings.voice || speed != settings.speed {
+        restart = true; // the brain reads them at start
+        settings.voice = voice;
+        settings.speed = speed;
+    }
+    settings.plain_pointer = !ring;
+    super::bar::ring_wanted(ring);
+    settings.silent = silent;
+    set_silent(silent);
     if let Some(p) = provider {
         if !pasted.trim().is_empty() {
             let mut keys = store::load_keys();
@@ -2487,7 +2440,7 @@ numbers, no spaces) and paste it again.",
     if !with_env(|e| app::model_ready(e)) {
         show(
             "Saved. Windolive still needs a key: open Settings from its icon.",
-            Tone::Problem,
+            Phase::Problem,
         );
     } else {
         let label = hotkey_label();
@@ -2510,7 +2463,7 @@ numbers, no spaces) and paste it again.",
             Some(note) => format!("{how} {note}"),
             None => how,
         };
-        show(&how, Tone::Done);
+        show(&how, Phase::Done);
     }
     if lang_changed {
         // After this click is handled: the window is replaced, not edited.
@@ -2519,22 +2472,22 @@ numbers, no spaces) and paste it again.",
             let _ = PostMessageW(Some(main), WM_REBUILD_SETTINGS, WPARAM(0), LPARAM(0));
         }
     }
-    prepare_speech(true);
+    // In the background and silently: a bar line only if the person talks
+    // before it is ready.
+    prepare_speech(false);
     hide_later(9000);
 }
 
 /// The Settings window again, in the language just chosen (its words are
 /// set when it is made).
 fn rebuild_settings() {
-    let Some(font) = UI.with(|ui| ui.borrow().as_ref().map(|u| u.font)) else {
-        return;
-    };
     // SAFETY: our own module handle.
     let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
         return;
     };
+    let page = look::current_page();
     // Made outside the borrow: making it sends messages to its window proc.
-    let new = match settings_window(module.into(), font) {
+    let new = match look::create(module.into(), &version_label()) {
         Ok(new) => new,
         Err(e) => return log(&e),
     };
@@ -2549,6 +2502,8 @@ fn rebuild_settings() {
             let _ = DestroyWindow(old.window);
         }
     }
+    look::show_page(page);
+    super::cmdlog::relabel();
     tray(NIM_MODIFY, false);
 }
 
@@ -2557,9 +2512,29 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
 }
 
 fn settings_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(r) = look::handle(hwnd, msg, wparam, lparam) {
+        return r;
+    }
     let id = (wparam.0 & 0xffff) as i32;
     let code = ((wparam.0 >> 16) & 0xffff) as u32;
     match msg {
+        WM_COMMAND if look::is_echo(wparam) => LRESULT(0),
+        WM_COMMAND if id == ID_S_MODEL && code == CBN_SELCHANGE => {
+            UI.with(|ui| {
+                if let Some(ui) = ui.borrow().as_ref() {
+                    model_changed(&ui.settings);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_TOUR => {
+            super::tour::open(hotkey_label(), true);
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_CMDLOG => {
+            open_command_log();
+            LRESULT(0)
+        }
         WM_COMMAND if id == IDOK.0 => {
             save_settings();
             LRESULT(0)
@@ -2609,6 +2584,143 @@ fn settings_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
     }
 }
 
+/// The command log window, with what this session did so far.
+/// The main (hidden) window.
+fn main_window() -> HWND {
+    HWND(MAIN.get().copied().unwrap_or(0) as _)
+}
+
+/// WINDOLIVE_APP_SHOTS: pictures of every new window, as shown on this
+/// screen, into `dir`: Settings' sections, the control bar in each state,
+/// the welcome tour and the command log, in Arabic, then Settings in
+/// English. Each failure is logged and the rest still taken.
+fn take_shots(dir: &std::path::Path) {
+    use super::shots::{grab, pump, rect_of};
+    // SAFETY: WIC needs COM on this thread; already on is fine.
+    unsafe {
+        let _ =
+            windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let shot = |hwnd: Option<HWND>, margin: i32, name: &str| {
+        let Some(h) = hwnd else {
+            return log(&format!("shots: no window for {name}"));
+        };
+        pump(700);
+        match grab(rect_of(h, margin), &dir.join(format!("{name}.png"))) {
+            Ok(()) => log(&format!("shots: {name}.png")),
+            Err(e) => log(&e),
+        }
+    };
+    let settings_window = || UI.with(|ui| ui.borrow().as_ref().map(|u| u.settings.window));
+    let hide = |h: Option<HWND>| {
+        if let Some(h) = h {
+            // SAFETY: our own window.
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    };
+    for (lang, pages) in [(true, &[0usize, 1, 2, 3, 4][..]), (false, &[0, 3][..])] {
+        i18n::set_arabic(lang);
+        rebuild_settings();
+        show_settings();
+        let tag = if lang { "ar" } else { "en" };
+        for &p in pages {
+            look::show_page(p);
+            shot(settings_window(), 0, &format!("settings-{tag}-{p}"));
+        }
+        hide(settings_window());
+        if !lang {
+            break;
+        }
+        // The control bar in each state. A few samples for the log first.
+        for line in [
+            "you: افتح المفكرة واكتب مرحبا",
+            "task: Open Notepad and type hello",
+            "step 1: open notepad (done)",
+            "step 2: type مرحبا (done)",
+            "say: كتبت مرحبا في المفكرة.",
+        ] {
+            remember(line);
+        }
+        let bar = super::bar::window;
+        super::bar::state(|s| {
+            *s = barlogic::State {
+                live: true,
+                ..Default::default()
+            }
+        });
+        show(
+            "Live: I'm listening. Talk to me. (Ctrl+Space or Esc twice to end)",
+            Phase::Listening,
+        );
+        shot(bar(), 16, "bar-listening");
+        super::bar::state(|s| s.busy = true);
+        show("افتح المفكرة واكتب مرحبا", Phase::Thinking);
+        shot(bar(), 16, "bar-thinking");
+        // The ring follows the pointer while Windolive works.
+        // SAFETY: moves the pointer of this test desktop.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(420, 300);
+        }
+        show("Typing: مرحبا", Phase::Acting);
+        shot(bar(), 16, "bar-working");
+        let around = windows::Win32::Foundation::RECT {
+            left: 420 - 70,
+            top: 300 - 70,
+            right: 420 + 70,
+            bottom: 300 + 70,
+        };
+        pump(300);
+        if let Err(e) = grab(around, &dir.join("pointer-ring.png")) {
+            log(&e);
+        }
+        super::bar::state(|s| s.muted = true);
+        show(
+            "Microphone muted. Windolive does not hear you until you unmute it.",
+            Phase::Idle,
+        );
+        shot(bar(), 16, "bar-muted");
+        super::bar::state(|s| {
+            s.muted = false;
+            s.silent = true;
+        });
+        show("Working silently: answers appear here as text.", Phase::Listening);
+        shot(bar(), 16, "bar-silent");
+        super::bar::state(|s| *s = barlogic::State::default());
+        show("كتبت مرحبا في المفكرة.", Phase::Done);
+        shot(bar(), 16, "bar-done");
+        show(
+            "The model chosen in Settings is not available. Pick another one in Settings.",
+            Phase::Problem,
+        );
+        shot(bar(), 16, "bar-problem");
+        super::bar::hide();
+        // The welcome tour, every page.
+        for (setup, pages) in [(false, 0..5usize), (true, 4..5)] {
+            super::tour::open("Ctrl+Space", setup);
+            for p in pages {
+                super::tour::page(p);
+                let name = if setup {
+                    format!("tour-{p}-ready")
+                } else {
+                    format!("tour-{p}")
+                };
+                shot(super::tour::window(), 0, &name);
+            }
+            hide(super::tour::window());
+        }
+        super::cmdlog::open();
+        shot(super::cmdlog::window(), 0, "command-log");
+        hide(super::cmdlog::window());
+    }
+}
+
+fn open_command_log() {
+    super::cmdlog::open();
+}
+
 /// The memory file (the brain's data folder, `%USERPROFILE%\\.windolive`).
 fn memory_path() -> Option<std::path::PathBuf> {
     std::env::var_os("WINDOLIVE_DATA_DIR")
@@ -2646,20 +2758,20 @@ fn start_teach(name: String) {
     BUSY.store(true, Ordering::SeqCst);
     show(
         "Watching: do the job now. Press Esc twice when you are done.",
-        Tone::Working,
+        Phase::Thinking,
     );
     std::thread::spawn(move || {
         let result = super::teach::record(|n| {
             show(
                 &format!("Watching: {n} steps so far. Esc twice when done."),
-                Tone::Working,
+                Phase::Thinking,
             );
         });
         BUSY.store(false, Ordering::SeqCst);
         let events = match result {
             Ok(e) => e,
             Err(e) => {
-                show(&e, Tone::Problem);
+                show(&e, Phase::Problem);
                 hide_later_any(6000);
                 return;
             }
@@ -2673,7 +2785,7 @@ fn start_teach(name: String) {
         if steps.is_empty() {
             show(
                 "I did not see any clicks or typing, so nothing was saved.",
-                Tone::Problem,
+                Phase::Problem,
             );
             hide_later_any(6000);
             return;
@@ -2699,13 +2811,13 @@ fn start_teach(name: String) {
             ),
             MB_ICONQUESTION,
         ) {
-            show("Not saved.", Tone::Done);
+            show("Not saved.", Phase::Done);
             hide_later_any(3000);
             return;
         }
         match save_way(&name, &kept) {
-            Ok(()) => show(&format!("Saved \"{name}\". Ask me for it any time."), Tone::Done),
-            Err(e) => show(&format!("Could not save: {e}"), Tone::Problem),
+            Ok(()) => show(&format!("Saved \"{name}\". Ask me for it any time."), Phase::Done),
+            Err(e) => show(&format!("Could not save: {e}"), Phase::Problem),
         }
         hide_later_any(6000);
     });
@@ -2778,7 +2890,7 @@ fn start_update_checks() {
             let Some(python) = crate::brain::bundled_python(&exe) else {
                 log("update: no bundled brain, so no update check");
                 if asked {
-                    tell_update("This copy of Windolive cannot check for updates. Download new versions from the releases page.", Tone::Problem);
+                    tell_update("This copy of Windolive cannot check for updates. Download new versions from the releases page.", Phase::Problem);
                 }
                 continue;
             };
@@ -2803,7 +2915,7 @@ fn start_update_checks() {
                         }
                         if !BUSY.load(Ordering::SeqCst) {
                             UPDATE_TOLD.store(true, Ordering::SeqCst);
-                            tell_update(&update_ready_text(&v), Tone::Done);
+                            tell_update(&update_ready_text(&v), Phase::Done);
                         }
                     }
                 }
@@ -2812,7 +2924,7 @@ fn start_update_checks() {
                     if asked {
                         tell_update(
                             &format!("Windolive is up to date ({}).", env!("CARGO_PKG_VERSION")),
-                            Tone::Done,
+                            Phase::Done,
                         );
                     }
                 }
@@ -2821,14 +2933,14 @@ fn start_update_checks() {
                     if asked {
                         tell_update(
                             &format!("Windolive {v} did not start on this PC before, so it is not offered again. Wait for the next version."),
-                            Tone::Problem,
+                            Phase::Problem,
                         );
                     }
                 }
                 Err(e) => {
                     log(&format!("update: {e}"));
                     if asked {
-                        tell_update(&format!("Could not check for updates: {e}"), Tone::Problem);
+                        tell_update(&format!("Could not check for updates: {e}"), Phase::Problem);
                     }
                 }
             }
@@ -2886,12 +2998,12 @@ fn update_ready_text(v: &str) -> String {
 }
 
 /// A line about updates on the bar, unless a task is using it.
-fn tell_update(text: &str, tone: Tone) {
+fn tell_update(text: &str, phase: Phase) {
     if BUSY.load(Ordering::SeqCst) {
         log(&format!("update (not shown, a task is running): {text}"));
         return;
     }
-    show(text, tone);
+    show(text, phase);
     hide_later_any(15000);
 }
 
@@ -2900,7 +3012,7 @@ fn check_updates_now() {
     let Some(tx) = CHECK_NOW.get() else {
         show(
             "Update checks are off on this PC (WINDOLIVE_NO_UPDATE=1).",
-            Tone::Problem,
+            Phase::Problem,
         );
         hide_later(8000);
         return;
@@ -2908,6 +3020,6 @@ fn check_updates_now() {
     let _ = tx.send(());
     show(
         "Checking for updates. A new version is downloaded and checked before it is offered, which can take a few minutes.",
-        Tone::Working,
+        Phase::Thinking,
     );
 }

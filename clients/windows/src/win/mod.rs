@@ -4,7 +4,9 @@
 pub mod app;
 pub mod audio;
 pub mod ax;
+pub mod bar;
 pub mod capture;
+pub mod cmdlog;
 pub mod count;
 pub mod input;
 pub mod jpeg;
@@ -12,8 +14,12 @@ pub mod launch;
 pub mod monitor;
 pub mod probe;
 pub mod secrets;
+pub mod settings;
+pub mod shots;
 pub mod store;
 pub mod teach;
+pub mod tour;
+pub mod ui;
 pub mod update;
 
 use windolive_client_core::backend::Backends;

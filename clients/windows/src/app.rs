@@ -84,15 +84,9 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: true,
         url: "https://aistudio.google.com/apikey",
         models: &[
-            (
-                "gemini:gemini-4-carbon",
-                "Gemini 4 Carbon (recommended: plans the big jobs; Live does the quick ones)",
-            ),
-            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (faster, less careful)"),
-            (
-                "gemini:gemini-3.5-flash-lite",
-                "Gemini 3.5 Flash-Lite (fastest, cheapest, makes more mistakes)",
-            ),
+            ("gemini:gemini-4-carbon", "Gemini 4 Carbon (recommended)"),
+            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash"),
+            ("gemini:gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
         ],
     },
     Provider {
@@ -110,12 +104,9 @@ pub const PROVIDERS: [Provider; 5] = [
         models: &[
             (
                 "openrouter:anthropic/claude-sonnet-5.5",
-                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
+                "Claude Sonnet 5.5 (recommended)",
             ),
-            (
-                "openrouter:anthropic/claude-haiku-5.5",
-                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
-            ),
+            ("openrouter:anthropic/claude-haiku-5.5", "Claude Haiku 5.5"),
             ("openrouter:google/gemini-3.8-flash", "Gemini 3.8 Flash"),
         ],
     },
@@ -125,14 +116,8 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: false,
         url: "https://console.anthropic.com/settings/keys",
         models: &[
-            (
-                "anthropic:claude-sonnet-5-5",
-                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
-            ),
-            (
-                "anthropic:claude-haiku-5-5",
-                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
-            ),
+            ("anthropic:claude-sonnet-5-5", "Claude Sonnet 5.5 (recommended)"),
+            ("anthropic:claude-haiku-5-5", "Claude Haiku 5.5"),
         ],
     },
     Provider {
@@ -143,6 +128,78 @@ pub const PROVIDERS: [Provider; 5] = [
         models: &[("deepseek:deepseek-flash", "DeepSeek Flash (recommended)")],
     },
 ];
+
+/// Settings' line under the model box: what the chosen model is good at.
+/// The box itself holds only the model's name, so it is never cut off.
+pub fn model_note(spec: &str) -> &'static str {
+    match spec {
+        "gemini:gemini-4-carbon" => "Plans the big jobs carefully; Live does the quick ones.",
+        "gemini:gemini-3.8-flash" => "Faster, less careful.",
+        "gemini:gemini-3.5-flash-lite" => "Fastest and cheapest, makes more mistakes.",
+        "openai:gpt-6-luna" => "OpenAI's model for seeing the screen and acting.",
+        "openrouter:anthropic/claude-sonnet-5.5" | "anthropic:claude-sonnet-5-5" => {
+            "Sees the screen best, fewest mistakes."
+        }
+        "openrouter:anthropic/claude-haiku-5.5" | "anthropic:claude-haiku-5-5" => "Faster and cheaper, guesses more.",
+        "openrouter:google/gemini-3.8-flash" => "Google's fast model, through OpenRouter.",
+        "deepseek:deepseek-flash" => "DeepSeek's fast model.",
+        _ => "",
+    }
+}
+
+/// The voices Windolive can answer in, for the live model a key allows
+/// (`live_provider`): (saved value, label). Empty: no live model.
+pub fn voices(env: &dyn Fn(&str) -> Option<String>) -> &'static [(&'static str, &'static str)] {
+    match live_provider(env) {
+        Some(None) => &GEMINI_VOICES,
+        Some(Some(_)) => &OPENAI_VOICES,
+        None => &[],
+    }
+}
+
+/// Gemini Live's prebuilt voices (the first entry: the model's own default).
+pub const GEMINI_VOICES: [(&str, &str); 9] = [
+    ("", "Default voice"),
+    ("Kore", "Kore (firm, clear)"),
+    ("Puck", "Puck (upbeat)"),
+    ("Charon", "Charon (calm, informative)"),
+    ("Aoede", "Aoede (light, breezy)"),
+    ("Fenrir", "Fenrir (lively)"),
+    ("Leda", "Leda (young)"),
+    ("Orus", "Orus (firm, deep)"),
+    ("Zephyr", "Zephyr (bright)"),
+];
+
+/// OpenAI Realtime's voices.
+pub const OPENAI_VOICES: [(&str, &str); 7] = [
+    ("", "Default voice"),
+    ("marin", "Marin (natural)"),
+    ("cedar", "Cedar (warm, deep)"),
+    ("coral", "Coral (friendly)"),
+    ("sage", "Sage (calm)"),
+    ("verse", "Verse (expressive)"),
+    ("ash", "Ash (clear)"),
+];
+
+/// How fast Windolive talks: (saved value, label).
+pub const SPEEDS: [(&str, &str); 3] = [("slow", "Slower"), ("normal", "Normal"), ("fast", "Faster")];
+
+/// The brain's settings for Windolive's voice: the voice chosen in Settings
+/// when it belongs to the live model the keys allow, and the speaking speed.
+pub fn live_style(settings: &Settings, env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(v) = settings.voice.as_deref().filter(|v| !v.is_empty())
+        && voices(env).iter().any(|(id, _)| *id == v)
+    {
+        out.push(("WINDOLIVE_LIVE_VOICE".to_string(), v.to_string()));
+    }
+    if let Some(s) = settings.speed.as_deref().filter(|s| *s != "normal")
+        && SPEEDS.iter().any(|(id, _)| *id == s)
+    {
+        out.push(("WINDOLIVE_LIVE_SPEED".to_string(), s.to_string()));
+    }
+    out
+}
 
 /// The models tried after `spec` when it is gone, rate-limited or busy: the
 /// other models of its company, strongest first (`WINDOLIVE_PROVIDER_FALLBACKS`).
@@ -269,6 +326,16 @@ pub fn right_to_left(text: &str) -> bool {
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// Whether `text` is drawn right to left: Arabic first, or any Arabic in it
+/// while the app speaks Arabic ("Windolive هلا فيك" is an Arabic line).
+pub fn reads_right_to_left(text: &str, arabic_ui: bool) -> bool {
+    right_to_left(text)
+        || arabic_ui
+            && text
+                .chars()
+                .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF))
+}
+
 /// The first window's text: where the app lives and how to use it.
 pub fn welcome(hotkey: &str, live: bool) -> String {
     let talk = if hotkey.is_empty() {
@@ -291,21 +358,40 @@ there. {talk} Press Esc twice to stop a task at any time."
 pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option<String>) -> String {
     let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
     let have = if keys.get(provider.env).is_some() {
-        "A key is saved. Paste a new one to replace it."
+        KEY_HAVE[0]
     } else if set(provider.env) {
-        "Using the key from your Windows environment (setx). Paste one here to replace it."
+        KEY_HAVE[1]
     } else {
-        "No key yet. Click Get a key, copy it, and paste it above."
+        KEY_HAVE[2]
     };
     let all = merged(keys, env);
     let voice = if voice_ready(&all) {
-        "Voice is ready."
+        KEY_VOICE[0]
     } else if provider.voice {
-        "This key also turns on voice."
+        KEY_VOICE[1]
     } else {
-        "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)"
+        KEY_VOICE[2]
     };
     format!("{have} {voice}")
+}
+
+const KEY_HAVE: [&str; 3] = [
+    "A key is saved. Paste a new one to replace it.",
+    "Using the key from your Windows environment (setx). Paste one here to replace it.",
+    "No key yet. Click Get a key, copy it, and paste it above.",
+];
+const KEY_VOICE: [&str; 3] = [
+    "Voice is ready.",
+    "This key also turns on voice.",
+    "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)",
+];
+
+/// Every line [`key_status`] can say (Settings keeps room for the longest).
+pub fn key_status_texts() -> Vec<String> {
+    KEY_HAVE
+        .iter()
+        .flat_map(|h| KEY_VOICE.iter().map(move |v| format!("{h} {v}")))
+        .collect()
 }
 
 /// A warning when `key` clearly belongs to another company than
@@ -466,10 +552,16 @@ impl MicGate {
 }
 
 /// The shortcut's two ways of talking, as Settings lists them.
-pub const TALK_CHOICES: [(&str, &str); 2] = [
-    ("live", "Live conversation: press once, talk, press again to end"),
-    ("hold", "Push to talk: hold the shortcut while you speak"),
-];
+pub const TALK_CHOICES: [(&str, &str); 2] = [("live", "Live conversation"), ("hold", "Push to talk")];
+
+/// Settings' line under "How to talk".
+pub const TALK_NOTE: &str = "Live conversation: press the shortcut once and just talk; Windolive answers out loud \
+and you can cut in. Push to talk: hold the shortcut while you speak, or tap it, talk, and tap it again.";
+
+/// Settings' line under the voice box, with a live model and without one.
+pub const VOICE_NOTE: &str = "The voice Windolive answers with in a live conversation.";
+pub const NO_VOICE_CHOICE: &str =
+    "Windolive talks back in a live conversation, which needs a Gemini or OpenAI key (Gemini's is free).";
 
 /// How the shortcut works now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -584,8 +676,9 @@ pub const NO_VOICE: &str = "To talk out loud, add a free Gemini key in Settings 
 
 /// Settings' check box: may Windolive use the mouse and keyboard. Off, it
 /// only shows each step it would take.
-pub const DRIVE_CHECK: &str = "Let Windolive click and type for me. It asks before risky steps (sending, \
-deleting, paying). Off: it only shows the steps.";
+pub const DRIVE_TITLE: &str = "Let Windolive click and type for me";
+pub const DRIVE_NOTE: &str =
+    "It asks before risky steps (sending, deleting, paying). Off: it only shows the steps it would take.";
 
 /// `~/.windolive/app.json`: the app's own settings (never a key).
 pub fn settings_path(home: &Path) -> PathBuf {
@@ -594,7 +687,7 @@ pub fn settings_path(home: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    /// None until the person saved Settings ([`DRIVE_CHECK`]).
+    /// None until the person saved Settings ([`DRIVE_TITLE`]).
     #[serde(default)]
     pub drive: Option<bool>,
     /// The talk shortcut's label (one of [`HOTKEYS`]); None: the first.
@@ -620,6 +713,25 @@ pub struct Settings {
     /// The app's language ([`crate::i18n::LANGUAGES`]); None: as Windows.
     #[serde(default)]
     pub lang: Option<String>,
+    /// Windolive's voice in Live ([`voices`]); None or "": the model's own.
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// How fast it talks ([`SPEEDS`]); None: normal.
+    #[serde(default)]
+    pub speed: Option<String>,
+    /// No colored ring around the pointer while Windolive works (on by default).
+    #[serde(default)]
+    pub plain_pointer: bool,
+    /// Windolive works silently: its answers are text on the bar, its voice
+    /// is not played (Settings, or the bar's speaker button).
+    #[serde(default)]
+    pub silent: bool,
+    /// The welcome tour was seen (or skipped) once.
+    #[serde(default)]
+    pub toured: bool,
+    /// Where the person dragged the control bar (screen pixels).
+    #[serde(default)]
+    pub bar_at: Option<(i32, i32)>,
     /// The anonymous version count ([`COUNT_CHECK`]): None until the person
     /// answered, so nothing is sent before a yes.
     #[serde(default)]
@@ -907,6 +1019,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arabic_lines_read_right_to_left() {
+        assert!(reads_right_to_left("مرحبا Windolive", false));
+        assert!(!reads_right_to_left("Windolive هلا فيك", false));
+        assert!(reads_right_to_left("Windolive هلا فيك", true));
+        assert!(!reads_right_to_left("Ctrl+Space", true));
+    }
+
+    #[test]
     fn the_live_bar_says_when_real_control_is_off() {
         let on = live_bar("Ctrl+Space", true);
         assert!(!on.contains("Preview"), "{on}");
@@ -1097,6 +1217,12 @@ mod tests {
             careful: true,
             split_brain: true,
             lang: Some("ar".into()),
+            voice: Some("Kore".into()),
+            speed: Some("fast".into()),
+            plain_pointer: true,
+            silent: true,
+            toured: true,
+            bar_at: Some((10, -20)),
             count: Some(true),
         }
         .save(&path)
@@ -1105,6 +1231,9 @@ mod tests {
         assert_eq!(back.drive, Some(true));
         assert_eq!(back.hotkey.as_deref(), Some("F9"));
         assert!(back.welcomed);
+        assert_eq!(back.voice.as_deref(), Some("Kore"));
+        assert_eq!(back.bar_at, Some((10, -20)));
+        assert!(back.toured && back.plain_pointer && back.silent);
         assert_eq!(back.count, Some(true));
         // A file from 0.4.0 (drive only) still loads.
         std::fs::write(&path, r#"{"drive":false}"#).unwrap();
@@ -1251,6 +1380,45 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn model_names_are_short_and_every_model_has_a_note() {
+        for p in PROVIDERS {
+            for (spec, name) in p.models {
+                assert!(name.len() <= 34, "{name} is too long for the model box");
+                assert!(!model_note(spec).is_empty(), "{spec} has no note");
+            }
+        }
+    }
+
+    #[test]
+    fn voice_and_speed_go_to_the_brain() {
+        let gemini = env(&[("GEMINI_API_KEY", "AIza-x")]);
+        let openai = env(&[("OPENAI_API_KEY", "sk-x")]);
+        let claude = env(&[("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        assert_eq!(voices(&gemini)[1].0, "Kore");
+        assert_eq!(voices(&openai)[1].0, "marin");
+        assert!(voices(&claude).is_empty(), "no live model, no voice to pick");
+        let s = Settings {
+            voice: Some("Kore".into()),
+            speed: Some("fast".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            live_style(&s, &gemini),
+            vec![
+                ("WINDOLIVE_LIVE_VOICE".to_string(), "Kore".to_string()),
+                ("WINDOLIVE_LIVE_SPEED".to_string(), "fast".to_string())
+            ]
+        );
+        // A Gemini voice saved, then only an OpenAI key: the voice is left out.
+        assert_eq!(live_style(&s, &openai).len(), 1);
+        let normal = Settings {
+            speed: Some("normal".into()),
+            ..Default::default()
+        };
+        assert!(live_style(&normal, &gemini).is_empty());
     }
 
     #[test]

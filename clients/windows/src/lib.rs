@@ -22,12 +22,15 @@
 
 pub mod app;
 pub mod background;
+pub mod bar;
 pub mod brain;
+pub mod cmdlog;
 pub mod frame;
 pub mod hooks;
 pub mod i18n;
 pub mod keys;
 pub mod launch;
+pub mod paint;
 pub mod stop;
 pub mod teach;
 pub mod uia;

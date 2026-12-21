@@ -134,6 +134,22 @@ jobs:
             echo "== $t"
             e2e --exact "$t" --test-threads=1 --nocapture
           done
+      - name: Pictures of the app's windows (Settings, control bar, tour, command log) for review
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        # The app takes them from the runner's screen and exits. Printed as
+        # base64 so they can be read from the log; nothing is uploaded.
+        run: |
+          rustup run "$RUST_TOOLCHAIN" cargo build --locked --manifest-path clients/Cargo.toml -p windolive-windows --bin windolive-app
+          shots="$RUNNER_TEMP/shots"
+          WINDOLIVE_APP_SHOTS="$shots" clients/target/debug/windolive-app.exe
+          grep -a "shots" "$LOCALAPPDATA/Windolive/app.log" || true
+          for f in "$shots"/*.png; do
+            echo "=== PNG $(basename "$f")"
+            base64 -w 0 "$f"
+            echo
+            echo "=== END"
+          done
 
 
   gitleaks:

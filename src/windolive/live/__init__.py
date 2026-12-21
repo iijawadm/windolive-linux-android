@@ -25,6 +25,7 @@ __all__ = [
     "match_ax",
     "make_backend",
     "fallbacks",
+    "style",
     "DEFAULT_LIVE",
 ]
 
@@ -65,3 +66,33 @@ def fallbacks(spec: str | None) -> tuple[str, ...]:
     """Specs to try, in order, after `spec` fails to connect."""
     vendor, model = split_spec(spec or DEFAULT_LIVE)
     return FALLBACKS.get((LIVE_VENDORS.get(vendor, ""), model), ())
+
+
+# Speaking speed as OpenAI Realtime takes it (0.25-1.5, 1 = normal).
+OPENAI_SPEEDS = {"slow": 0.85, "fast": 1.2}
+# The other live models have no speed setting: they are asked in words.
+PACE_NOTES = {
+    "slow": "\n\nSpeak a little slower than usual, calmly and clearly.",
+    "fast": "\n\nSpeak a little faster than usual and keep replies brief.",
+}
+# The backends that take a prebuilt voice name.
+VOICED = {"gemini", "interactions", "openai"}
+
+
+def style(spec: str | None, voice: str = "", speed: str = "") -> tuple[dict, str]:
+    """What `spec`'s backend takes of the app's voice and speed settings:
+    (keyword arguments for `make_backend`, a note for the end of the prompt).
+    A setting a backend cannot take is left out, never an error."""
+    vendor, _ = split_spec(spec or DEFAULT_LIVE)
+    mod = LIVE_VENDORS.get(vendor, "")
+    kw: dict = {}
+    voice = (voice or "").strip()
+    speed = (speed or "").strip().lower()
+    if voice and mod in VOICED:
+        kw["voice"] = voice[:64]
+    note = ""
+    if mod == "openai" and speed in OPENAI_SPEEDS:
+        kw["speed"] = OPENAI_SPEEDS[speed]
+    elif speed in PACE_NOTES:
+        note = PACE_NOTES[speed]
+    return kw, note
