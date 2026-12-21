@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint, GetLayout, HFONT,
-    InvalidateRect, LAYOUT_BITMAPORIENTATIONPRESERVED, LAYOUT_RTL, PAINTSTRUCT, SRCCOPY, SetLayout,
+    BeginPaint, BitBlt, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint, GetLayout,
+    HFONT, InvalidateRect, LAYOUT_BITMAPORIENTATIONPRESERVED, LAYOUT_RTL, PAINTSTRUCT, SRCCOPY, SetLayout,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE};
@@ -461,8 +461,27 @@ fn paint(h: HWND) {
                 );
                 SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(layout));
             }
+            // Text is drawn on an unmirrored DC at mirrored places: GDI text
+            // on a mirrored DC came out as a mirror image (seen on Windows).
+            let layout = GetLayout(dc);
+            let mirror = layout & LAYOUT_RTL.0 != 0;
+            if mirror {
+                SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(0));
+            }
+            let at = |r: RECT| {
+                if mirror {
+                    RECT {
+                        left: w - r.right,
+                        right: w - r.left,
+                        ..r
+                    }
+                } else {
+                    r
+                }
+            };
+            let start = if mirror { DT_RIGHT } else { DT_LEFT };
             for (text, r, font, ink) in texts {
-                ui::text(dc, font, &text, r, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui::text(dc, font, &text, at(r), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             let (title, body) = words(t.page, &t.hotkey, t.setup);
             let left = px(44.0);
@@ -473,28 +492,28 @@ fn paint(h: HWND) {
                 dc,
                 t.title,
                 &title,
-                RECT {
+                at(RECT {
                     left,
                     top: ty,
                     right,
                     bottom: ty + th,
-                },
+                }),
                 color::INK,
-                DT_LEFT | ui::WRAP,
+                start | ui::WRAP,
             );
             let by = ty + th + px(12.0);
             ui::text(
                 dc,
                 t.body,
                 &body,
-                RECT {
+                at(RECT {
                     left,
                     top: by,
                     right,
                     bottom: t.height - px(90.0),
-                },
+                }),
                 color::MUTED,
-                DT_LEFT | ui::WRAP,
+                start | ui::WRAP,
             );
             let last = t.page + 1 == PAGES;
             for (s, r) in spots(t, w) {
@@ -506,8 +525,9 @@ fn paint(h: HWND) {
                     Spot::Next => (tr("Next"), Rgba::rgb(255, 255, 255)),
                     Spot::Skip => (tr("Skip"), color::MUTED),
                 };
-                ui::text(dc, t.button, &label, r, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui::text(dc, t.button, &label, at(r), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
+            SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(layout));
             let _ = EndPaint(h, &ps);
         }
     });
