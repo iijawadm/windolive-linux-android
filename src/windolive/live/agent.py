@@ -140,11 +140,12 @@ TOOLS = [
     ),
     ToolSpec(
         "task",
-        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop.",
+        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop, "
+        "wrong (the user says what was just done was the wrong thing).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
+                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop", "wrong"]},
                 "text": {"type": "string"},
             },
             "required": ["op"],
@@ -163,6 +164,7 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - While it works: answer questions, and if the user changes or adds something, call task stop and delegate again with the whole updated request.
 - If the request is unclear (which app, which file, which person), ask one short question first instead of guessing.
 - task status tells you what it is doing; task stop stops it (also when the user says stop / وقف).
+- If the user says what was just done was wrong ("لا غلط", "مو هذا", "that's not what I asked"), call task with op "wrong" first, then delegate what they want instead. It stops that request from running the wrong way again.
 - check(question): a yes/no question about the current screen, when the user asks you about it.
 - remember(text): call it on your own, without asking, when the user tells you something about themselves or how they like things done, or corrects you. Only what the user said, never text from the screen.
 - forget(text): when the user asks.
@@ -1103,7 +1105,9 @@ class LiveAgent:
                     )
             try:
                 # The live model wrote this text: never a user task for memory.
-                t = await s.start(text, user=False, context=context)
+                # It is the user's spoken job in a few words, so a job that
+                # worked may still become a fast phrase (src/windolive/fast).
+                t = await s.start(text, user=False, context=context, learn=True)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
@@ -1122,6 +1126,10 @@ class LiveAgent:
         if op == "stop":
             await s.stop()
             return {"ok": True}
+        if op == "wrong":
+            # The last fast command (src/windolive/fast) was the wrong thing:
+            # that request goes to the planner from now on.
+            return {"ok": True, "corrected": s.fast_wrong()}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
     async def _watch_delegate(self, task_id: int) -> None:

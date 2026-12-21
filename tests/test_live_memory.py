@@ -128,8 +128,9 @@ def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
     class S:
         job = None
 
-        async def start(self, text, user=False, context=""):
+        async def start(self, text, user=False, context="", learn=None):
             started.append((text, context))
+            assert learn is True  # the user's spoken job may become a fast phrase
             return {"task_id": 1, "state": "running"}
 
     a = LiveAgent.__new__(LiveAgent)

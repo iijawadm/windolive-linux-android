@@ -167,7 +167,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | fast
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -176,6 +176,8 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    lines: tuple[str, ...] = ()  # fast: ready command lines (src/windolive/fast)
+    label: str = ""  # fast: what it does, for the user ("رفع الصوت")
 
 
 def _quoted(s: str) -> str | None:
@@ -386,6 +388,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "fast":
+        if not intent.lines:
+            raise InstantError("nothing to run")
+        return list(intent.lines)
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

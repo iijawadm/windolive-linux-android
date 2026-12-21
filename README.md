@@ -165,6 +165,8 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 | **Brain** (`src/windolive`) | Python | Planner, decision model, safety gate, tasks, speech-to-text, MCP server |
 | **Client** (`clients/windows`) | Rust | Screen capture, UI Automation tree, input, Esc-twice hooks, consent |
 
+**Fast commands.** The jobs most people ask for (show the desktop, volume up or down, mute, a screenshot, open YouTube, WhatsApp, Settings or Downloads, search Google or YouTube, close or switch a window, copy and paste...) run at once, with no model call: the brain recognizes them on your PC in Arabic (Saudi, Gulf, Egyptian, Levantine, standard) and English, from a built-in phrase set (`src/windolive/fast`). A request that is not clearly one of them (two jobs, a question, a "don't", an app it does not know, a phrase two commands fit) goes to the planner as before. They run through the same safety gate and mode as any other step. With Memory on, a request the planner did with only open-and-shortcut steps becomes fast next time, and saying "لا، غلط" / "no, that's wrong" right after a fast command sends that request to the planner from then on. Check a phrase with `windolive fast test "ورني سطح المكتب"`; `windolive fast list` and `windolive fast forget` show and clear what it learned.
+
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
 
 ## Use any model
@@ -267,6 +269,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **أسرع:** يقرأ أزرار البرنامج اللي قدامك مباشرة من ويندوز بدال ما يخمّن من صورة الشاشة، ويفتح البرامج والروابط والمجلدات على طول، ويتأكد بس بعد الخطوات المهمة (الإرسال والحفظ والفتح)، مو بعد كل ضغطة.
 - **يتذكّر ويتعلّم:** قل له "تذكّر: استخدم كروم مو إيدج" أو صحّح له غلطة مرة وحدة، ويتذكرها في كل مرة بعدها. ولما تخلص مهمة صح قل له "احفظ الطريقة". أو اختر **Teach a job** من الأيقونة وسوّ المهمة بنفسك مرة وهو يتفرّج، وما يسجّل أبداً اللي تكتبه في خانة كلمة السر. وكل اللي يتذكره في ملف واحد صغير تفتحه وتعدّله من الأيقونة.
 - **يحدّث نفسه بأمان:** ما ينزّل نسخة جديدة إلا إذا كانت موقّعة بمفتاح WINDOLIVE، ويحتفظ بنسخة موقّعة من نسختك الحالية، ويثبّت بضغطة وحدة. وإذا النسخة الجديدة ما اشتغلت يرجع للقديمة لحاله.
+- **أوامر سريعة:** الأشياء اللي يطلبها أغلب الناس ("ورّيني سطح المكتب"، "ارفع الصوت"، "اكتم الصوت"، "خذ سكرين شوت"، "افتح اليوتيوب"، "افتح الواتس"، "ابحث عن ... في يوتيوب"، "سكّر النافذة"...) تنفذ فوراً بدون ما ينتظر النموذج، ويفهمها باللهجة السعودية والخليجية والمصرية والشامية والفصحى والإنجليزي. إذا الطلب مو واضح أنه أمر واحد (مهمتين، سؤال، "لا تسوي"، برنامج ما يعرفه) يعطيه للنموذج مثل قبل.
+- **يتعلّم من استخدامك:** الطلب اللي ينفذه النموذج صح بخطوات بسيطة (فتح برنامج أو رابط أو اختصار) يصير سريع المرة الجاية. وإذا نفّذ أمر سريع غلط قل له "لا غلط" على طول، وما يعيده بنفس الطريقة أبداً.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
