@@ -86,12 +86,34 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// Minimize, maximize, restore, bring forward, close or snap a window by
+    /// name; "" is the one in front. Posts no input events, but it acts.
+    Window {
+        action: String,
+        name: String,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
     },
 }
 
+/// What `window` can do to a window.
+pub const WINDOW_ACTIONS: [&str; 13] = [
+    "minimize",
+    "maximize",
+    "restore",
+    "front",
+    "close",
+    "left",
+    "right",
+    "desktop",
+    "restore_all",
+    "sort_date",
+    "sort_name",
+    "sort_size",
+    "sort_type",
+];
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
 pub const MAX_OPEN_CHARS: usize = 200;
@@ -335,6 +357,24 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "window" => {
+            let (action, name) = quoted
+                .trim()
+                .split_once(char::is_whitespace)
+                .unwrap_or((quoted.trim(), ""));
+            let action = action.to_ascii_lowercase();
+            if !WINDOW_ACTIONS.contains(&action.as_str()) {
+                return Err(format!("unknown window action {action:?}"));
+            }
+            let name = unquote(name)?;
+            if name.chars().count() > MAX_OPEN_CHARS || name.chars().any(char::is_control) {
+                return Err("bad window name".into());
+            }
+            Line::Window {
+                action,
+                name: name.trim().to_string(),
+            }
+        }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -462,6 +502,28 @@ mod tests {
         ] {
             assert_eq!(parse(line).unwrap(), Line::Type { text: text.into() }, "{line}");
         }
+    }
+
+    #[test]
+    fn parses_window() {
+        let w = |action: &str, name: &str| {
+            Ok(Line::Window {
+                action: action.into(),
+                name: name.into(),
+            })
+        };
+        assert_eq!(parse(r#"window minimize "Downloads""#), w("minimize", "Downloads"));
+        assert_eq!(parse("window Maximize"), w("maximize", ""));
+        assert_eq!(parse(r#"window sort_date "التنزيلات""#), w("sort_date", "التنزيلات"));
+        for bad in [
+            "window",
+            "window explode",
+            "window close \"a\nb\"",
+            "window close \"open",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert!(parse("window desktop").unwrap().posts_input(), "the mode gate applies");
     }
 
     #[test]

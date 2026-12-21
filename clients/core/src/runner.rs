@@ -582,6 +582,13 @@ pub fn describe_line(line: &str) -> String {
         "release" => format!("let go of {rest}"),
         "wait" => format!("wait {rest} ms"),
         "open" => format!("open {rest}"),
+        "window" => format!(
+            "{} window {}",
+            nums.first().unwrap_or(&"change"),
+            rest.split_once(' ').map_or("", |(_, n)| n)
+        )
+        .trim_end()
+        .to_string(),
         "focus" => format!("focus element {rest}"),
         "say" => format!("say {rest}"),
         "done" => format!("finish: {rest}"),

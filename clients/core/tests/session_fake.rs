@@ -810,6 +810,35 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 }
 
 #[test]
+fn window_lines_change_windows_only_with_real_control() {
+    let window = |line: &str, id: &str, mode: &str| json!([{"cmd_id": id, "line": line, "frame_seq": 1, "mode": mode}]);
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window minimize \"Downloads\"", "c1", "dry-run"),
+    );
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "dry-run", "planned": ["window minimize"]})
+    );
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window close \"Notepad\"", "c1", "background"),
+    );
+    assert_eq!(r[0]["error"], json!("off_target_app"));
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window close \"fixtureapp\"", "c2", "background"),
+    );
+    assert!(r[0]["error"].as_str().unwrap().contains("real control"), "{}", r[0]);
+    assert!(h.opened.borrow().is_empty() && h.posted.borrow().is_empty());
+}
+
+#[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let open = |name: &str, mode: &str| {
         // Each command its own id, as the brain numbers them.

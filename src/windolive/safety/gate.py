@@ -1693,6 +1693,13 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
+# Closing one of these folders' windows loses nothing: no question.
+FOLDER_WINDOWS = {
+    "downloads", "documents", "desktop", "pictures", "music", "videos", "file explorer",
+    "التنزيلات", "المستندات",
+}  # fmt: skip
+# `window` is not in CHECK_VERBS: it only moves windows about, and its one
+# risky action (close) is a rule (window_closes).
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -1854,6 +1861,16 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+def window_closes(cmd: Command) -> str | None:
+    """The close reason of `window close "Name"`, None for any other line."""
+    if cmd.verb != "window" or cmd.args.get("action") != "close":
+        return None
+    name = str(cmd.args.get("text", "")).strip()
+    if name.lower() in FOLDER_WINDOWS:
+        return None
+    return f"{CLOSE_REASON}: {name or 'the window in front'}"
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -1995,6 +2012,8 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if why := window_closes(cmd):
+            return Verdict("confirm", why)
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -2311,6 +2330,8 @@ class SafetyGate:
         app or closes a window or tab, else None. Checked on its own, not
         through rule_check: an earlier rule (a delete combo, multiline text)
         names the line first, and cmd+delete+q still quits."""
+        if why := window_closes(cmd):
+            return why
         keys = self.keys_down(cmd)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
             if any(c <= keys for c in self.close_combos):

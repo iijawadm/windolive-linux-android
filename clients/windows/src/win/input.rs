@@ -339,6 +339,11 @@ impl Input for WinInput {
         super::launch::open(target)
     }
 
+    fn window(&mut self, action: &str, name: &str) -> Result<&'static str, String> {
+        let action = crate::launch::WindowAction::parse(action).ok_or("bad_command: unknown window action")?;
+        super::window::run(action, name)
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],

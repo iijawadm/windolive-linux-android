@@ -41,6 +41,8 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # `open` was taken by the OS but no window came yet (observed.via "open-starting").
+    opened_starting: bool = False
 
 
 class Executor:
@@ -65,6 +67,9 @@ class Executor:
         if cmd.verb == "open" and self.live:
             # Opening apps and folders is done by the Windolive app client.
             res.error = "open needs the Windolive app client"
+            return res
+        if cmd.verb == "window" and self.live:
+            res.error = "window needs the Windolive app client"
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Windolive app client"

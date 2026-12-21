@@ -11,6 +11,9 @@ One command per line; a line is executed as soon as its newline arrives.
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
                                        folder; the client resolves the name)
+    window minimize "Downloads"       (minimize, maximize, restore, front,
+                                       close, left or right; no name is the
+                                       window in front; the client finds it)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -63,6 +66,7 @@ VERBS = {
     "point",
     "focus",
     "open",
+    "window",
     "ink",
     "copy",
 } | INK_VERBS
@@ -85,7 +89,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "window", "copy"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
@@ -108,6 +112,26 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+# `window ACTION ["Name"]`: what the title bar buttons and Snap do.
+# desktop and restore_all are about every window and take no name; the sorts
+# are about an open folder.
+WINDOW_ACTIONS = (
+    "minimize", "maximize", "restore", "front", "close", "left", "right",
+    "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
+)  # fmt: skip
+_WINDOW_ALIASES = {
+    "min": "minimize",
+    "minimise": "minimize",
+    "hide": "minimize",
+    "max": "maximize",
+    "maximise": "maximize",
+    "focus": "front",
+    "activate": "front",
+    "show": "front",
+    "unminimize": "restore",
+    "snap_left": "left",
+    "snap_right": "right",
+}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
@@ -354,6 +378,24 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
+    """`window minimize "Downloads"`, `window maximize`."""
+    m = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
+    action = _WINDOW_ALIASES.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+    if action not in WINDOW_ACTIONS:
+        if verb_word[0].isupper():
+            return None  # "Window is open" is prose
+        return Rejected(raw=raw, reason=f"window needs one of: {', '.join(WINDOW_ACTIONS)}", index=index)
+    tail = m.group(2).strip()
+    name = "" if _unterminated_quote(tail) else _unquote(tail).strip()
+    if (tail and not name) or len(name) > MAX_OPEN_CHARS or (name and not name.isprintable()):
+        return Rejected(
+            raw=raw, reason=f"window {action} takes one quoted name (1-{MAX_OPEN_CHARS} chars)", index=index
+        )
+    line = f"window {action}" + (f" {quote(name)}" if name else "")
+    return Command("window", {"action": action, "text": name}, line, index, source=raw if raw != line else None)
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -410,6 +452,9 @@ def parse_line(
         if label is None:
             return bad('point X Y takes an optional quoted label: point X Y "label"')
         return Command("point_at", {"x": xy[0], "y": xy[1], "label": label}, raw, index)
+
+    if verb == "window":
+        return _window_line(verb_word, rest, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)

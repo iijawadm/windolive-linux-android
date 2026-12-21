@@ -64,6 +64,12 @@ pub trait Input {
     fn open(&mut self, _target: &str) -> Result<&'static str, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
+    /// `window ACTION "name"` (`lines::WINDOW_ACTIONS`): change a window the
+    /// way its title bar buttons do, and check that it changed. "" is the
+    /// window in front. Returns the `observed.via` value.
+    fn window(&mut self, _action: &str, _name: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot change windows yet".into())
+    }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(

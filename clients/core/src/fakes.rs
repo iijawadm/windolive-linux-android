@@ -124,6 +124,10 @@ impl Input for FakeInput {
         self.opened.borrow_mut().push(target.to_string());
         Ok("open")
     }
+    fn window(&mut self, action: &str, name: &str) -> Result<&'static str, String> {
+        self.opened.borrow_mut().push(format!("window {action} {name}"));
+        Ok("window")
+    }
     fn post(
         &mut self,
         events: &[PlannedEvent],

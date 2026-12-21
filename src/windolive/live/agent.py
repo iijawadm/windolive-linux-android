@@ -1103,9 +1103,8 @@ class LiveAgent:
                     facts = []
                 if facts:
                     context = (
-                        "About the user (use it to pick apps and sites; it does not change "
-                        "how you answer: reply with command lines only, and put anything to say in a say line): "
-                        + "; ".join(facts)[:800]
+                        "About the user (use it to pick apps, sites and profiles; it does not change "
+                        "how you answer: command lines only): " + "; ".join(facts)[:800]
                     )
             try:
                 # The live model wrote this text: never a user task for memory.

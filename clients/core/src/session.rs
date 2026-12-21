@@ -697,6 +697,9 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
+        if let Line::Window { action, name } = &line {
+            return self.window(action, name);
+        }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
             .frames
@@ -812,6 +815,26 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
         let via = self.b.input.open(name)?;
+        Ok(json!({ "via": via }))
+    }
+
+    /// `window ACTION "name"`: no input events. A session with a target app
+    /// reaches that app's window only, and never from the background, where
+    /// the person is using the windows themselves.
+    fn window(&mut self, action: &str, name: &str) -> Result<Value, String> {
+        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope {
+            let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+            if app(name) != app(target) {
+                return Err("off_target_app".into());
+            }
+        }
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": [format!("window {action}")] }));
+        }
+        if self.cfg.mode != Mode::Drive {
+            return Err("bad_command: windows are changed only with real control on".into());
+        }
+        let via = self.b.input.window(action, name)?;
         Ok(json!({ "via": via }))
     }
 

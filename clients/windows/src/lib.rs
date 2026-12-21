@@ -30,6 +30,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod keys;
 pub mod launch;
+pub mod names;
 pub mod paint;
 pub mod stop;
 pub mod teach;

@@ -503,6 +503,128 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
     assert!(b.input.held().is_empty(), "nothing stays held");
 }
 
+/// `window ...` and `open ...` for real, by name: what a person asks for in
+/// words happens to the right window, and is checked to have happened.
+#[test]
+fn windows_are_changed_by_name_and_checked() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, IsWindow, IsZoomed};
+    use windows::core::w;
+
+    win::init().unwrap();
+    let _fx = fixture();
+    let mut b = win::backends(None, false).unwrap();
+    // SAFETY: finds and reads the fixture's own top-level window.
+    let main = unsafe { FindWindowW(w!("WindoliveFixture"), None) }.expect("the fixture window");
+    let iconic = || unsafe { IsIconic(main) }.as_bool();
+    let zoomed = || unsafe { IsZoomed(main) }.as_bool();
+    let name = "windolive-fixture";
+    let mut run = |action: &str, name: &str| {
+        let since = Instant::now();
+        let r = b.input.window(action, name);
+        eprintln!("window {action} {name:?}: {r:?} in {} ms", since.elapsed().as_millis());
+        r
+    };
+    run("minimize", name).unwrap();
+    assert!(iconic());
+    // Found while minimized too, which 0.9.6 did not.
+    run("front", name).unwrap();
+    assert!(!iconic());
+    run("maximize", name).unwrap();
+    assert!(zoomed());
+    run("restore", name).unwrap();
+    assert!(!zoomed() && !iconic());
+    run("left", name).unwrap();
+    run("desktop", "").unwrap();
+    assert!(iconic(), "the desktop shows");
+    run("desktop", "").unwrap();
+    assert!(iconic(), "asking twice does not bring the windows back");
+    assert!(
+        run("minimize", "No Such App")
+            .unwrap_err()
+            .starts_with("window_not_found")
+    );
+    run("front", name).unwrap();
+    run("close", name).unwrap();
+    assert!(!unsafe { IsWindow(Some(main)) }.as_bool(), "it closed");
+}
+
+/// A folder by name: opened, found again instead of opened twice, sorted,
+/// minimized and closed.
+#[test]
+fn a_folder_is_opened_sorted_minimized_and_closed_by_name() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let folders = || {
+        win::window::list()
+            .into_iter()
+            .filter(|(_, w)| w.folder)
+            .collect::<Vec<_>>()
+    };
+    let before = folders().len();
+    let since = Instant::now();
+    let via = b.input.open("Downloads").unwrap();
+    eprintln!("open Downloads: {via} in {} ms", since.elapsed().as_millis());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while folders().len() == before {
+        assert!(Instant::now() < deadline, "no folder window: {:?}", win::window::list());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    eprintln!("folder windows: {:?}", folders());
+    assert_eq!(
+        b.input.open("التنزيلات").unwrap(),
+        "open-switch",
+        "shown, not opened twice"
+    );
+    assert_eq!(folders().len(), before + 1);
+    for order in ["sort_name", "sort_date"] {
+        let since = Instant::now();
+        assert_eq!(b.input.window(order, "Downloads").unwrap(), "window-sort");
+        eprintln!("{order}: {} ms", since.elapsed().as_millis());
+    }
+    b.input.window("minimize", "Downloads").unwrap();
+    assert!(folders().iter().any(|(_, w)| w.minimized));
+    b.input.window("close", "Downloads").unwrap();
+    assert_eq!(folders().len(), before);
+}
+
+/// Installed apps are listed the way Windows lists them, Store apps too, and
+/// no shell is among them.
+#[test]
+fn installed_apps_are_listed_without_shells() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let since = Instant::now();
+    let (apps, _) = win::launch::apps(true);
+    eprintln!("{} apps in {} ms", apps.len(), since.elapsed().as_millis());
+    let store: Vec<_> = apps
+        .iter()
+        .filter(|(_, t)| t.to_string().starts_with("shell:AppsFolder"))
+        .map(|(n, _)| n.clone())
+        .collect();
+    eprintln!("from the apps folder: {store:?}");
+    assert!(store.len() > 3, "the apps folder was read");
+    assert!(
+        !store.iter().any(|n| n.contains("PowerShell") || n == "Command Prompt"),
+        "{store:?}"
+    );
+    eprintln!("taskbar: {:?}", win::shell::taskbar());
+    let mut b = win::backends(None, false).unwrap();
+    let e = b.input.open("Definitely Not Installed").unwrap_err();
+    assert!(e.starts_with("open_not_found"), "{e}");
+    for shell in ["cmd", "PowerShell", "Terminal"] {
+        assert!(b.input.open(shell).unwrap_err().starts_with("denied"), "{shell}");
+    }
+}
+
 /// Windows can take the low-level hooks off without a word. Input they miss
 /// is noticed, reported as the user's, and the hooks come back.
 #[test]

@@ -1298,8 +1298,14 @@ class Session:
                 self.planning = b
                 try:
                     if routine is None:
-                        extra = self.task_context.get(t.id, "")
-                        result = await b.run(f"{t.title}\n\n{extra}" if extra else t.title)
+                        if extra := self.task_context.get(t.id, ""):
+                            # What is known about the user is a hint, never
+                            # part of the task: the safety check reads the
+                            # task's words, and a remembered "never send ..."
+                            # made every single step ask (0.9.6).
+                            b.hints.append(extra)
+                            b.private_hints.append(extra)
+                        result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
