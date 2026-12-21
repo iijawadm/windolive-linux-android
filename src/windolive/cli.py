@@ -1,4 +1,4 @@
-"""windolive run | doctor | replay | bench | serve | mcp | update"""
+"""windolive run | doctor | replay | bench | serve | mcp | update | count"""
 
 from __future__ import annotations
 
@@ -1580,6 +1580,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # windolive update check|download (design: src/windolive/update.py)
+    from .count import add_parser as add_count_parser
+
+    add_count_parser(sub)  # windolive count send|forget|show (design: src/windolive/count.py)
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
@@ -1606,7 +1609,48 @@ def build_parser() -> argparse.ArgumentParser:
     mf.add_argument("text")
     msub.add_parser("path", help="print the memory file's path (open it to read or edit)")
     mem.set_defaults(func=cmd_memory)
+
+    fp = sub.add_parser("fast", help="fast commands: check a phrase, list or forget the phrases Windolive learned")
+    fp.add_argument("--config", help="TOML config path")
+    fsub = fp.add_subparsers(dest="fast_cmd")
+    ft = fsub.add_parser("test", help='what a phrase would run: windolive fast test "ورني سطح المكتب"')
+    ft.add_argument("text")
+    ft.add_argument("--browser", action="store_true", help="as if a web browser were in front")
+    fsub.add_parser("list", help="phrases learned from your tasks, and phrases you corrected (the default)")
+    ff = fsub.add_parser("forget", help='forget learned and corrected phrases containing this text (all: "")')
+    ff.add_argument("text")
+    fsub.add_parser("path", help="print the file's path")
+    fp.set_defaults(func=cmd_fast)
     return p
+
+
+def cmd_fast(args) -> int:
+    from . import fast
+
+    store = fast.Phrases.in_data_dir(_config_from_args(args).data_dir)
+    match args.fast_cmd or "list":
+        case "test":
+            hit, why = fast.match(args.text, platform="windows", app_is_browser=args.browser, phrases=store)
+            if hit is None:
+                print(f"planner ({why})")
+                return 1
+            print(f"fast: {hit.label} [{hit.kind} {hit.id}]")
+            for line in hit.lines or (f"scroll {hit.scroll} notches",):
+                print(f"  {line}")
+        case "forget":
+            print(f"forgot {store.forget(args.text)}")
+        case "path":
+            print(store.path)
+        case _:
+            data = store.items()
+            if not data["learned"] and not data["blocked"]:
+                print("no learned or corrected phrases yet")
+            for e in data["learned"]:
+                print(f"+ {e['text']}: " + " | ".join(e["lines"]) + f"  (used {e['uses']}x)")
+            for e in data["blocked"]:
+                print(f"- {e['key']}: goes to the planner (you corrected it)")
+            print(f"(stored in {store.path})")
+    return 0
 
 
 def cmd_memory(args) -> int:

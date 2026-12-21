@@ -732,6 +732,28 @@ pub struct Settings {
     /// Where the person dragged the control bar (screen pixels).
     #[serde(default)]
     pub bar_at: Option<(i32, i32)>,
+    /// The anonymous version count ([`COUNT_CHECK`]): None until the person
+    /// answered, so nothing is sent before a yes.
+    #[serde(default)]
+    pub count: Option<bool>,
+}
+
+/// Settings' check box for the anonymous version count. Says exactly what
+/// happens (src/windolive/count.py): one GitHub download a day, no id.
+pub const COUNT_CHECK: &str = "Count me anonymously: once a day, download a tiny file from GitHub named after this \
+version, so the project can count versions. Nothing about you or this PC is sent.";
+
+/// The one-time question for a person who set Windolive up before the count
+/// existed (Settings asks everyone else).
+pub const COUNT_QUESTION: &str = "Help count how many people use each Windolive version?\n\n\
+Once a day Windolive would download a tiny file from GitHub named after its version (for example v-1.0.0.txt). \
+GitHub's download count is the whole count. No ID, no name, no keys, nothing from the screen or your files. You \
+can turn it off any time in Settings.";
+
+/// Whether to ask [`COUNT_QUESTION`] now: an existing setup that never
+/// answered. A first start answers with Settings' check box instead.
+pub fn ask_count(settings: &Settings) -> bool {
+    settings.welcomed && settings.count.is_none()
 }
 
 /// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
@@ -1201,6 +1223,7 @@ mod tests {
             silent: true,
             toured: true,
             bar_at: Some((10, -20)),
+            count: Some(true),
         }
         .save(&path)
         .unwrap();
@@ -1211,6 +1234,7 @@ mod tests {
         assert_eq!(back.voice.as_deref(), Some("Kore"));
         assert_eq!(back.bar_at, Some((10, -20)));
         assert!(back.toured && back.plain_pointer && back.silent);
+        assert_eq!(back.count, Some(true));
         // A file from 0.4.0 (drive only) still loads.
         std::fs::write(&path, r#"{"drive":false}"#).unwrap();
         assert_eq!(
@@ -1223,6 +1247,28 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_count_is_off_until_answered_and_asked_once() {
+        // A first start: Settings' check box answers, no extra question.
+        assert!(!ask_count(&Settings::default()));
+        // An upgrade from before the count: asked once.
+        let old = Settings {
+            welcomed: true,
+            ..Default::default()
+        };
+        assert!(ask_count(&old));
+        for answer in [true, false] {
+            let s = Settings {
+                count: Some(answer),
+                ..old.clone()
+            };
+            assert!(!ask_count(&s), "answered: never asked again");
+        }
+        // A file from before the count loads with it unanswered (off).
+        let s: Settings = serde_json::from_str(r#"{"drive":true,"welcomed":true}"#).unwrap();
+        assert_eq!(s.count, None);
     }
 
     #[test]

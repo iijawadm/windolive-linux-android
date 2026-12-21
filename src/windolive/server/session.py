@@ -16,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, fast, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -409,6 +409,13 @@ class Session:
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        # Fast commands (src/windolive/fast): phrases this user taught or
+        # corrected (on disk only while Memory is on), the last fast command
+        # that ran (brain clock, phrase key) so "لا، غلط" right after it
+        # blocks that phrase, and planner tasks whose request may be learned.
+        self._fast_phrases = None
+        self.last_fast = None
+        self.fast_learn: dict[int, str] = {}
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -1130,10 +1137,12 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, context=""):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, context="", learn=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        learn: the request may become a fast phrase when the planner does it
+        (default: user tasks; Live passes True for the user's spoken jobs)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1158,6 +1167,19 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            # Not in a session bound to one app (private capture): its words
+            # are about that app ("search for Jev" searches there), and a
+            # fast command would act outside it.
+            if not self.target_app and self.fast_correction(text) is None:
+                hit, why = fast.match(
+                    text,
+                    platform=self.platform,
+                    front_app=app,
+                    phrases=self.fast_phrases(),
+                )
+                if hit is not None:
+                    return self.start_fast(text, hit, mode, decider, user=user)
+                log(f"fast command: none ({why})")
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1177,6 +1199,8 @@ class Session:
             self.user_tasks.add(t.id)
         if context.strip():
             self.task_context[t.id] = context.strip()
+        if (user if learn is None else learn) and key is None and routine is None and provider is None:
+            self.fast_learn[t.id] = text
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
@@ -1254,6 +1278,7 @@ class Session:
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
+        self.fast_learn.pop(t.id, None)  # a stopped job never teaches a phrase
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
         self.stopped.add(t.id)
@@ -1301,6 +1326,10 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+                try:
+                    await self.fast_learned(t, b, result)
+                except Exception as exc:  # noqa: BLE001 - learning never fails a task that worked
+                    log(f"fast command not learned: {error_text(exc)}")
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
@@ -1334,6 +1363,7 @@ class Session:
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
+        self.fast_learn.pop(t.id, None)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
@@ -1365,6 +1395,82 @@ class Session:
         "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
     }
 
+    FAST_TIMEOUT_S = 45.0  # a fast command never holds the session longer (a confirmation included)
+    FAST_CORRECTION_S = 60.0  # "لا، غلط" this soon after a fast command corrects it
+
+    def fast_phrases(self):
+        """This user's learned and corrected phrases: kept on disk only while
+        Memory is on (cfg.memory), else for this session only."""
+        on = bool(getattr(self.cfg, "memory", False) and getattr(self.cfg, "data_dir", ""))
+        if self._fast_phrases is None or (self._fast_phrases.path is not None) != on:
+            self._fast_phrases = fast.Phrases.in_data_dir(self.cfg.data_dir if on else None)
+        return self._fast_phrases
+
+    def fast_correction(self, text):
+        """The phrase key blocked when `text` corrects the fast command that
+        just ran ("لا، غلط", "no, not that"), else None. The text itself
+        still goes to the planner, which reads what the user wants instead."""
+        if self.last_fast is None or not fast.is_correction(text):
+            return None
+        return self.fast_wrong()
+
+    def fast_wrong(self):
+        """The user said the fast command that just ran was the wrong thing
+        (typed or spoken "لا، غلط", or Live's task op "wrong"): its request
+        goes to the planner from now on. The blocked key, or None when no
+        fast command ran in the last FAST_CORRECTION_S."""
+        last = self.last_fast
+        if last is None or not 0 <= self.clock.now() - last[0] <= self.FAST_CORRECTION_S:
+            return None
+        self.last_fast = None
+        self._fast_write(self.fast_phrases().block, last[1])
+        log("fast command corrected by the user: that request goes to the planner from now on")
+        return last[1]
+
+    @staticmethod
+    def _fast_write(fn, *args):
+        """Write the phrases file off the event loop: a slow disk or a virus
+        scan holding the file never holds a command or the voice."""
+        try:
+            asyncio.get_running_loop().run_in_executor(None, fn, *args)
+        except RuntimeError:  # no loop (a direct call in a test)
+            fn(*args)
+
+    def start_fast(self, text, hit, mode=None, decider=None, user=False):
+        """Run a fast command (src/windolive/fast) as an instant task."""
+        if hit.scroll:
+            intent = instant.Intent("scroll", dy=hit.scroll * instant.NOTCH_PX, label=hit.label)
+        else:
+            intent = instant.Intent("fast", lines=tuple(hit.lines), label=hit.label)
+        self.last_fast = (self.clock.now(), hit.key) if hit.key else None
+        if hit.kind == "learned":
+            self._fast_write(self.fast_phrases().used, hit.key)
+        log(f"fast command: {hit.kind} {hit.id!r} score={hit.score}")
+        return self.start_instant(text, intent, mode, decider, user=user)
+
+    async def fast_learned(self, t, b, result):
+        """After a planner task: keep its request as a fast phrase when it
+        worked in real control and took only steady lines (learned.py)."""
+        text = self.fast_learn.pop(t.id, None)
+        if text is None or result.status != "done" or b.cfg.dry_run or b.cfg.guide or self.mode != "drive":
+            return
+        if resolve_platform(self.platform) != "windows" or self.target_app:
+            return
+        ran = []
+        for entry in b.confirmed:
+            line, sep, status = entry.rpartition(" (")
+            if not sep:
+                continue
+            if status != "ok)":
+                return  # a step failed, was refused or skipped: not a clean way to do it
+            ran.append(line)
+        key = fast.key_of(text)
+        if fast.steady_lines(ran) and key:
+            hit, _ = fast.match(text, platform=self.platform, phrases=None)
+            if hit is None or tuple(hit.lines) != fast.steady_lines(ran):
+                if await asyncio.to_thread(self.fast_phrases().learn, key, text, ran):
+                    log(f"fast command learned from task {t.id} ({len(fast.steady_lines(ran))} lines)")
+
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/windolive/instant.py)."""
         self.mode = mode or self.mode
@@ -1391,8 +1497,11 @@ class Session:
         client acknowledgements as a model's lines; no model is called."""
         b = None
         status = "stopped"
+        limit = self.cfg.max_seconds
+        if intent.kind == "fast" or intent.label:
+            limit = min(limit, self.FAST_TIMEOUT_S)
         try:
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(limit):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.
@@ -1412,7 +1521,8 @@ class Session:
                 moved = True
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            done_as = f"fast command ({intent.label})" if intent.label else "instant"
+            self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed), t.id)
             if ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"

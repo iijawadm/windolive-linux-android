@@ -7,6 +7,7 @@ pub mod ax;
 pub mod bar;
 pub mod capture;
 pub mod cmdlog;
+pub mod count;
 pub mod input;
 pub mod jpeg;
 pub mod launch;

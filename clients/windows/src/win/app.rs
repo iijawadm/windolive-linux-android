@@ -1561,6 +1561,7 @@ fn worker(rx: Receiver<Job>) {
                         log(&format!("brain: ready at {}", b.url));
                         // A waiting updater learns this version works.
                         super::update::mark_healthy(env!("CARGO_PKG_VERSION"));
+                        start_count();
                     }
                     Err(e) => log(&format!("brain: {e}")),
                 }
@@ -2224,6 +2225,8 @@ fn show_settings() {
         look::check(s.pointer, !settings.plain_pointer);
         look::check(s.silent, settings.silent);
         look::check(s.mic, !store::mic_blocked());
+        // Unanswered: off, so nothing is sent before a yes.
+        look::check(s.count, settings.count == Some(true));
         let lang = settings.lang.as_deref().unwrap_or("auto");
         select(
             s.lang,
@@ -2261,7 +2264,7 @@ fn window_text(hwnd: HWND) -> String {
 fn save_settings() {
     let Some(path) = settings_path() else { return };
     let mut settings = Settings::load(&path);
-    let (provider, pasted, model, drive, hotkey, login, talk, careful, main, mic, lang) = UI.with(|ui| {
+    let (provider, pasted, model, drive, hotkey, login, talk, careful, main, mic, lang, count) = UI.with(|ui| {
         let ui = ui.borrow();
         let ui = ui.as_ref().expect("settings belong to the app");
         let s = &ui.settings;
@@ -2281,6 +2284,7 @@ fn save_settings() {
             selected(s.lang)
                 .and_then(|i| i18n::LANGUAGES.get(i))
                 .map(|(v, _)| v.to_string()),
+            checked(s.count),
         )
     });
     // Windolive's voice: the voice and speed picked, and the pointer ring.
@@ -2350,6 +2354,9 @@ numbers, no spaces) and paste it again.",
     }
     settings.drive = Some(drive);
     settings.welcomed = true;
+    // Saving answers the count's question, either way.
+    let count_changed = settings.count != Some(count);
+    settings.count = Some(count);
     let mut mic_note = None;
     if mic && store::mic_blocked() {
         match store::allow_mic() {
@@ -2415,6 +2422,9 @@ numbers, no spaces) and paste it again.",
     if let Err(e) = settings.save(&path) {
         message(&e, MB_ICONERROR);
         return;
+    }
+    if count_changed {
+        apply_count(count);
     }
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
@@ -2936,6 +2946,51 @@ fn start_update_checks() {
             }
         }
     });
+}
+
+/// The anonymous version count (src/windolive/count.py), once the app
+/// works: sends only after a yes. A setup from before the count is asked
+/// once, on its own thread so a task is never held up by the question.
+/// WINDOLIVE_NO_COUNT=1 turns it off for the whole PC.
+fn start_count() {
+    if env("WINDOLIVE_NO_COUNT").as_deref() == Some("1") {
+        log("count: off (WINDOLIVE_NO_COUNT=1)");
+        return;
+    }
+    let settings = load_settings();
+    if !app::ask_count(&settings) {
+        if settings.count == Some(true) {
+            apply_count(true);
+        }
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("windolive-count-ask".into())
+        .spawn(|| {
+            let answer = yes(app::COUNT_QUESTION, MB_ICONQUESTION);
+            log(&format!(
+                "count: the person answered {}",
+                if answer { "yes" } else { "no" }
+            ));
+            if let Some(path) = settings_path() {
+                // Read again: Settings may have been saved while the question was open.
+                let mut saved = Settings::load(&path);
+                if saved.count.is_none() {
+                    saved.count = Some(answer);
+                    if let Err(e) = saved.save(&path) {
+                        log(&e);
+                    }
+                    apply_count(answer);
+                }
+            }
+        });
+}
+
+fn apply_count(on: bool) {
+    if on && env("WINDOLIVE_NO_COUNT").as_deref() == Some("1") {
+        return;
+    }
+    super::count::set(on, env!("CARGO_PKG_VERSION"), log);
 }
 
 fn update_ready_text(v: &str) -> String {

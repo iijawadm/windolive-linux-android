@@ -47,6 +47,7 @@ pub const ID_S_VOICE: i32 = 213;
 pub const ID_S_SPEED: i32 = 214;
 pub const ID_S_POINTER: i32 = 215;
 pub const ID_S_SILENT: i32 = 220;
+pub const ID_S_COUNT: i32 = 221;
 pub const ID_S_TOUR: i32 = 216;
 pub const ID_S_CMDLOG: i32 = 217;
 pub const ID_S_MODEL_NOTE: i32 = 218;
@@ -77,6 +78,7 @@ pub struct SettingsUi {
     pub careful: HWND,
     pub pointer: HWND,
     pub silent: HWND,
+    pub count: HWND,
     pub login: HWND,
     pub mic: HWND,
     pub lang: HWND,
@@ -494,6 +496,12 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
             "It waits next to the clock, ready for the shortcut.",
             ID_S_LOGIN,
         );
+        let (nt, nn, count) = toggle(
+            "Count me anonymously",
+            "Once a day, download a tiny file from GitHub named after this version, so the project can count \
+versions. Nothing about you or this PC is sent.",
+            ID_S_COUNT,
+        );
         let tour = button("Show the welcome tour", ID_S_TOUR, Role::Secondary);
         let cmdlog = button("Open the command log", ID_S_CMDLOG, Role::Secondary);
         let action_w = |t: &str| px(44) + ui::width_of(fonts.button, &tr(t));
@@ -523,6 +531,11 @@ they belong to.",
                     title: lt,
                     note: ln,
                     switch: login,
+                },
+                Row::Toggle {
+                    title: nt,
+                    note: nn,
+                    switch: count,
                 },
             ],
             vec![
@@ -606,6 +619,7 @@ they belong to.",
             careful,
             pointer,
             silent,
+            count,
             login,
             mic,
             lang,

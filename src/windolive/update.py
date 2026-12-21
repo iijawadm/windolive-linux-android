@@ -158,7 +158,7 @@ def _tls_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def _open(feed: Feed, url: str, accept: str, timeout: float):
+def _open(feed: Feed, url: str, accept: str, timeout: float, user_agent: str = USER_AGENT):
     """GET `url`, following redirects only to allowed hosts. Returns (conn, response)."""
     for _ in range(MAX_REDIRECTS + 1):
         feed.check_url(url)
@@ -174,7 +174,7 @@ def _open(feed: Feed, url: str, accept: str, timeout: float):
             # Exactly two headers of our own: no cookies, no auth, no body.
             conn.putrequest("GET", path, skip_accept_encoding=True)
             conn.putheader("Accept", accept)
-            conn.putheader("User-Agent", USER_AGENT)
+            conn.putheader("User-Agent", user_agent)
             conn.endheaders()
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
@@ -206,8 +206,15 @@ def _network_words(exc: BaseException) -> str:
     return "Could not reach GitHub. Check your connection and try again."
 
 
-def fetch(feed: Feed, url: str, cap: int, accept: str = "application/octet-stream", timeout: float = TIMEOUT) -> bytes:
-    conn, resp = _open(feed, url, accept, timeout)
+def fetch(
+    feed: Feed,
+    url: str,
+    cap: int,
+    accept: str = "application/octet-stream",
+    timeout: float = TIMEOUT,
+    user_agent: str = USER_AGENT,
+) -> bytes:
+    conn, resp = _open(feed, url, accept, timeout, user_agent)
     try:
         out = bytearray()
         while True:

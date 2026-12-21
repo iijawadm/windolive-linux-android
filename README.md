@@ -38,7 +38,7 @@
 - 🖱️ **Background mode.** Acts inside the target app through UI Automation while your own mouse stays where it is.
 - 🛑 **You are in charge.** Esc twice stops everything. Your mouse or keyboard takes over at once. Password fields are never read.
 - 🔌 **MCP server.** Let Claude Code, Codex or Cursor drive Windows through the same safety gate (`windolive mcp`).
-- 🔒 **No telemetry.** Keys stay on your PC, encrypted for your Windows account. Timing logs stay on your PC.
+- 🔒 **No tracking.** Keys stay on your PC, encrypted for your Windows account. Timing logs stay on your PC. Optional anonymous version count, off until you say yes: see [Privacy](#privacy).
 
 > **Status: early.** The first time you start it, WINDOLIVE's Settings asks for a key and whether it may use your mouse and keyboard. Say yes and it clicks and types for you; say no and it only shows each step it would take. Esc twice stops it at any moment. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
 
@@ -165,6 +165,8 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 | **Brain** (`src/windolive`) | Python | Planner, decision model, safety gate, tasks, speech-to-text, MCP server |
 | **Client** (`clients/windows`) | Rust | Screen capture, UI Automation tree, input, Esc-twice hooks, consent |
 
+**Fast commands.** The jobs most people ask for (show the desktop, volume up or down, mute, a screenshot, open YouTube, WhatsApp, Settings or Downloads, search Google or YouTube, close or switch a window, copy and paste...) run at once, with no model call: the brain recognizes them on your PC in Arabic (Saudi, Gulf, Egyptian, Levantine, standard) and English, from a built-in phrase set (`src/windolive/fast`). A request that is not clearly one of them (two jobs, a question, a "don't", an app it does not know, a phrase two commands fit) goes to the planner as before. They run through the same safety gate and mode as any other step. With Memory on, a request the planner did with only open-and-shortcut steps becomes fast next time, and saying "لا، غلط" / "no, that's wrong" right after a fast command sends that request to the planner from then on. Check a phrase with `windolive fast test "ورني سطح المكتب"`; `windolive fast list` and `windolive fast forget` show and clear what it learned.
+
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
 
 ## Use any model
@@ -228,6 +230,20 @@ Tools include `windolive_observe`, `windolive_run_task`, `windolive_act`, `windo
 
 Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
+## Privacy
+
+WINDOLIVE has no account and no tracking. Your screen, your text and your keys go only to the AI company you picked (or nowhere, with a local model). Full policy: [PRIVACY.md](PRIVACY.md).
+
+**Anonymous version count (optional, off until you say yes).** So the project can see how many people run each version and whether updates reach them, Settings has a box *"Count me anonymously"* (people who set WINDOLIVE up before it existed are asked once). With it ticked, once a day the app downloads one tiny file from this repository's public [`count` release](https://github.com/mustafabushra/WINDOLIVE/releases/tag/count), named after its version:
+
+```
+https://github.com/mustafabushra/WINDOLIVE/releases/download/count/v-1.0.0.txt
+```
+
+and, on the first day a newer version runs, one more (`up-1.0.0.txt`). GitHub's public download count of each file is the whole statistic. There is no ID of any kind, no name, no keys, nothing from your screen or files, and no server of ours: it is the same kind of request as the update check. Untick the box to stop it. `windolive count show` prints exactly what is downloaded; `WINDOLIVE_NO_COUNT=1` turns it off for a whole PC. The numbers are public at [mustafabushra.github.io/WINDOLIVE/stats](https://mustafabushra.github.io/WINDOLIVE/stats/).
+
+**الخصوصية بالعربي.** ما فيه حساب ولا تتبّع. فيه خيار واحد اختياري ومقفول إلا لو وافقت: *"احسبني بدون ما تعرفني"*. لو وافقت، التطبيق ينزّل مرة في اليوم ملف صغير من GitHub اسمه رقم النسخة (مثل `v-1.0.0.txt`)، وعدد مرات التنزيل هو العدّ كله. ما فيه رقم تعريف ولا اسم ولا مفاتيح ولا شي من الشاشة أو ملفاتك، وما فيه سيرفر خاص فينا. تقدر تقفله أي وقت من الإعدادات.
+
 ## Development
 
 Every test runs offline on any OS: the Windows APIs have fakes that never touch the real screen, pointer or keyboard.
@@ -267,6 +283,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **أسرع:** يقرأ أزرار البرنامج اللي قدامك مباشرة من ويندوز بدال ما يخمّن من صورة الشاشة، ويفتح البرامج والروابط والمجلدات على طول، ويتأكد بس بعد الخطوات المهمة (الإرسال والحفظ والفتح)، مو بعد كل ضغطة.
 - **يتذكّر ويتعلّم:** قل له "تذكّر: استخدم كروم مو إيدج" أو صحّح له غلطة مرة وحدة، ويتذكرها في كل مرة بعدها. ولما تخلص مهمة صح قل له "احفظ الطريقة". أو اختر **Teach a job** من الأيقونة وسوّ المهمة بنفسك مرة وهو يتفرّج، وما يسجّل أبداً اللي تكتبه في خانة كلمة السر. وكل اللي يتذكره في ملف واحد صغير تفتحه وتعدّله من الأيقونة.
 - **يحدّث نفسه بأمان:** ما ينزّل نسخة جديدة إلا إذا كانت موقّعة بمفتاح WINDOLIVE، ويحتفظ بنسخة موقّعة من نسختك الحالية، ويثبّت بضغطة وحدة. وإذا النسخة الجديدة ما اشتغلت يرجع للقديمة لحاله.
+- **أوامر سريعة:** الأشياء اللي يطلبها أغلب الناس ("ورّيني سطح المكتب"، "ارفع الصوت"، "اكتم الصوت"، "خذ سكرين شوت"، "افتح اليوتيوب"، "افتح الواتس"، "ابحث عن ... في يوتيوب"، "سكّر النافذة"...) تنفذ فوراً بدون ما ينتظر النموذج، ويفهمها باللهجة السعودية والخليجية والمصرية والشامية والفصحى والإنجليزي. إذا الطلب مو واضح أنه أمر واحد (مهمتين، سؤال، "لا تسوي"، برنامج ما يعرفه) يعطيه للنموذج مثل قبل.
+- **يتعلّم من استخدامك:** الطلب اللي ينفذه النموذج صح بخطوات بسيطة (فتح برنامج أو رابط أو اختصار) يصير سريع المرة الجاية. وإذا نفّذ أمر سريع غلط قل له "لا غلط" على طول، وما يعيده بنفس الطريقة أبداً.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
