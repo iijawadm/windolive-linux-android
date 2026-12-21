@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>WINDOLIVE · الإحصائيات</title>
+<link rel="icon" href="../img/windolive-icon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#05070f;--card:#0c1222;--line:rgba(150,180,255,.14);--text:#eef3fb;--mute:#94a3bf;--bar:#3aa8ff;--bar2:#7c8bff;--bad:#ff6b78}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Segoe UI",Tahoma,system-ui,sans-serif;padding:24px clamp(14px,4vw,40px)}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:16px;margin:0 0 12px}
+p,.mute{color:var(--mute);margin:0}
+.wrap{max-width:1000px;margin:0 auto;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile b{display:block;font-size:30px;font-variant-numeric:tabular-nums;direction:ltr;text-align:start}
+.tile span{color:var(--mute);font-size:13px}
+.hbar{display:grid;grid-template-columns:110px 1fr 60px;align-items:center;gap:10px;margin:6px 0;direction:ltr}
+.hbar .v{font-family:Consolas,monospace;color:var(--mute)}
+.hbar .n{text-align:end;font-variant-numeric:tabular-nums}
+.track{height:18px;border-radius:0 4px 4px 0;position:relative}
+.track i{position:absolute;inset:0 auto 0 0;background:var(--bar);border-radius:0 4px 4px 0}
+.cols{display:flex;align-items:flex-end;gap:2px;height:150px;direction:ltr;border-bottom:1px solid var(--line)}
+.cols div{flex:1;background:var(--bar2);border-radius:4px 4px 0 0;min-height:0;position:relative;cursor:default}
+.cols div:hover{filter:brightness(1.3)}
+.axis{display:flex;justify-content:space-between;direction:ltr;color:var(--mute);font-size:12px;margin-top:4px}
+#tip{position:fixed;white-space:nowrap;pointer-events:none;background:#16203a;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;display:none;direction:ltr;z-index:9}
+.err{color:var(--bad)}
+table{width:100%;border-collapse:collapse;direction:ltr;font-size:13px;margin-top:8px}
+td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
+details summary{cursor:pointer;color:var(--mute);font-size:13px;margin-top:10px}
+.empty{color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>إحصائيات WINDOLIVE</h1>
+    <p>عدد الأجهزة على كل نسخة، والتحديثات اللي وصلت كل يوم. العدّ مجهول تماماً: كل جهاز وافق ينزّل مرة في اليوم ملف صغير من GitHub اسمه رقم نسخته، بدون أي رقم تعريف.</p>
+  </div>
+
+  <section>
+    <div class="tiles">
+      <div class="card tile"><span>أجهزة اشتغلت اليوم (لحد الحين)</span><b id="t0">–</b></div>
+      <div class="card tile"><span>أجهزة اشتغلت أمس</span><b id="t1">–</b></div>
+      <div class="card tile"><span>المعدل اليومي آخر 7 أيام</span><b id="t7">–</b></div>
+      <div class="card tile"><span>تحديثات وصلت آخر 30 يوم</span><b id="u30">–</b></div>
+    </div>
+    <p id="err" class="err" role="alert"></p>
+  </section>
+
+  <section class="card">
+    <h2 id="vtitle">الأجهزة على كل نسخة</h2>
+    <div id="vbars"><p class="empty">يحمّل…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>التحديثات كل يوم (آخر 60 يوم)</h2>
+    <p class="mute">أجهزة اشتغلت لأول مرة على نسخة أحدث من اللي قبلها، بالتحديث التلقائي أو بتنزيل جديد.</p>
+    <div id="ucols"></div>
+    <details><summary>الجدول</summary><table id="utable"></table></details>
+  </section>
+
+  <section class="card">
+    <h2>الأجهزة اللي اشتغلت كل يوم</h2>
+    <div id="acols"></div>
+  </section>
+
+  <section class="card">
+    <h2>التنزيلات من GitHub لكل نسخة</h2>
+    <p class="mute">من GitHub مباشرة، بدون أي عدّ من التطبيق: تنزيلات صفحة الموقع والتحديثات التلقائية معًا.</p>
+    <div id="gh"><p class="empty">يحمّل…</p></div>
+  </section>
+
+  <p class="mute">العدّ يبدأ من أول يوم بعد نشر النسخة اللي فيها الخيار، ويشمل بس اللي وافقوا عليه. الأرقام من GitHub وتتحدث كل يوم.</p>
+</div>
+<div id="tip"></div>
+<script>
+"use strict";
+// The anonymous version count (src/windolive/count.py): GitHub's download
+// counts of the "count" release's files, and their daily copy on the
+// count-data branch (.github/workflows/count.yml).
+const REPO = "mustafabushra/WINDOLIVE";
+const HISTORY = "https://raw.githubusercontent.com/" + REPO + "/count-data/history.json";
+const $ = id => document.getElementById(id);
+const tip = $("tip");
+
+function el(tag, props, kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props || {});
+  (kids || []).forEach(k => e.append(k));
+  return e;
+}
+function hover(node, text) {
+  node.addEventListener("mousemove", ev => {
+    tip.textContent = text; tip.style.display = "block";
+    const x = ev.clientX + 12 + tip.offsetWidth > innerWidth ? ev.clientX - 12 - tip.offsetWidth : ev.clientX + 12;
+    tip.style.left = x + "px"; tip.style.top = (ev.clientY + 12) + "px";
+  });
+  node.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+}
+function hbars(box, rows) {
+  box.replaceChildren();
+  if (!rows.length) { box.append(el("p", {className: "empty", textContent: "ما فيه بيانات بعد."})); return; }
+  const max = Math.max(1, ...rows.map(r => r.n));
+  for (const r of rows) {
+    const fill = el("i"); fill.style.width = (100 * r.n / max) + "%";
+    const row = el("div", {className: "hbar"}, [
+      el("span", {className: "v", textContent: r.label}),
+      el("div", {className: "track"}, [fill]),
+      el("span", {className: "n", textContent: r.n.toLocaleString("en")}),
+    ]);
+    hover(row, r.label + ": " + r.n.toLocaleString("en") + " " + r.unit);
+    box.append(row);
+  }
+}
+function utcDay(offset) {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - offset)).toISOString().slice(0, 10);
+}
+function cols(box, byDay, unit) {
+  box.replaceChildren();
+  const ds = []; for (let i = 59; i >= 0; i--) ds.push(utcDay(i));
+  const vals = ds.map(d => byDay[d] || 0), max = Math.max(1, ...vals);
+  if (!vals.some(Boolean)) { box.append(el("p", {className: "empty", textContent: "ما فيه بيانات بعد."})); return; }
+  const wrap = el("div", {className: "cols"});
+  ds.forEach((d, i) => {
+    const c = el("div"); c.style.height = (100 * vals[i] / max) + "%";
+    hover(c, d + ": " + vals[i] + " " + unit);
+    wrap.append(c);
+  });
+  box.append(wrap, el("div", {className: "axis"}, [el("span", {textContent: ds[0]}), el("span", {textContent: ds[ds.length - 1]})]));
+}
+const vkey = name => name.replace(/^(v|up)-/, "").replace(/\.txt$/, "");
+const sum = (o, prefix) => Object.entries(o).filter(([k]) => k.startsWith(prefix)).reduce((t, [, n]) => t + n, 0);
+// What changed from one cumulative copy to the next (never below zero).
+function diff(now, before) {
+  const out = {};
+  for (const [k, n] of Object.entries(now)) out[k] = Math.max(0, n - ((before || {})[k] || 0));
+  return out;
+}
+
+async function loadCount() {
+  const [hist, live] = await Promise.all([
+    fetch(HISTORY, {cache: "no-store"}).then(r => r.ok ? r.json() : {days: {}}).catch(() => ({days: {}})),
+    fetch("https://api.github.com/repos/" + REPO + "/releases/tags/count").then(r => r.ok ? r.json() : null),
+  ]);
+  const today = utcDay(0);
+  const days = Object.keys(hist.days || {}).filter(d => d < today).sort();
+  const daily = {};  // full UTC days: file -> downloads that day
+  for (let i = 1; i < days.length; i++) daily[days[i]] = diff(hist.days[days[i]], hist.days[days[i - 1]]);
+  const liveCounts = {};
+  for (const a of (live && live.assets) || []) liveCounts[a.name] = a.download_count;
+  const base = days.length ? hist.days[days[days.length - 1]] : null;
+  const todayDiff = base ? diff(liveCounts, base) : null;
+  if (todayDiff) daily[today] = todayDiff;
+
+  $("t0").textContent = todayDiff ? sum(todayDiff, "v-") : "–";
+  const y = daily[utcDay(1)];
+  $("t1").textContent = y ? sum(y, "v-") : "–";
+  const last7 = [1, 2, 3, 4, 5, 6, 7].map(i => daily[utcDay(i)]).filter(Boolean);
+  $("t7").textContent = last7.length ? Math.round(last7.reduce((t, d) => t + sum(d, "v-"), 0) / last7.length) : "–";
+  let u30 = 0; for (let i = 0; i < 30; i++) if (daily[utcDay(i)]) u30 += sum(daily[utcDay(i)], "up-");
+  $("u30").textContent = Object.keys(daily).length ? u30 : "–";
+
+  // Per version: the last full day, or today so far while there is none.
+  const pick = y ? [y, "أمس"] : todayDiff ? [todayDiff, "اليوم لحد الحين"] : [liveCounts, "من البداية"];
+  $("vtitle").textContent = "الأجهزة على كل نسخة (" + pick[1] + ")";
+  hbars($("vbars"), Object.entries(pick[0]).filter(([k, n]) => k.startsWith("v-") && n > 0)
+    .map(([k, n]) => ({label: vkey(k), n, unit: "devices"}))
+    .sort((a, b) => b.n - a.n));
+
+  const ups = {}, act = {}, rows = [];
+  for (const [d, c] of Object.entries(daily)) {
+    ups[d] = sum(c, "up-"); act[d] = sum(c, "v-");
+    for (const [k, n] of Object.entries(c)) if (k.startsWith("up-") && n > 0) rows.push([d, vkey(k), n]);
+  }
+  cols($("ucols"), ups, "updates");
+  cols($("acols"), act, "devices");
+  rows.sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
+  $("utable").replaceChildren(el("tr", {}, [el("th", {textContent: "day (UTC)"}), el("th", {textContent: "to version"}), el("th", {textContent: "updates"})]),
+    ...rows.map(r => el("tr", {}, r.map(x => el("td", {textContent: String(x)})))));
+}
+
+async function loadGitHub() {
+  try {
+    const r = await fetch("https://api.github.com/repos/" + REPO + "/releases?per_page=100");
+    if (!r.ok) throw new Error(r.status);
+    const rel = await r.json();
+    const rows = rel.filter(x => !x.draft && x.tag_name !== "count").map(x => ({
+      label: x.tag_name.replace(/^v/, "") + (x.prerelease ? " (pre)" : ""),
+      n: x.assets.filter(a => /\.msi$/i.test(a.name)).reduce((t, a) => t + a.download_count, 0),
+      unit: "MSI downloads",
+    })).filter(x => x.n > 0);
+    hbars($("gh"), rows);
+  } catch (e) {
+    $("gh").replaceChildren(el("p", {className: "err", textContent: "ما قدرت أقرأ GitHub الحين."}));
+  }
+}
+
+loadCount().catch(() => { $("err").textContent = "ما قدرت أقرأ العدّ من GitHub الحين."; });
+loadGitHub();
+</script>
+</body>
+</html>

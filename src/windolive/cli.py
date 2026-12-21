@@ -1,4 +1,4 @@
-"""windolive run | doctor | replay | bench | serve | mcp | update"""
+"""windolive run | doctor | replay | bench | serve | mcp | update | count"""
 
 from __future__ import annotations
 
@@ -1580,6 +1580,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # windolive update check|download (design: src/windolive/update.py)
+    from .count import add_parser as add_count_parser
+
+    add_count_parser(sub)  # windolive count send|forget|show (design: src/windolive/count.py)
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
