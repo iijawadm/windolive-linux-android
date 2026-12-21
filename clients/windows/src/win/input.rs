@@ -21,8 +21,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -85,66 +86,86 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
-fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
-    let msgs = background::messages(events)?;
-    let mut focus: Option<HWND> = None;
-    for m in msgs {
-        match m {
+/// The bound app's windows, for `background::deliver`.
+struct Bound(TargetBinding);
+
+impl background::Windows for Bound {
+    type W = HWND;
+
+    fn at(&mut self, x: f64, y: f64) -> Option<HWND> {
+        let screen = POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        };
+        // SAFETY: a plain query; the result is checked before use.
+        let h = unsafe { WindowFromPoint(screen) };
+        (!h.0.is_null()).then_some(h)
+    }
+
+    fn owned(&mut self, w: HWND) -> bool {
+        owned_by(w, self.0)
+    }
+
+    fn focus(&mut self) -> Result<HWND, String> {
+        focus_window(self.0)
+    }
+
+    fn post(&mut self, h: HWND, m: &Msg) -> Result<(), String> {
+        match *m {
             Msg::Mouse { msg, x, y, wparam } => {
-                let screen = POINT {
+                let mut client = POINT {
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
+                // SAFETY: valid window and out pointer. On failure the
+                // point would stay in screen coordinates and land elsewhere
+                // in the window, so nothing is posted.
+                if !unsafe { ScreenToClient(h, &mut client) }.as_bool() {
+                    return Err("off_target_window: the window is gone".into());
                 }
-                let mut client = screen;
-                // SAFETY: valid window and out pointer.
-                unsafe {
-                    let _ = ScreenToClient(h, &mut client);
-                }
-                post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                post(h, msg, wparam, background::point_lparam(client.x, client.y))
             }
-            Msg::Wheel { msg, x, y, delta } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
-                post(
-                    h,
-                    msg,
-                    ((delta as u16) as usize) << 16,
-                    background::point_lparam(screen.x, screen.y),
-                )?;
-            }
+            Msg::Wheel { msg, x, y, delta } => post(
+                h,
+                msg,
+                ((delta as u16) as usize) << 16,
+                background::point_lparam(x.floor() as i32, y.floor() as i32),
+            ),
             Msg::Key { msg, vk } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
                 // SAFETY: a pure mapping call.
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
-                post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+                post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))
             }
-            Msg::Char { unit } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
-                post(h, background::WM_CHAR, unit as usize, 1)?;
-            }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            Msg::Char { unit } => post(h, background::WM_CHAR, unit as usize, 1),
+            Msg::Sleep { .. } => Ok(()),
         }
     }
+
+    fn sleep(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
+    let msgs = background::messages(events)?;
+    background::deliver(&msgs, &mut Bound(target))?;
     Ok("pid-events")
+}
+
+/// The top-level window under a global point (0 for none).
+fn root_at(x: f64, y: f64) -> isize {
+    // SAFETY: plain queries; a null window gives a null root.
+    unsafe {
+        let h = WindowFromPoint(POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        });
+        if h.0.is_null() {
+            return 0;
+        }
+        GetAncestor(h, GA_ROOT).0 as isize
+    }
 }
 
 fn input(r: &Record) -> Option<INPUT> {
@@ -218,16 +239,14 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
-        if let Some(target) = target {
-            // Private mode: the pointer and the keys stay on the bound app,
-            // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
+        let mut cursor = POINT::default();
+        // SAFETY: a plain read.
+        let cursor_ok = unsafe { GetCursorPos(&mut cursor) }.is_ok();
+        let cursor = (cursor.x as f64, cursor.y as f64);
+        // SAFETY: a plain read.
+        let front_now = || unsafe { GetForegroundWindow() };
+        let on_target_at = |t: TargetBinding| {
+            move |x: f64, y: f64| {
                 // SAFETY: a plain query; the window is checked against the target.
                 owned_by(
                     unsafe {
@@ -236,28 +255,25 @@ impl WinInput {
                             y: y.floor() as i32,
                         })
                     },
-                    target,
+                    t,
                 )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
+            }
+        };
+        if let Some(target) = target {
+            // Private mode: the pointer and the keys stay on the bound app,
+            // as in background mode. Checked for the whole command before
+            // anything is sent, and again before each SendInput call below.
+            if !cursor_ok {
+                return Err("off_target_window: the pointer position is unknown".into());
+            }
+            keys::require_on_target(events, cursor, &on_target_at(target), owned_by(front_now(), target))?;
         }
         // Full screen: the pointer glides where it goes, so the person sees
         // it move. Private mode keeps the exact path checked above.
         let glided;
-        let events = if target.is_none() {
-            let mut cursor = POINT::default();
-            // SAFETY: a plain read.
-            let ok = unsafe { GetCursorPos(&mut cursor) }.is_ok();
-            glided = if ok {
-                keys::glide(events, (cursor.x as f64, cursor.y as f64))
-            } else {
-                events.to_vec()
-            };
+        let planned = events;
+        let events = if target.is_none() && cursor_ok {
+            glided = keys::glide(events, cursor);
             &glided[..]
         } else {
             events
@@ -275,7 +291,17 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        let driven = keys::drive(
+        // Before every SendInput call: Private mode checks the call's points
+        // and the window in front again; full screen checks that the window
+        // under each press is still the one there when the command began.
+        let root_at: &dyn Fn(f64, f64) -> isize = &root_at;
+        let mut presses = keys::PressGuard::new(planned, cursor, root_at);
+        let mut check = |batch: &[PlannedEvent], at: Option<(f64, f64)>| match target {
+            Some(t) => keys::require_on_target(batch, at.unwrap_or(cursor), &on_target_at(t), owned_by(front_now(), t)),
+            None if cursor_ok => presses.check(batch, at.unwrap_or(cursor)),
+            None => Ok(()),
+        };
+        let driven = keys::drive_checked(
             events,
             screen,
             &layout_fn(layout),
@@ -286,6 +312,7 @@ impl WinInput {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
+            &mut check,
         );
         self.held_layout.after_batch(&self.held, layout);
         driven?;

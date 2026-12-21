@@ -405,6 +405,60 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Where each press (button down, scroll) in `events` lands, in order,
+/// with the pointer at `from` first.
+pub fn press_points(events: &[PlannedEvent], from: (f64, f64)) -> Vec<(f64, f64)> {
+    let mut at = from;
+    let mut out = Vec::new();
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = (*x, *y),
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } => out.push(at),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Full screen drive: the top-level window under each press, taken when
+/// the command is checked, before the pointer glides there. A press is sent
+/// only if the same window is still under its point right before its
+/// SendInput call: a window that came up there meanwhile (a popup, a
+/// notification, another app brought forward) does not get the click meant
+/// for what was there.
+pub struct PressGuard<'a> {
+    window_at: &'a dyn Fn(f64, f64) -> isize,
+    expected: Vec<isize>,
+    next: usize,
+}
+
+impl<'a> PressGuard<'a> {
+    /// `events` as planned (before the glide), the pointer at `from`.
+    pub fn new(events: &[PlannedEvent], from: (f64, f64), window_at: &'a dyn Fn(f64, f64) -> isize) -> Self {
+        PressGuard {
+            window_at,
+            expected: press_points(events, from)
+                .into_iter()
+                .map(|(x, y)| window_at(x, y))
+                .collect(),
+            next: 0,
+        }
+    }
+
+    /// For `drive_checked`: the presses in one SendInput call, the pointer
+    /// at `at` before it.
+    pub fn check(&mut self, batch: &[PlannedEvent], at: (f64, f64)) -> Result<(), String> {
+        for (x, y) in press_points(batch, at) {
+            let now = (self.window_at)(x, y);
+            if self.expected.get(self.next).is_some_and(|w| *w != now) {
+                return Err("off_target_window: another window came up where the click goes".into());
+            }
+            self.next += 1;
+        }
+        Ok(())
+    }
+}
+
 /// What the agent holds down in drive mode, and whether it still owes a
 /// release: a let go that Windows blocked (all or part of it) leaves what
 /// did not go up in `held` and sets `owed`, so the state matches what
@@ -544,6 +598,32 @@ pub fn drive(
     sleep: &mut dyn FnMut(u64),
     pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
 ) -> Result<(), String> {
+    drive_checked(events, screen, layout, hands, send, sleep, pause, &mut |_, _| Ok(()))
+}
+
+/// A check run before each SendInput call of a drive command: that call's
+/// events, and where this command last sent the pointer (None before its
+/// first move).
+pub type BatchCheck<'a> = dyn FnMut(&[PlannedEvent], Option<(f64, f64)>) -> Result<(), String> + 'a;
+
+/// [`drive`], with `check` run right before every SendInput call that
+/// sends the plan's events (not a release): it gets that call's events and
+/// where the pointer was sent last in this command (None before the first
+/// move), and an error stops the command there, before that call, and lets
+/// go of what is held. The window under a point, or the one in front, can
+/// change between the check of the whole command and any later call (a
+/// glide's steps, typing pauses); this closes that gap down to one call.
+#[allow(clippy::too_many_arguments)]
+pub fn drive_checked(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    hands: &mut Hands,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    sleep: &mut dyn FnMut(u64),
+    pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
+    check: &mut BatchCheck<'_>,
+) -> Result<(), String> {
     let (paced, gaps) = pace_typing(events);
     let events = &paced[..];
     let per_event: Vec<Vec<Record>> = events
@@ -553,6 +633,7 @@ pub fn drive(
     if hands.owed {
         let_go(hands, true, &[], screen, layout, send).map_err(|e| format!("{e}; nothing new was sent"))?;
     }
+    let mut at: Option<(f64, f64)> = None;
     let mut i = 0;
     while i < events.len() {
         if let PlannedEvent::Sleep { ms } = events[i] {
@@ -570,6 +651,12 @@ pub fn drive(
         let end = (i..events.len())
             .find(|&k| matches!(events[k], PlannedEvent::Sleep { .. }))
             .unwrap_or(events.len());
+        if let Err(e) = check(&events[i..end], at) {
+            return Err(match let_go(hands, false, &[], screen, layout, send) {
+                Ok(_) => e,
+                Err(release) => format!("{e}; {release}"),
+            });
+        }
         let batch: Vec<Record> = per_event[i..end].iter().flatten().cloned().collect();
         let sent = if batch.is_empty() {
             0
@@ -582,6 +669,9 @@ pub fn drive(
             let n = per_event[k].len();
             if left >= n {
                 hands.held.apply(&events[k]);
+                if let PlannedEvent::MouseMove { x, y } = events[k] {
+                    at = Some((x, y));
+                }
                 left -= n;
             } else {
                 dangling = ups_for(&per_event[k][..left]);
@@ -1936,5 +2026,135 @@ mod tests {
         assert!(err.ends_with("held keys released"), "{err}");
         assert_eq!(log.len(), 1, "no release call: nothing was down");
         assert!(hands.is_empty() && !hands.owed());
+    }
+
+    // ---- Checks before every SendInput call (Phase 2, target validation) ----
+
+    #[test]
+    fn press_points_follow_the_moves() {
+        let ev = [
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 5.0, y: 6.0 },
+            PlannedEvent::Scroll { dx: 0, dy: 1 },
+            PlannedEvent::MouseUp { button: Button::Left },
+            PlannedEvent::MouseMove { x: 7.0, y: 8.0 },
+            PlannedEvent::MouseDown { button: Button::Right },
+        ];
+        assert_eq!(press_points(&ev, (1.0, 2.0)), [(1.0, 2.0), (5.0, 6.0), (7.0, 8.0)]);
+    }
+
+    #[test]
+    fn a_window_that_comes_up_during_the_glide_does_not_get_the_click() {
+        use std::cell::Cell;
+        // Window 7 is under (500, 500) when the command is checked; while
+        // the pointer glides there, a popup (8) comes up on that spot.
+        let popup = Cell::new(false);
+        let window_at = |x: f64, _y: f64| if x >= 400.0 && popup.get() { 8 } else { 7 };
+        let planned = [
+            PlannedEvent::MouseMove { x: 500.0, y: 500.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let mut guard = PressGuard::new(&planned, (10.0, 10.0), &window_at);
+        let glided = glide(&planned, (10.0, 10.0));
+        let mut hands = Hands::default();
+        let mut sent: Vec<Vec<Record>> = Vec::new();
+        let err = drive_checked(
+            &glided,
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut |b| {
+                sent.push(b.to_vec());
+                if sent.len() == 5 {
+                    popup.set(true);
+                }
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |batch, at| guard.check(batch, at.unwrap_or((10.0, 10.0))),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"), "{err}");
+        let presses = sent
+            .iter()
+            .flatten()
+            .filter(|r| matches!(r, Record::Mouse { flags, .. } if flags & 0x0002 != 0))
+            .count();
+        assert_eq!(presses, 0, "the button never went down");
+        assert!(hands.is_empty());
+
+        // Nothing came up: the same command clicks.
+        popup.set(false);
+        let mut guard = PressGuard::new(&planned, (10.0, 10.0), &window_at);
+        let mut hands = Hands::default();
+        drive_checked(
+            &glided,
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut |b| b.len(),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |batch, at| guard.check(batch, at.unwrap_or((10.0, 10.0))),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn private_mode_rechecks_the_window_in_front_before_every_call() {
+        use std::cell::Cell;
+        // The target is in front for the first call only (a typed line of
+        // three characters goes out in three calls).
+        let calls = Cell::new(0);
+        let mut hands = holding(&["shift"]);
+        let mut sent: Vec<Vec<Record>> = Vec::new();
+        let err = drive_checked(
+            &[PlannedEvent::Unicode { text: "abc".into() }],
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut |b| {
+                sent.push(b.to_vec());
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |batch, at| {
+                calls.set(calls.get() + 1);
+                require_on_target(batch, at.unwrap_or((0.0, 0.0)), &|_, _| true, calls.get() == 1)
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"), "{err}");
+        assert_eq!(sent.len(), 2, "'a', then the release; 'b' and 'c' never go out");
+        assert_eq!(sent[1], vec![key_up(0xA0)], "what the agent held is let go");
+        assert!(hands.is_empty());
+    }
+
+    #[test]
+    fn the_check_sees_where_the_command_last_sent_the_pointer() {
+        let mut seen = Vec::new();
+        let ev = [
+            PlannedEvent::MouseMove { x: 3.0, y: 4.0 },
+            PlannedEvent::Sleep { ms: 1 },
+            PlannedEvent::MouseDown { button: Button::Left },
+        ];
+        drive_checked(
+            &ev,
+            SCREEN,
+            &no_layout,
+            &mut Hands::default(),
+            &mut |b| b.len(),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |batch, at| {
+                seen.push((batch.len(), at));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, [(1, None), (1, Some((3.0, 4.0)))]);
     }
 }

@@ -141,6 +141,31 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
+/// The flat gray a secret field is painted with.
+pub const BLANK: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
+
+/// Paint each of `rects` (global pixels) flat gray in an image of `region`
+/// (one image pixel per global pixel: the crop or the composite, before
+/// `fit`). Covers whole pixels, rounded outwards, so no edge of a secret
+/// field's text survives. Returns how many rects touched the image.
+pub fn blank(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) -> usize {
+    let mut touched = 0;
+    for r in rects {
+        let local = [r[0] - region[0], r[1] - region[1], r[2], r[3]];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        touched += 1;
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&BLANK);
+            }
+        }
+    }
+    touched
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {
@@ -596,5 +621,36 @@ mod tests {
         assert_eq!(stride, 12);
         assert_eq!(&buf[..9], &[1, 2, 3, 1, 2, 3, 1, 2, 3]);
         assert_eq!(buf.len(), 24);
+    }
+
+    #[test]
+    fn secret_fields_are_painted_over_and_nothing_else_is() {
+        // A 6x4 image of region (100, 50): every pixel a different value.
+        let mut img = Bgra {
+            width: 6,
+            height: 4,
+            data: (0..6 * 4 * 4).map(|i| (i % 251) as u8).collect(),
+        };
+        let before = img.clone();
+        let region = [100.0, 50.0, 6.0, 4.0];
+        // A field at global (101.5, 51) 2x1: pixels x 1..=3 (rounded
+        // outwards), row 1. Another field fully off the image.
+        let n = blank(&mut img, region, &[[101.5, 51.0, 2.0, 1.0], [500.0, 500.0, 10.0, 10.0]]);
+        assert_eq!(n, 1);
+        for y in 0..4u32 {
+            for x in 0..6u32 {
+                let i = ((y * 6 + x) * 4) as usize;
+                let px = &img.data[i..i + 4];
+                if y == 1 && (1..=3).contains(&x) {
+                    assert_eq!(px, BLANK, "({x}, {y}) is covered");
+                } else {
+                    assert_eq!(px, &before.data[i..i + 4], "({x}, {y}) is untouched");
+                }
+            }
+        }
+        // Partly outside: clipped to the image, never out of bounds.
+        let mut img = before.clone();
+        assert_eq!(blank(&mut img, region, &[[98.0, 48.0, 4.0, 4.0]]), 1);
+        assert_eq!(&img.data[0..4], BLANK);
     }
 }
