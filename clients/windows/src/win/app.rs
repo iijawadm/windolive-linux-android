@@ -60,6 +60,8 @@ const WM_OPEN_SETTINGS: u32 = WM_APP + 4;
 const WM_HIDE_LATER: u32 = WM_APP + 5;
 /// Make the Settings window again in the language just chosen.
 const WM_REBUILD_SETTINGS: u32 = WM_APP + 6;
+/// From the update thread: a verified update is ready (Windows notification).
+const WM_UPDATE_READY: u32 = WM_APP + 7;
 /// The hidden main window's title names the version, so a newer start can
 /// tell an older Windolive is still running and take its place.
 const MAIN_TITLE: &str = concat!("Windolive ", env!("CARGO_PKG_VERSION"));
@@ -76,6 +78,7 @@ const ID_QUIT: usize = 14;
 const ID_TEACH: usize = 15;
 const ID_MEMORY: usize = 16;
 const ID_UPDATE: usize = 17;
+const ID_CHECK_UPDATE: usize = 18;
 const ID_EDIT: i32 = 100;
 // Settings window controls.
 const ID_S_PROVIDER: i32 = 200;
@@ -113,6 +116,10 @@ static LIVE_ON: AtomicBool = AtomicBool::new(false);
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
 /// A verified update with its rollback copy, waiting for "Update now".
 static PENDING: Mutex<Option<super::update::Ready>> = Mutex::new(None);
+/// "Check for updates now" wakes the update thread (None: checks are off).
+static CHECK_NOW: OnceLock<Sender<()>> = OnceLock::new();
+/// The ready update was told on the bar (a task was running when it arrived).
+static UPDATE_TOLD: AtomicBool = AtomicBool::new(false);
 /// The ask box is asking for the name of a job to teach, not a request.
 /// On-device speech model: 0 not checked, 1 downloading, 2 ready, 3 failed.
 static SPEECH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -583,9 +590,10 @@ fn tray(message: NOTIFY_ICON_MESSAGE, hello: bool) {
             hIcon: ui.icon,
             ..Default::default()
         };
-        let tip = match ui.hotkey {
-            None => "Windolive: click to type a request".to_string(),
-            Some(h) => format!("Windolive: hold {} and speak, or click to type", h.label),
+        let tip = match (pending_version(), ui.hotkey) {
+            (Some(v), _) => format!("Windolive {v} is ready. Right-click the icon and choose Update now."),
+            (None, None) => "Windolive: click to type a request".to_string(),
+            (None, Some(h)) => format!("Windolive: hold {} and speak, or click to type", h.label),
         };
         copy(&mut data.szTip, &tr(&tip));
         if hello {
@@ -604,6 +612,35 @@ fn tray(message: NOTIFY_ICON_MESSAGE, hello: bool) {
         // SAFETY: `data` lives for the call.
         unsafe {
             let _ = Shell_NotifyIconW(message, &data);
+        }
+    });
+}
+
+/// The version of the verified update waiting for "Update now".
+fn pending_version() -> Option<String> {
+    PENDING.lock().ok().and_then(|p| p.as_ref().map(|r| r.version.clone()))
+}
+
+/// A Windows notification from the tray icon (it stays in the notification
+/// center), and the icon's tooltip says an update is ready.
+fn tray_notice(title: &str, text: &str) {
+    tray(NIM_MODIFY, false);
+    UI.with(|ui| {
+        let ui = ui.borrow();
+        let Some(ui) = ui.as_ref() else { return };
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: ui.main,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO,
+            ..Default::default()
+        };
+        copy(&mut data.szInfoTitle, &tr(title));
+        copy(&mut data.szInfo, &tr(text));
+        // SAFETY: `data` lives for the call.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
         }
     });
 }
@@ -790,9 +827,12 @@ fn menu(hwnd: HWND) {
             ID_MEMORY,
             PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
         );
-        if let Some(v) = PENDING.lock().ok().and_then(|p| p.as_ref().map(|r| r.version.clone())) {
+        if let Some(v) = pending_version() {
             let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
+        } else {
+            let label = wide(&tr("Check for updates now"));
+            let _ = AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, PCWSTR(label.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(
@@ -835,6 +875,7 @@ fn command(hwnd: HWND, id: usize) {
             }
         }
         ID_MEMORY => open_memory(),
+        ID_CHECK_UPDATE => check_updates_now(),
         ID_UPDATE => {
             if BUSY.load(Ordering::SeqCst) {
                 show(
@@ -1196,7 +1237,24 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
-            hide_later(7000);
+            // An update that arrived during the task is told now.
+            if let Some(v) = pending_version()
+                && !UPDATE_TOLD.swap(true, Ordering::SeqCst)
+            {
+                show(&update_ready_text(&v), Tone::Done);
+                hide_later(15000);
+            } else {
+                hide_later(7000);
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_READY => {
+            if let Some(v) = pending_version() {
+                tray_notice(
+                    &format!("Windolive {v} is ready."),
+                    "Right-click the icon and choose Update now.",
+                );
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2624,42 +2682,114 @@ fn hide_later_any(ms: u32) {
     }
 }
 
-/// In the background: 2 minutes after start, then every 12 hours, look for a
-/// signed newer release and download it with the copy to go back to.
-/// WINDOLIVE_NO_UPDATE=1 turns it off.
+/// In the background: 2 minutes after start, then every 12 hours, and when
+/// the person picks "Check for updates now", look for a signed newer release
+/// and download it with the copy to go back to. A ready update is told with
+/// a Windows notification, on the bar (now, or when the running task ends)
+/// and in the icon's menu and tooltip. WINDOLIVE_NO_UPDATE=1 turns it off.
 fn start_update_checks() {
     if env("WINDOLIVE_NO_UPDATE").as_deref() == Some("1") {
+        log("update: checks are off (WINDOLIVE_NO_UPDATE=1)");
         return;
     }
-    let _ = std::thread::Builder::new().name("windolive-updates".into()).spawn(|| {
-        std::thread::sleep(Duration::from_secs(120));
+    let (tx, rx) = channel::<()>();
+    let _ = CHECK_NOW.set(tx);
+    let _ = std::thread::Builder::new().name("windolive-updates".into()).spawn(move || {
+        let mut wait = Duration::from_secs(120);
         loop {
+            // The person asked: say what came of it on the bar.
+            let asked = rx.recv_timeout(wait).is_ok();
+            while rx.try_recv().is_ok() {} // clicks made while checking
+            wait = Duration::from_secs(12 * 3600);
             let exe = std::env::current_exe().unwrap_or_default();
-            if let Some(python) = crate::brain::bundled_python(&exe) {
-                match super::update::prepare(&python, env!("CARGO_PKG_VERSION")) {
-                    Ok(Some(r)) => {
-                        log(&format!(
-                            "update: {} downloaded and verified, with the rollback copy",
-                            r.version
-                        ));
-                        let v = r.version.clone();
-                        if let Ok(mut p) = PENDING.lock() {
-                            *p = Some(r);
+            let Some(python) = crate::brain::bundled_python(&exe) else {
+                log("update: no bundled brain, so no update check");
+                if asked {
+                    tell_update("This copy of Windolive cannot check for updates. Download new versions from the releases page.", Tone::Problem);
+                }
+                continue;
+            };
+            match super::update::prepare(&python, env!("CARGO_PKG_VERSION")) {
+                Ok(super::update::Found::Ready(r)) => {
+                    log(&format!(
+                        "update: {} downloaded and verified, with the rollback copy",
+                        r.version
+                    ));
+                    let v = r.version.clone();
+                    let new = pending_version().as_deref() != Some(v.as_str());
+                    if let Ok(mut p) = PENDING.lock() {
+                        *p = Some(r);
+                    }
+                    if new || asked {
+                        UPDATE_TOLD.store(false, Ordering::SeqCst);
+                        if let Some(&main) = MAIN.get() {
+                            // SAFETY: posting to our own window; a closed window only drops it.
+                            unsafe {
+                                let _ = PostMessageW(Some(HWND(main as _)), WM_UPDATE_READY, WPARAM(0), LPARAM(0));
+                            }
                         }
                         if !BUSY.load(Ordering::SeqCst) {
-                            show(
-                                &format!("Windolive {v} is ready. Right-click the icon and choose Update now."),
-                                Tone::Done,
-                            );
-                            hide_later_any(15000);
+                            UPDATE_TOLD.store(true, Ordering::SeqCst);
+                            tell_update(&update_ready_text(&v), Tone::Done);
                         }
-                        return;
                     }
-                    Ok(None) => log("update: up to date"),
-                    Err(e) => log(&format!("update: {e}")),
+                }
+                Ok(super::update::Found::UpToDate) => {
+                    log("update: up to date");
+                    if asked {
+                        tell_update(
+                            &format!("Windolive is up to date ({}).", env!("CARGO_PKG_VERSION")),
+                            Tone::Done,
+                        );
+                    }
+                }
+                Ok(super::update::Found::Skipped(v)) => {
+                    log(&format!("update: {v} did not start here before, so it is not offered"));
+                    if asked {
+                        tell_update(
+                            &format!("Windolive {v} did not start on this PC before, so it is not offered again. Wait for the next version."),
+                            Tone::Problem,
+                        );
+                    }
+                }
+                Err(e) => {
+                    log(&format!("update: {e}"));
+                    if asked {
+                        tell_update(&format!("Could not check for updates: {e}"), Tone::Problem);
+                    }
                 }
             }
-            std::thread::sleep(Duration::from_secs(12 * 3600));
         }
     });
+}
+
+fn update_ready_text(v: &str) -> String {
+    format!("Windolive {v} is ready. Right-click the icon and choose Update now.")
+}
+
+/// A line about updates on the bar, unless a task is using it.
+fn tell_update(text: &str, tone: Tone) {
+    if BUSY.load(Ordering::SeqCst) {
+        log(&format!("update (not shown, a task is running): {text}"));
+        return;
+    }
+    show(text, tone);
+    hide_later_any(15000);
+}
+
+/// "Check for updates now" in the icon's menu.
+fn check_updates_now() {
+    let Some(tx) = CHECK_NOW.get() else {
+        show(
+            "Update checks are off on this PC (WINDOLIVE_NO_UPDATE=1).",
+            Tone::Problem,
+        );
+        hide_later(8000);
+        return;
+    };
+    let _ = tx.send(());
+    show(
+        "Checking for updates. A new version is downloaded and checked before it is offered, which can take a few minutes.",
+        Tone::Working,
+    );
 }

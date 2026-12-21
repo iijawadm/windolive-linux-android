@@ -242,3 +242,51 @@ jobs:
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+
+  # The updater on a real Windows machine: publishing a release proves
+  # nothing about installed copies. Builds this version's MSI and a newer one
+  # (scripts/ci/set_version.py: the newer app really reports the newer
+  # version), installs the first, and drives the installed app against a
+  # signed feed on 127.0.0.1: check, download and verify, "Update now",
+  # the new version starts; then a release that never starts, and the
+  # updater going back on its own (check-update.ps1). Never published.
+  update:
+    name: update
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build this version's MSI and a newer one
+        shell: pwsh
+        run: |
+          $old = python -I -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $p = $old.Split(".")
+          $new = "$($p[0]).$($p[1]).$([int]$p[2] + 1)"
+          $dir = Join-Path $env:RUNNER_TEMP "update-msis"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          clients/windows/packaging/build-msi.ps1 -HostPython python -Version $old
+          Move-Item "clients/windows/packaging/out/Windolive-$old-x64.msi" (Join-Path $dir "old.msi")
+          python -I scripts/ci/set_version.py $new
+          if ($LASTEXITCODE -ne 0) { throw "set_version failed" }
+          clients/windows/packaging/build-msi.ps1 -HostPython python -Version $new
+          Move-Item "clients/windows/packaging/out/Windolive-$new-x64.msi" (Join-Path $dir "new.msi")
+          "OLD_VERSION=$old" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "NEW_VERSION=$new" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Update, then a bad update that goes back on its own
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --quiet "cryptography==51.0.1"
+          if ($LASTEXITCODE -ne 0) { throw "cannot install cryptography for the test feed" }
+          $dir = Join-Path $env:RUNNER_TEMP "update-msis"
+          clients/windows/packaging/check-update.ps1 -OldMsi (Join-Path $dir "old.msi") -OldVersion $env:OLD_VERSION `
+            -NewMsi (Join-Path $dir "new.msi") -NewVersion $env:NEW_VERSION

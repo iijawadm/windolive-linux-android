@@ -1,7 +1,9 @@
 """Built-in updates: find, fetch and prove a newer Windolive release.
 
-Nothing here runs on its own. The app (or `windolive update ...`) calls it only
-after the user asked: "Check for Updates..." or the opt-in daily check.
+Nothing here runs on its own: the Windows app calls `windolive update ...`
+2 minutes after it starts and then every 12 hours (on unless
+WINDOLIVE_NO_UPDATE=1), and when the person picks "Check for updates now". It
+installs nothing: the person picks "Update now" (clients/windows/src/win/update.rs).
 
 What a check sends: one GET to the GitHub releases API with two headers,
 `Accept` and `User-Agent: Windolive-update-check`. No cookies, no auth, no
@@ -492,6 +494,17 @@ def _stream(
     out_dir = Path(to_dir)
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = out_dir / a.name
+    # Pieces of a download that was cut off (the app quit, the PC slept).
+    for stale in out_dir.glob(".download-*.part"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    # Already here from an earlier check, whole and matching the signed
+    # manifest: keep it. The app checks at every start, and an installer is
+    # hundreds of megabytes; anything else in its place is downloaded again.
+    if final.is_file() and final.stat().st_size == a.size and file_sha256(final) == a.sha256:
+        return final
     fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
     ok = False
     try:
@@ -536,6 +549,14 @@ def _stream(
             except FileNotFoundError:
                 pass
     return final
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def fetch_version(
