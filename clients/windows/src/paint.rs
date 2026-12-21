@@ -127,6 +127,25 @@ impl Canvas {
         });
     }
 
+    /// A straight stroke with round ends.
+    pub fn line(&mut self, (x1, y1): (f32, f32), (x2, y2): (f32, f32), width: f32, c: Rgba) {
+        let half = width / 2.0;
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let long = (dx * dx + dy * dy).max(f32::EPSILON);
+        let e = half + 1.0;
+        self.shape(
+            x1.min(x2) - e,
+            y1.min(y2) - e,
+            x1.max(x2) + e,
+            y1.max(y2) + e,
+            c,
+            |x, y| {
+                let t = (((x - x1) * dx + (y - y1) * dy) / long).clamp(0.0, 1.0);
+                coverage((x - x1 - t * dx).hypot(y - y1 - t * dy) - half)
+            },
+        );
+    }
+
     /// A filled circle.
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, c: Rgba) {
         self.shape(cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0, c, |x, y| {

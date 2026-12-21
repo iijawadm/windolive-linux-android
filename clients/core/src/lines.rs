@@ -7,7 +7,7 @@
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
-//! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
+//! inspect/say/done/note/task ...   (no input: acknowledged as noop)
 //! ```
 //!
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
@@ -15,11 +15,10 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/windolive-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawing: `point X Y "label"`, `point #N`, `circle`, `arrow`, `highlight`
+//! and `clear` go to `Input::show` (marks.rs). The newer shapes (step, card,
+//! pen, answer; `x-draw` in protocol/windolive-protocol.v1.json) need the
+//! `draw` capability, which these clients do not send.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -27,6 +26,8 @@ pub enum Button {
     Right,
     Middle,
 }
+
+use crate::marks::Shape;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
@@ -92,7 +93,11 @@ pub enum Line {
         action: String,
         name: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// `point X Y "label"`, `point #N "label"`, `circle X Y R`,
+    /// `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`: drawn over the
+    /// screen for the person. Posts no input and touches no app.
+    Show(Shape),
+    /// say, done, note, task, inspect, `point "words"`: nothing is posted.
     NoInput {
         verb: String,
     },
@@ -136,7 +141,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Show(_))
     }
 }
 
@@ -375,6 +380,41 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 name: name.trim().to_string(),
             }
         }
+        "point" if rest.starts_with('#') => {
+            let (n, tail) = element_id(rest)?;
+            Line::Show(Shape::Element {
+                n,
+                label: unquote(tail)?,
+            })
+        }
+        "point" if rest.starts_with(|c: char| c.is_ascii_digit() || c == '-') => {
+            let words = rest.find(['"', '\'']).map_or("", |at| &rest[at..]);
+            Line::Show(Shape::Point {
+                x: int(toks.next())?,
+                y: int(toks.next())?,
+                label: unquote(words)?,
+            })
+        }
+        // Options after the numbers (a label, a color) are the brain's; the
+        // shape is drawn without them.
+        "circle" => Line::Show(Shape::Circle {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            r: int(toks.next())?,
+        }),
+        "arrow" => Line::Show(Shape::Arrow {
+            x1: int(toks.next())?,
+            y1: int(toks.next())?,
+            x2: int(toks.next())?,
+            y2: int(toks.next())?,
+        }),
+        "highlight" => Line::Show(Shape::Highlight {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            w: int(toks.next())?,
+            h: int(toks.next())?,
+        }),
+        "clear" => Line::Show(Shape::Clear),
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -467,6 +507,49 @@ mod tests {
         );
         assert_eq!(parse("release all").unwrap(), Line::Release { key: "all".into() });
         assert!(parse("hold mouse sideways").is_err());
+    }
+
+    #[test]
+    fn drawing_lines_are_marks_and_post_nothing() {
+        for (line, shape) in [
+            (
+                r#"point 100 200 "اضغط هنا""#,
+                Shape::Point {
+                    x: 100,
+                    y: 200,
+                    label: "اضغط هنا".into(),
+                },
+            ),
+            (
+                r#"point #7 "Save""#,
+                Shape::Element {
+                    n: 7,
+                    label: "Save".into(),
+                },
+            ),
+            ("circle 10 20 30", Shape::Circle { x: 10, y: 20, r: 30 }),
+            (
+                "arrow 1 2 3 4",
+                Shape::Arrow {
+                    x1: 1,
+                    y1: 2,
+                    x2: 3,
+                    y2: 4,
+                },
+            ),
+            ("highlight 1, 2, 3, 4", Shape::Highlight { x: 1, y: 2, w: 3, h: 4 }),
+            ("clear", Shape::Clear),
+        ] {
+            let got = parse(line).unwrap();
+            assert_eq!(got, Line::Show(shape), "{line}");
+            assert!(!got.posts_input());
+        }
+        // The pointer model's own instruction stays words.
+        assert_eq!(
+            parse(r#"point "Click Apply""#).unwrap(),
+            Line::NoInput { verb: "point".into() }
+        );
+        assert!(parse("circle 10 20").is_err());
     }
 
     /// Lines the Python parser accepts and sends on unchanged.

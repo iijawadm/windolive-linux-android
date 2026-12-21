@@ -156,6 +156,7 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - "Sort by date" in a folder is window sort_date "Downloads" (sort_name, sort_size and sort_type too).
 - "The desktop" is window desktop. "Start" is press win. After either, stop: the user says what comes next.
 - Several things fit (two apps, two files, two people with that name, several browser profiles)? Do not pick one. Ask with one say that names the real choices ("Work or Personal?"), and stop. When the screen or an earlier answer already settles it, do not ask.
+- The user asks where something is or how to do it themselves ("وين أضغط؟", "وريني كيف", "where do I click?"): show them, do not do it for them. Write say with the answer in a few words, then mark the place: point #N "label" when it is in this turn's list, else highlight X Y W H or circle X Y R around it, or arrow X1 Y1 X2 Y2. The marks are drawn over the screen for the user, you will not see them in the screenshots, and they go by themselves. Then done.
 - The browser: use the one that is already open. When none is and the user has several profiles, open "Chrome profile ?" tells you their names, and open "Chrome profile Work" opens one.
 - A line refused as not found: the name was wrong. Read the names the refusal lists and use the right one, or tell the user it is not on this computer. Never open something else instead.
 - A line the user did not allow is final. Never write it again or do the same thing another way: say what is left and stop.
@@ -166,6 +167,8 @@ WIN_OPEN_COMMAND_LINE = (
     'window ACTION "Name"      (minimize, maximize, restore, close, front, left or right: window minimize "Downloads"; '
     "without a name, the window in front)\n"
     "window desktop            (show the desktop; window restore_all brings the windows back)\n"
+    'point X Y "label"         (draw a mark there for the user, only to show them where; also circle X Y R, '
+    "arrow X1 Y1 X2 Y2, highlight X Y W H, clear)\n"
 )
 
 # Background mode acts inside one app at a time without the user's focus or

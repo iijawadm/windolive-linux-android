@@ -27,6 +27,7 @@ class PC:
         self.ws, self.s, self.errors = ws, s, dict(errors or {})
         self.lines, self.said, self.problems, self.confirms = [], [], [], []
         self.approve = True
+        self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
 
     async def ask(self, text, wait=5):
         """One request, until its task ended: the lines it ran."""
@@ -42,6 +43,15 @@ class PC:
                         self.lines.append(c["line"])
                         error = self.errors.get(c["line"])
                         await ack(self.ws, c, ok=error is None, error=error)
+                elif kind == "ax.query":
+                    self.asked_ax.append(d.get("show"))
+                    if self.screen is not None:
+                        self.table += 1
+                        els = [dict(e, n=i) for i, e in enumerate(self.screen, 1)]
+                        reply = dict(table=f"t{self.table}", frame=self.frame, elements=els)
+                        await send(self.ws, "ax.result", query_id=d["query_id"], **reply)
+                    else:
+                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[])
                 elif kind == "confirm.request":
                     self.confirms.append(d)
                     await send(self.ws, "confirm.reply", confirm_id=d["confirm_id"], approved=self.approve)

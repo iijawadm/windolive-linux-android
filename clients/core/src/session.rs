@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
+use crate::marks::{self, Shape};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
@@ -571,6 +572,15 @@ impl<T: Transport> Client<T> {
                             let elements = privacy::element_table(&tree, target, m.frame).0;
                             // Named, so `press #N` can act on one of them.
                             table = Some(self.keep_table(&elements, target));
+                            if q.show == Some(true) {
+                                self.hide_marks();
+                                let marks = marks::numbers(&elements, &m);
+                                if !marks.is_empty() {
+                                    self.b.input.show(&marks);
+                                }
+                            } else if q.show == Some(false) {
+                                self.hide_marks();
+                            }
                             (elements, Some(m.frame))
                         }
                         Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
@@ -673,9 +683,14 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Show(shape) = &line {
+            return self.show(c, shape);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
+        // What was pointed at is about to change.
+        self.hide_marks();
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
@@ -835,6 +850,35 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": via }))
     }
 
+    /// A drawing line: put over the screen for the person, whatever the mode
+    /// (it changes nothing in any app).
+    fn show(&mut self, c: &WireCommand, shape: &Shape) -> Result<Value, String> {
+        let seq = c.frame_seq.or(c.seq);
+        let map = self
+            .frames
+            .iter()
+            .find(|(s, _)| Some(*s) == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping");
+        if *shape == Shape::Clear {
+            self.hide_marks();
+            return Ok(json!({ "via": "overlay" }));
+        }
+        let table = c
+            .element
+            .as_ref()
+            .and_then(|r| self.tables.iter().find(|(t, _, _)| *t == r.table))
+            .map(|(_, t, _)| t.as_slice());
+        if let Some(mark) = shape.on_screen(&map?, table)? {
+            self.b.input.show(&[mark]);
+        }
+        Ok(json!({ "via": "overlay" }))
+    }
+
+    fn hide_marks(&mut self) {
+        self.b.input.show(&[]); // an earlier session may have drawn them
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let full = matches!(self.cfg.scope, CaptureScope::FullScreen { .. });
         if !full && self.binding().is_none() {
@@ -946,6 +990,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.hide_marks();
                 NackScope::Escape
             }
         };

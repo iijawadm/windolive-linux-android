@@ -439,6 +439,7 @@ class Session(FastSession):
         self.fast_runs: dict[int, FastRun] = {}
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
+        self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
         self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
         self.fast_target = None  # (brain clock, Target): what "it" is in the next request
@@ -1613,6 +1614,8 @@ class Session(FastSession):
                     raise instant.InstantError("No screen frame yet: Windolive needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
+                if run is not None and run.plan.kind == "pick":
+                    lines = await self.numbered_lines(b, run, frame)
                 if run is not None:
                     b.gate.asked_for = frozenset(lines)
                 await b.raw(lines)
@@ -1858,11 +1861,13 @@ class Session(FastSession):
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
-    async def ax_reply(self, timeout=2.0):
+    async def ax_reply(self, timeout=2.0, show=None):
         """The client's `ax.result`: the elements of the target app, or of the
-        app in front without one. None when it did not answer in time."""
+        app in front without one. None when it did not answer in time.
+        `show`: the client also draws the numbers (True) or takes them away."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", timeout, query_id=key)
+        extra = {} if show is None else {"show": show}
+        reply = await self.request(key, "ax.query", timeout, query_id=key, **extra)
         return reply if isinstance(reply, dict) else None
 
     async def ax_query(self):

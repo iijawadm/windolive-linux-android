@@ -59,7 +59,7 @@ _LETTERS = str.maketrans(
 _APOSTROPHE = re.compile(r"(?<=\w)['’](?=\w)")
 _SEPARATOR = re.compile(r"[^\w]+|_+")
 # A letter said long ("افتحححح", "pleeease") is the same word.
-_STRETCH = re.compile(r"(\w)\1{2,}")
+_STRETCH = re.compile(r"([^\W\d])\1{2,}")  # never digits: 111 is not 1
 
 # Prefixes glued to an Arabic noun: the article and the prepositions that
 # take it ("للديسكتوب", "باليوتيوب", "عالشاشه"). Longest first.

@@ -537,8 +537,9 @@
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
-      "examples": [{"query_id": "ax_1"}]
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]},
+        "show": {"type": ["boolean", "null"], "description": "Full screen only: also draw each usable control's number `n` over it, for the person to pick one by saying the number."}},
+      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "show": true}]
     }
   }
 }

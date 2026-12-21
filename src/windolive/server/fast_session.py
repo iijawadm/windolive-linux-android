@@ -16,7 +16,8 @@ import asyncio
 from dataclasses import dataclass, replace
 
 from .. import fast, instant
-from ..commands import parse_line, quote
+from ..commands import element_name, parse_line, quote
+from ..elements import ElementStore, parse_table
 from ..fast.text import is_arabic
 from ..platforms import resolve_platform
 
@@ -44,10 +45,24 @@ def arabic(text: str) -> bool:
     return any(is_arabic(w) for w in str(text).split())
 
 
+def same_element(old: dict, table) -> int | None:
+    """The number `old` has in `table`: the same kind and name in the same
+    place, or the only one of that kind and name when it moved."""
+
+    def is_it(el):
+        return el["role"] == old["role"] and element_name(el) == element_name(old) and el.get("enabled") is not False
+
+    like = [(n, el) for n, el in table.elements.items() if is_it(el)]
+    for n, el in like:
+        if all(abs(el[k] - old[k]) <= 3 for k in ("x", "y", "w", "h")):
+            return n
+    return like[0][0] if len(like) == 1 and element_name(old) else None
+
+
 class FastSession:
     """Mixed into Session. State: `_fast_phrases`, `last_fast`,
     `fast_runs`, `fast_choice`, `fast_target`, `fast_done`,
-    `open_question`."""
+    `open_question`, `numbered`."""
 
     def fast_windows(self) -> bool:
         """Fast commands here: the user's PC runs Windows, and the session is
@@ -64,7 +79,10 @@ class FastSession:
         only, and only while it is still about the last request."""
         if not self.fast_windows():
             return None
-        marks = {k: getattr(self, k) for k in ("last_fast", "fast_done", "fast_target", "open_question", "switch_told")}
+        marks = {
+            k: getattr(self, k)
+            for k in ("last_fast", "fast_done", "fast_target", "open_question", "switch_told", "numbered")
+        }
         phrases = self._fast_phrases
         return {
             "t0": self.clock.t0_mono,
@@ -149,6 +167,10 @@ class FastSession:
             if isinstance(reply, str):
                 return self.start_reply(text, reply, user=user)
             return self._run_plan(said, reply, mode, decider, user, learn)
+        if (pick := self._numbers_start(text)) is not None:
+            if isinstance(pick, fast.Plan):
+                return self._run_plan(said, pick, mode, decider, user, False)
+            return self.start_reply(text, pick, user=user)
         if (back := self._fast_undo(text)) is not None:
             return self._run_plan(said, back, mode, decider, user, False)
         if taught := fast.teach.parse(text):
@@ -256,6 +278,78 @@ class FastSession:
         self.tasks.note(q, t.id)
         return q
 
+    # -------------------------------------------- numbers on the buttons
+    def _numbers_start(self, text):
+        """A reply to give (words, or a job that finds them), a Plan that
+        presses the number said, or None when `text` is about neither."""
+        if "ax.query" not in self.capabilities or self.local:
+            return None
+        ar = arabic(text)
+        if fast.numbers.asked(text):
+            return self._show_numbers(ar)
+        if fast.numbers.hide(text):
+            self.numbered = None
+            return self._hide_numbers(ar)
+        up, now = self.numbered, self.clock.now()
+        if up is None or not 0 <= now - up[0] <= fast.numbers.SHOWN_S:
+            return None
+        n = fast.numbers.chosen(text)
+        if n is None:
+            return None
+        if up[1].get(n) is None:
+            return f"ما فيه رقم {n} على الشاشة." if ar or up[2] else f"There is no number {n} on the screen."
+        return fast.Plan((f"press #{n}",), f"رقم {n}" if ar else f"number {n}", kind="pick", id="number")
+
+    async def _show_numbers(self, ar):
+        self.numbered = None
+        reply = await self.ax_reply(3.0, show=True)
+        table = None
+        if reply and reply.get("table"):
+            data = {k: reply.get(k) for k in ("table", "frame", "elements")}
+            try:
+                table = parse_table(data | {"frame_seq": 0})
+            except ValueError as exc:
+                log(f"numbers: {exc}")
+        if table is None or not len(table):
+            return (
+                "ما لقيت أزرار أقدر أرقمها في النافذة اللي قدامك."
+                if ar
+                else "I found no buttons to number in the window in front."
+            )
+        self.numbered = (self.clock.now(), table, ar)
+        return "قل رقم الزر اللي تبيه." if ar else "Say the number of the button you want."
+
+    async def _hide_numbers(self, ar):
+        await self.ax_reply(3.0, show=False)
+        return "تمام." if ar else "OK."
+
+    async def numbered_lines(self, b, run, frame):
+        """`press #N` for the control that had this number, as it is now: the
+        app is read again, and the control must still be there. Its table is
+        given to `b`, so the gate knows what is pressed (Send still asks)."""
+        n = int(run.plan.lines[0].partition("#")[2])
+        up, self.numbered = self.numbered, None
+        gone = instant.InstantError(
+            "الشاشة تغيّرت بعد الأرقام. قل: ورني الأرقام، واختر من جديد."
+            if arabic(run.text) or (up and up[2])
+            else "The screen changed since the numbers were shown. Say “show numbers” and pick again."
+        )
+        reply = await self.ax_reply(3.0)
+        old = up[1].get(n) if up else None
+        if old is None or not reply or not reply.get("table"):
+            raise gone
+        data = {k: reply.get(k) for k in ("table", "frame", "elements")}
+        try:
+            table = parse_table(data | {"frame_seq": 2**31 - 1})  # as new as any frame this line runs on
+        except ValueError:
+            raise gone from None
+        now = same_element(old, table)
+        if now is None or not table.fits(frame.width, frame.height):
+            raise gone
+        b.elements = ElementStore()
+        b.elements.put(table)
+        return [f"press #{now}"]
+
     # ------------------------------------------------------------- teaching
     def _teach(self, text, phrase, meaning, user):
         phrases = self.fast_phrases()
@@ -290,6 +384,8 @@ class FastSession:
 
     async def _reply(self, t, reply):
         await self.publish_tasks()
+        if asyncio.iscoroutine(reply):
+            reply = await reply
         await self.emit("say", text=reply)
         self.tasks.note(reply, t.id)
         self.tasks.done(t.id)

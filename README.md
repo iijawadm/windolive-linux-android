@@ -174,6 +174,8 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
 - **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
 - **"تراجع" / "undo"** right after a command takes it back where Windows can.
+- **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
+- **"وين أضغط؟" / "where do I click?"** is answered on the screen: a circle, an arrow or a box drawn over the place, for you to click. Nothing is clicked for you, and the drawing never gets in the way of the mouse.
 - **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy the list or delete it.
 - **How accurate?** `python tests/command_accuracy.py` runs about 600 everyday phrases (Saudi, Egyptian, Levantine, standard Arabic, English) and prints how many ran the right command and how many ran a wrong one. CI runs it on every change.
 
@@ -301,6 +303,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **يفهم الكلام المتتابع:** "افتح التنزيلات" وبعدها "صغّرها"، أو كل شي في جملة وحدة: "ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ".
 - **يسألك إذا فيه أكثر من خيار:** لو عندك أكثر من بروفايل في كروم يسألك أي واحد. قل "دايم الشغل" وما يسألك مرة ثانية.
 - **تعلّمه بجملة:** "إذا قلت الشغل افتح كروم وجيميل".
+- **"ورني الأرقام"** تحط رقم على كل زر في البرنامج اللي قدامك، وتقول **"اضغط 5"** فيضغطه.
+- **"وين أضغط؟"** يرسم لك دائرة أو سهم على المكان في شاشتك.
 - **"تراجع"** ترجّع آخر أمر، وزر **"ما فهمني"** في الشريط يحفظ الأمر اللي غلط فيه على جهازك بس، وتقدر تنسخه أو تحذفه.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).

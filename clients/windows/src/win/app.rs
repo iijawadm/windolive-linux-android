@@ -434,6 +434,7 @@ fn start() -> Result<(), String> {
         apply_language(&load_settings());
         let first = load_settings();
         super::bar::create(instance, main, first.bar_at).map_err(|e| format!("bar: {e}"))?;
+        super::marks::create(instance)?;
         super::bar::ring_wanted(!first.plain_pointer);
         SILENT.store(first.silent, Ordering::SeqCst);
         super::bar::state(|s| s.silent = first.silent);
@@ -2824,6 +2825,43 @@ fn take_shots(dir: &std::path::Path) {
         );
         shot(bar(), 16, "bar-problem");
         super::bar::hide();
+        // What it draws when asked "where?", and the numbers on controls.
+        {
+            use windolive_client_core::marks::Mark;
+            super::marks::show(&[
+                Mark::Outline {
+                    rect: [420.0, 260.0, 160.0, 44.0],
+                    label: "اضغط هنا عشان تحفظ".into(),
+                },
+                Mark::Arrow {
+                    x1: 250.0,
+                    y1: 420.0,
+                    x2: 412.0,
+                    y2: 300.0,
+                },
+                Mark::Circle {
+                    x: 700.0,
+                    y: 380.0,
+                    r: 45.0,
+                },
+            ]);
+            shot(super::marks::window(), 0, "marks-where");
+            super::marks::show(&[]);
+            let numbers: Vec<Mark> = (0..24u32)
+                .map(|i| Mark::Number {
+                    n: i + 1,
+                    rect: [
+                        300.0 + 60.0 * f64::from(i % 8),
+                        250.0 + 40.0 * f64::from(i / 8),
+                        56.0,
+                        36.0,
+                    ],
+                })
+                .collect();
+            super::marks::show(&numbers);
+            shot(super::marks::window(), 0, "marks-numbers");
+            super::marks::show(&[]);
+        }
         // The welcome tour, every page.
         for (setup, pages) in [(false, 0..5usize), (true, 4..5)] {
             super::tour::open("Ctrl+Space", setup);

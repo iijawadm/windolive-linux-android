@@ -460,6 +460,9 @@ pub struct AxQuery {
     pub query_id: String,
     #[serde(default)]
     pub app: Option<String>,
+    /// Draw each control's number over it for the person (full screen only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

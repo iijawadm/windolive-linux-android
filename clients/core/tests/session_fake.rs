@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use windolive_client_core::backend::{AxAction, Input};
 use windolive_client_core::fakes::{self, FakeHandles};
+use windolive_client_core::marks::Mark;
 use windolive_client_core::media;
 use windolive_client_core::plan::PlannedEvent;
 use windolive_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -1327,4 +1328,66 @@ fn a_command_id_runs_at_most_once() {
         .filter(|(_, e)| e.to_string().starts_with("unicode"))
         .count();
     assert_eq!(typed, 1, "\"a\" was typed once");
+}
+
+#[test]
+fn marks_are_drawn_for_the_person_and_go_when_something_is_done() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    *h.front.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    let mut words = button("Total", [700, 300, 80, 30], true);
+    words.role = "text".into();
+    *h.tree.borrow_mut() = vec![
+        button("Search", [600, 300, 80, 30], true),
+        button("Greyed", [600, 400, 80, 30], false),
+        words,
+    ];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let seq = brain.expect("media.frame.meta")["seq"].clone();
+    // The numbers: only what can be pressed now, each the element's own.
+    brain.say("ax.query", json!({"query_id": "q1", "show": true}));
+    c.pump(T).unwrap();
+    let table = brain.expect("ax.result")["table"].clone();
+    assert_eq!(
+        *h.shown.borrow(),
+        vec![Mark::Number {
+            n: 1,
+            rect: [600.0, 300.0, 80.0, 30.0]
+        }]
+    );
+    let mut id = 0;
+    let mut run = |brain: &mut _, c: &mut _, line: &str| {
+        id += 1;
+        command(
+            brain,
+            c,
+            json!([{"cmd_id": format!("c{id}"), "line": line, "frame_seq": seq, "mode": "drive",
+                    "element": {"table": table, "n": 1}}]),
+        )[0]
+        .clone()
+    };
+    // A drawing is added and posts nothing.
+    let r = run(&mut brain, &mut c, r#"point #1 "Here""#);
+    assert_eq!(r["observed"]["via"], json!("overlay"));
+    run(&mut brain, &mut c, "circle 640 360 20");
+    assert_eq!(h.shown.borrow().len(), 3);
+    assert_eq!(
+        h.shown.borrow()[1],
+        Mark::Outline {
+            rect: [600.0, 300.0, 80.0, 30.0],
+            label: "Here".into()
+        }
+    );
+    assert!(h.posted.borrow().is_empty());
+    let r = run(&mut brain, &mut c, "circle 5000 360 20");
+    assert!(r["error"].as_str().unwrap().contains("outside the frame"), "{r}");
+    // Doing something takes them away, and so does `clear`.
+    run(&mut brain, &mut c, "press #1");
+    assert!(h.shown.borrow().is_empty());
+    run(&mut brain, &mut c, "highlight 10 20 30 40");
+    assert_eq!(h.shown.borrow().len(), 1);
+    run(&mut brain, &mut c, "clear");
+    assert!(h.shown.borrow().is_empty());
 }
