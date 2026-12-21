@@ -228,6 +228,50 @@ def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_pa
     assert sorted(p.name for p in out_dir.iterdir()) == ["Windolive-macOS.dmg"]
 
 
+def _asset_gets(gh, name):
+    return [r for r in gh.requests if r[1].endswith("/" + name)]
+
+
+def test_a_verified_download_already_there_is_not_fetched_again(gh, feed_dir, key, tmp_path):
+    """The app checks at every start; a 233 MB installer it already has,
+    whole and matching the signed manifest, is kept, not downloaded again."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    out_dir = tmp_path / "dl"
+    first = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+    assert len(_asset_gets(gh, "Windolive-macOS.dmg")) == 1
+    (out_dir / ".download-cut-off.part").write_bytes(b"half")  # a download that was interrupted
+    again = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+    assert again["path"] == first["path"] and Path(again["path"]).read_bytes() == DMG
+    assert len(_asset_gets(gh, "Windolive-macOS.dmg")) == 1  # not fetched again
+    # The manifest and its signature were still checked again.
+    assert len(_asset_gets(gh, "windolive-update.json.sig")) == 2
+    assert sorted(p.name for p in out_dir.iterdir()) == ["Windolive-macOS.dmg"]
+
+
+@pytest.mark.parametrize("damage", ["other bytes", "cut short"])
+def test_a_damaged_or_swapped_download_already_there_is_replaced(gh, feed_dir, key, tmp_path, damage):
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    out_dir = tmp_path / "dl"
+    out_dir.mkdir()
+    bad = b"Y" * len(DMG) if damage == "other bytes" else DMG[:-1]
+    (out_dir / "Windolive-macOS.dmg").write_bytes(bad)
+    out = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+    assert Path(out["path"]).read_bytes() == DMG
+    assert len(_asset_gets(gh, "Windolive-macOS.dmg")) == 1
+
+
+def test_the_rollback_copy_already_there_is_not_fetched_again(gh, feed_dir, key, tmp_path):
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    release(feed_dir, "0.4.0", priv)
+    for _ in range(2):
+        out = update.fetch_version("0.3.0", tmp_path / "rollback", "macos-arm64", feed(gh, keys))
+        assert Path(out["path"]).read_bytes() == DMG
+    assert len([r for r in gh.requests if r[1].endswith("/v0.3.0/Windolive-macOS.dmg")]) == 1
+
+
 def test_sha256_mismatch_refused_and_deleted(gh, feed_dir, key, tmp_path):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
@@ -482,12 +526,81 @@ def test_release_signing_script_matches_the_reader(tmp_path, monkeypatch):
     pub = k.public_key().public_bytes(s.Encoding.Raw, s.PublicFormat.Raw)
     (tmp_path / "Windolive-windows-x64.msi").write_bytes(b"msi" * 100)
     monkeypatch.setenv("WINDOLIVE_UPDATE_KEY", base64.b64encode(raw).decode())
-    assert mod.main(["x", str(tmp_path), "v0.8.0"]) == 0
+    app_keys = tmp_path / "app_keys.json"
+    app_keys.write_text(keys_json(pub))
+    assert mod.main(["x", str(tmp_path), "v0.8.0"], keys_file=app_keys) == 0
     data = (tmp_path / "windolive-update.json").read_bytes()
     update.verify_signature(data, (tmp_path / "windolive-update.json.sig").read_bytes(), [pub])
     m = update.parse_manifest(data)
     assert m.version == "0.8.0" and m.assets["windows-x64"].size == 300
     monkeypatch.delenv("WINDOLIVE_UPDATE_KEY")
     (tmp_path / "windolive-update.json").unlink()
-    assert mod.main(["x", str(tmp_path), "v0.8.0"]) == 0  # no key: nothing written, the release still ships
+    (tmp_path / "windolive-update.json.sig").unlink()
+    # No key: the release stops; a release no installed app can verify reaches nobody.
+    assert mod.main(["x", str(tmp_path), "v0.8.0"], keys_file=app_keys) == 1
     assert not (tmp_path / "windolive-update.json").exists()
+
+
+def _sign_update_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "sign_update", Path(__file__).parent.parent / "scripts" / "release" / "sign_update.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_release_signing_refuses_a_key_the_apps_do_not_carry(tmp_path, monkeypatch, capsys):
+    """A rotated or mistyped secret would sign releases every installed app
+    refuses. The release stops instead, and writes no manifest."""
+    import base64
+
+    mod = _sign_update_module()
+    secret, _ = keygen()
+    _, other_pub = keygen()
+    keys = tmp_path / "keys.json"
+    keys.write_text(keys_json(other_pub))
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "Windolive-windows-x64.msi").write_bytes(b"msi" * 100)
+    monkeypatch.setenv("WINDOLIVE_UPDATE_KEY", base64.b64encode(secret).decode())
+    assert mod.main(["x", str(dist), "v1.0.0"], keys_file=keys) == 1
+    assert "does not match" in capsys.readouterr().out
+    assert sorted(p.name for p in dist.iterdir()) == ["Windolive-windows-x64.msi"]
+
+
+def test_release_signing_checks_against_the_shipped_app_keys(tmp_path, monkeypatch):
+    """By default the check uses src/windolive/update_keys.json, the file the
+    apps are built with, and a matching key passes."""
+    import base64
+
+    mod = _sign_update_module()
+    assert mod.APP_KEYS == Path(update.__file__).with_name("update_keys.json").resolve()
+    assert mod.app_keys(mod.APP_KEYS) == update.load_keys()
+    secret, pub = keygen()
+    keys = tmp_path / "keys.json"
+    keys.write_text(keys_json(b"\x01" * 32, pub))  # an old key first: any carried key may match
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "Windolive-windows-x64.msi").write_bytes(b"msi" * 100)
+    monkeypatch.setenv("WINDOLIVE_UPDATE_KEY", base64.b64encode(secret).decode())
+    assert mod.main(["x", str(dist), "v1.0.0"], keys_file=keys) == 0
+    data = (dist / "windolive-update.json").read_bytes()
+    update.verify_signature(data, (dist / "windolive-update.json.sig").read_bytes(), [pub])
+
+
+def test_release_signing_refuses_an_empty_key_file(tmp_path, monkeypatch):
+    import base64
+
+    mod = _sign_update_module()
+    secret, _ = keygen()
+    keys = tmp_path / "keys.json"
+    keys.write_text(json.dumps({"schema": 1, "keys": []}))
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "Windolive-windows-x64.msi").write_bytes(b"msi")
+    monkeypatch.setenv("WINDOLIVE_UPDATE_KEY", base64.b64encode(secret).decode())
+    with pytest.raises(SystemExit, match="no Ed25519 public key"):
+        mod.main(["x", str(dist), "v1.0.0"], keys_file=keys)

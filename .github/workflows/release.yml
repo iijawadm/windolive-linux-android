@@ -121,8 +121,10 @@ jobs:
             echo "::warning::no SBOM: turn on the dependency graph in Settings > Code security"
           fi
       # The signed update manifest apps check before updating themselves
-      # (src/windolive/update.py). The key is a repository secret; without it
-      # the release ships unsigned and apps do not update to it on their own.
+      # (src/windolive/update.py). The key is a repository secret. The step
+      # fails when the secret is missing or does not match the public key in
+      # src/windolive/update_keys.json: such a release would reach no
+      # installed app through the updater.
       - name: Sign the update manifest
         env:
           WINDOLIVE_UPDATE_KEY: ${{ secrets.WINDOLIVE_UPDATE_KEY }}
