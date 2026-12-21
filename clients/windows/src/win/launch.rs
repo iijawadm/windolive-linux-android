@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_ANY, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU,
 };
@@ -159,6 +160,33 @@ fn switch_to(h: HWND) -> Result<(), String> {
     }
 }
 
+/// Has Windows an app for links of this scheme ("whatsapp", "spotify")? An
+/// app registers one under HKEY_CLASSES_ROOT\<scheme> with a "URL Protocol"
+/// value; without it ShellExecute would only ask which app to look for.
+fn scheme_registered(scheme: &str) -> bool {
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+    {
+        return false;
+    }
+    let key = HSTRING::from(scheme);
+    // SAFETY: a read of one value's presence; no buffer is passed.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            PCWSTR(key.as_ptr()),
+            w!("URL Protocol"),
+            RRF_RT_ANY,
+            None,
+            None,
+            None,
+        )
+    };
+    r == ERROR_SUCCESS
+}
+
 /// Start or switch to `target` (see `crate::launch`). Returns `observed.via`.
 pub fn open(target: &str) -> Result<&'static str, String> {
     let windows = running();
@@ -168,7 +196,7 @@ pub fn open(target: &str) -> Result<&'static str, String> {
         walk(&dir, 0, &mut shortcuts);
     }
     let names: Vec<String> = shortcuts.iter().map(|(n, _)| n.clone()).collect();
-    match launch::resolve(target, &named, &names)? {
+    match launch::resolve_with(target, &named, &names, &scheme_registered)? {
         Launch::Link(url) => shell_open(&HSTRING::from(url)).map(|()| "open-link"),
         Launch::Folder(f) => shell_open(&known_folder(f)?).map(|()| "open-folder"),
         Launch::Shortcut(i) => shell_open(&HSTRING::from(shortcuts[i].1.as_os_str())).map(|()| "open-app"),

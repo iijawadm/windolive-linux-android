@@ -89,6 +89,61 @@ fn risky(name: &str) -> bool {
     })
 }
 
+/// Windows Settings pages by name ("wifi settings"): fast commands and the
+/// planner open them without a `ms-settings:` link of their own.
+const SETTINGS_PAGES: [(&[&str], &str); 10] = [
+    (&["wifi settings", "wi fi settings", "wifi"], "ms-settings:network-wifi"),
+    (&["bluetooth settings", "bluetooth"], "ms-settings:bluetooth"),
+    (&["sound settings", "audio settings"], "ms-settings:sound"),
+    (&["display settings", "brightness settings"], "ms-settings:display"),
+    (&["windows update", "update settings"], "ms-settings:windowsupdate"),
+    (&["network settings", "internet settings"], "ms-settings:network"),
+    (&["apps settings", "installed apps"], "ms-settings:appsfeatures"),
+    (&["battery settings", "power settings"], "ms-settings:batterysaver"),
+    (&["notification settings"], "ms-settings:notifications"),
+    (&["microphone settings"], "ms-settings:privacy-microphone"),
+];
+
+/// Apps that are often installed from the Microsoft Store (no Start menu
+/// shortcut file to find) or not installed at all: their own link scheme,
+/// used only when Windows has it registered, else their website. Both are
+/// fixed text here, never taken from the request.
+const STORE_APPS: [(&[&str], Option<&str>, Option<&str>); 17] = [
+    (&["whatsapp"], Some("whatsapp:"), Some("https://web.whatsapp.com")),
+    (&["telegram"], Some("tg:"), Some("https://web.telegram.org")),
+    (&["spotify"], Some("spotify:"), Some("https://open.spotify.com")),
+    (&["discord"], Some("discord:"), Some("https://discord.com/app")),
+    (&["steam"], Some("steam:"), Some("https://store.steampowered.com")),
+    (
+        &["epic games launcher", "epic games"],
+        Some("com.epicgames.launcher:"),
+        Some("https://store.epicgames.com"),
+    ),
+    (&["minecraft"], Some("minecraft:"), Some("https://www.minecraft.net")),
+    (&["roblox"], None, Some("https://www.roblox.com")),
+    (&["capcut"], None, Some("https://www.capcut.com")),
+    (&["zoom"], None, Some("https://app.zoom.us")),
+    (
+        &["microsoft teams", "teams"],
+        Some("msteams:"),
+        Some("https://teams.microsoft.com"),
+    ),
+    (&["camera"], Some("microsoft.windows.camera:"), None),
+    (&["photos"], Some("ms-photos:"), None),
+    (&["clock", "alarms"], Some("ms-clock:"), None),
+    (&["microsoft store", "store"], Some("ms-windows-store:"), None),
+    (&["xbox"], Some("xbox:"), None),
+    (&["microsoft edge", "edge"], Some("microsoft-edge:"), None),
+];
+
+/// Office apps not installed: their web versions.
+const WEB_ONLY: [(&[&str], &str); 4] = [
+    (&["word"], "https://www.office.com/launch/word"),
+    (&["excel"], "https://www.office.com/launch/excel"),
+    (&["powerpoint"], "https://www.office.com/launch/powerpoint"),
+    (&["outlook"], "https://outlook.live.com"),
+];
+
 /// Spoken or common names for apps whose shortcut is named differently.
 const ALIASES: [(&str, &str); 8] = [
     ("edge", "microsoft edge"),
@@ -161,11 +216,38 @@ fn score(want: &str, have: &str) -> u8 {
     u8::from(want.len() >= 4 && have.contains(want))
 }
 
+/// A running window whose title names `want` (switch to it), refused when
+/// it is a shell.
+fn title_switch(want: &str, running: &[(String, String)]) -> Option<Result<Launch, String>> {
+    let i = running
+        .iter()
+        .position(|(_, title)| want.len() >= 4 && score(want, &normalize(title)) >= 2)?;
+    Some(if risky(&running[i].0) || risky(&running[i].1) {
+        Err(format!(
+            "denied: Windolive does not open {want} (shells and script hosts)"
+        ))
+    } else {
+        Ok(Launch::Switch(i))
+    })
+}
+
 /// Pick what `open target` does. `running`: names of apps with a window now
 /// (their exe stem, e.g. "chrome", and window title); `shortcuts`: Start
 /// menu shortcut names. A running app is switched to rather than started
 /// again; a weak match is refused rather than starting the wrong app.
 pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String]) -> Result<Launch, String> {
+    resolve_with(target, running, shortcuts, &|_| false)
+}
+
+/// `resolve`, also knowing which link schemes Windows has an app for
+/// (`registered("whatsapp")`): a Store app opens through its own scheme, an
+/// app that is not installed through its website (STORE_APPS, WEB_ONLY).
+pub fn resolve_with(
+    target: &str,
+    running: &[(String, String)],
+    shortcuts: &[String],
+    registered: &dyn Fn(&str) -> bool,
+) -> Result<Launch, String> {
     let target = target.trim();
     if target.is_empty() || target.chars().count() > MAX_OPEN_CHARS {
         return Err("bad_command: open needs an app, folder or link".into());
@@ -179,6 +261,9 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
     let want = normalize(target);
     if want == "settings" || want == "windows settings" {
         return Ok(Launch::Link("ms-settings:".into()));
+    }
+    if let Some((_, page)) = SETTINGS_PAGES.iter().find(|(names, _)| names.contains(&want.as_str())) {
+        return Ok(Launch::Link((*page).into()));
     }
     if REFUSED.contains(&want.as_str()) || risky(&want) {
         return Err(format!(
@@ -224,17 +309,23 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
     if let Some((_, exe)) = SYSTEM_APPS.iter().find(|(names, _)| names.contains(&want.as_str())) {
         return Ok(Launch::System(exe));
     }
-    let title_hit = running
-        .iter()
-        .position(|(_, title)| want.len() >= 4 && score(&want, &normalize(title)) >= 2);
-    if let Some(i) = title_hit {
-        return if risky(&running[i].0) || risky(&running[i].1) {
-            Err(format!(
-                "denied: Windolive does not open {target} (shells and script hosts)"
-            ))
-        } else {
-            Ok(Launch::Switch(i))
-        };
+    if let Some((_, scheme, web)) = STORE_APPS.iter().find(|(names, _, _)| names.contains(&want.as_str())) {
+        if let Some(scheme) = scheme.filter(|s| registered(s.trim_end_matches(':'))) {
+            return Ok(Launch::Link(scheme.into()));
+        }
+        // A window of it is open (a Store app runs under another exe name).
+        if let Some(i) = title_switch(&want, running) {
+            return i;
+        }
+        if let Some(web) = web {
+            return Ok(Launch::Link((*web).into()));
+        }
+    }
+    if let Some(i) = title_switch(&want, running) {
+        return i;
+    }
+    if let Some((_, web)) = WEB_ONLY.iter().find(|(names, _)| names.contains(&want.as_str())) {
+        return Ok(Launch::Link((*web).into()));
     }
     Err(format!(
         "bad_command: no app named {target:?} in the Start menu; open it another way (the Start button)"
@@ -326,5 +417,56 @@ mod tests {
             resolve("Photoshop", &[], &shortcuts).is_err(),
             "no guess at the wrong app"
         );
+    }
+
+    #[test]
+    fn settings_pages_open_by_name() {
+        for (name, page) in [
+            ("wifi settings", "ms-settings:network-wifi"),
+            ("Bluetooth settings", "ms-settings:bluetooth"),
+            ("sound settings", "ms-settings:sound"),
+            ("display settings", "ms-settings:display"),
+            ("Windows Update", "ms-settings:windowsupdate"),
+        ] {
+            assert_eq!(resolve(name, &[], &[]), Ok(Launch::Link(page.into())), "{name}");
+        }
+    }
+
+    #[test]
+    fn store_apps_open_through_their_scheme_or_their_website() {
+        let none = |_: &str| false;
+        let all = |_: &str| true;
+        // Installed from the Store: no shortcut file, but the scheme is registered.
+        assert_eq!(
+            resolve_with("WhatsApp", &[], &[], &all),
+            Ok(Launch::Link("whatsapp:".into()))
+        );
+        assert_eq!(
+            resolve_with("Camera", &[], &[], &all),
+            Ok(Launch::Link("microsoft.windows.camera:".into()))
+        );
+        // Not installed: the website, never a "look for an app" prompt.
+        assert_eq!(
+            resolve_with("WhatsApp", &[], &[], &none),
+            Ok(Launch::Link("https://web.whatsapp.com".into()))
+        );
+        assert_eq!(
+            resolve_with("Spotify", &[], &[], &none),
+            Ok(Launch::Link("https://open.spotify.com".into()))
+        );
+        assert_eq!(
+            resolve_with("Word", &[], &[], &none),
+            Ok(Launch::Link("https://www.office.com/launch/word".into()))
+        );
+        // A Start menu shortcut still wins (the desktop installer's app).
+        let shortcuts = names(&["WhatsApp"]);
+        assert_eq!(resolve_with("whatsapp", &[], &shortcuts, &all), Ok(Launch::Shortcut(0)));
+        // An open window of a Store app (another exe name) is switched to.
+        let running = run(&[("ApplicationFrameHost.exe", "WhatsApp")]);
+        assert_eq!(resolve_with("WhatsApp", &running, &[], &none), Ok(Launch::Switch(0)));
+        // Camera with no scheme and no website: not guessed.
+        assert!(resolve_with("Camera", &[], &[], &none).is_err());
+        // Only names: a scheme or a path in the request is still refused.
+        assert!(resolve_with("whatsapp:send?phone=1", &[], &[], &all).is_err());
     }
 }
