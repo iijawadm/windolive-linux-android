@@ -786,7 +786,7 @@ fn recording() -> bool {
     UI.with(|ui| ui.borrow().as_ref().is_some_and(|u| u.recorder.is_some()))
 }
 
-/// "Version 0.9.5", for Settings' side panel.
+/// "Version 0.9.6", for Settings' side panel.
 fn version_label() -> String {
     format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"))
 }
