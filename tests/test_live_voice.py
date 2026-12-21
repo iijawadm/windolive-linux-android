@@ -28,7 +28,9 @@ def test_gemini_setup_names_the_voice_only_when_chosen():
     plain = build_setup_message("gemini-live-1", LiveSessionConfig())
     assert "speechConfig" not in plain["setup"]["generationConfig"]
     voiced = build_setup_message("gemini-live-1", LiveSessionConfig(voice_name="Puck"))
-    assert voiced["setup"]["generationConfig"]["speechConfig"] == {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}}
+    assert voiced["setup"]["generationConfig"]["speechConfig"] == {
+        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}
+    }
 
 
 def test_openai_session_carries_voice_and_speed():

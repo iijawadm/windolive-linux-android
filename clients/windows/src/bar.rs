@@ -86,9 +86,13 @@ pub fn phase_of(line: &str) -> Option<Phase> {
 pub const LIVE_SETTLE_MS: u64 = 2500;
 
 /// The phase Live settles back to, `quiet_ms` after the last change.
-pub fn live_settle(phase: Phase, quiet_ms: u64, agent_talking: bool) -> Phase {
+/// `muted`: the person muted the microphone, so nothing listens.
+pub fn live_settle(phase: Phase, quiet_ms: u64, agent_talking: bool, muted: bool) -> Phase {
     if agent_talking {
         return Phase::Speaking;
+    }
+    if muted {
+        return if phase == Phase::Speaking { Phase::Idle } else { phase };
     }
     match phase {
         Phase::Thinking | Phase::Acting | Phase::Speaking | Phase::Idle if quiet_ms >= LIVE_SETTLE_MS => {
@@ -283,11 +287,7 @@ pub fn hit(l: &Layout, x: i32, y: i32) -> Hit {
     if let Some((b, _)) = l.buttons.iter().find(|(_, r)| r.contains(x, y)) {
         return Hit::Button(*b);
     }
-    if l.pill.contains(x, y) {
-        Hit::Drag
-    } else {
-        Hit::Outside
-    }
+    if l.pill.contains(x, y) { Hit::Drag } else { Hit::Outside }
 }
 
 /// Where the bar goes: the saved spot if it still fits on a screen (the
@@ -330,10 +330,16 @@ mod tests {
 
     #[test]
     fn live_settles_back_to_listening() {
-        assert_eq!(live_settle(Phase::Acting, 100, false), Phase::Acting);
-        assert_eq!(live_settle(Phase::Acting, LIVE_SETTLE_MS, false), Phase::Listening);
-        assert_eq!(live_settle(Phase::Listening, 9999, true), Phase::Speaking);
-        assert_eq!(live_settle(Phase::Problem, 9999, false), Phase::Problem);
+        assert_eq!(live_settle(Phase::Acting, 100, false, false), Phase::Acting);
+        assert_eq!(
+            live_settle(Phase::Acting, LIVE_SETTLE_MS, false, false),
+            Phase::Listening
+        );
+        assert_eq!(live_settle(Phase::Listening, 9999, true, false), Phase::Speaking);
+        assert_eq!(live_settle(Phase::Problem, 9999, false, false), Phase::Problem);
+        // Muted: never back to "listening" on its own.
+        assert_eq!(live_settle(Phase::Idle, 9999, false, true), Phase::Idle);
+        assert_eq!(live_settle(Phase::Speaking, 9999, false, true), Phase::Idle);
         // Every state has its own color.
         let all = [
             Phase::Idle,
@@ -357,10 +363,7 @@ mod tests {
         assert!(enabled(Button::Mic, &idle));
         assert!(!enabled(Button::Stop, &idle));
         assert!(enabled(Button::Type, &idle));
-        let task = State {
-            busy: true,
-            ..idle
-        };
+        let task = State { busy: true, ..idle };
         assert!(!enabled(Button::Mic, &task), "no talking over a running task");
         assert!(enabled(Button::Stop, &task));
         assert!(!enabled(Button::Type, &task));

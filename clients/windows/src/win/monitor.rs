@@ -57,6 +57,18 @@ pub fn close() {
     CLOSING.store(true, Ordering::SeqCst);
 }
 
+/// The control bar's Stop: one stop of the running task, as Esc twice, and
+/// unlike `close` it is used up by the next `drain`, so the next task runs.
+/// Counted as the user's input too, so typing in progress stops at once.
+static STOP_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// Stop the running task as Esc twice does. Safe from any thread. A stop
+/// asked while no task runs is dropped when the next one starts.
+pub fn stop_task() {
+    STOP_ONCE.store(true, Ordering::SeqCst);
+    USER_INPUT.fetch_add(1, Ordering::SeqCst);
+}
+
 pub fn closing() -> bool {
     CLOSING.load(Ordering::SeqCst)
 }
@@ -245,6 +257,7 @@ impl Monitor {
             *w = hooks::HookWatch::default();
         }
         MISSED.store(false, Ordering::SeqCst);
+        STOP_ONCE.store(false, Ordering::SeqCst);
         Ok(Monitor { rx, thread })
     }
 
@@ -259,7 +272,8 @@ impl Monitor {
         if LOST.swap(false, Ordering::SeqCst) {
             events.extend(hooks::hooks_lost(now()));
         }
-        if closing() {
+        // `|` not `||`: a stop asked while closing is used up all the same.
+        if STOP_ONCE.swap(false, Ordering::SeqCst) | closing() {
             events.extend(hooks::stop_asked(now()));
         }
         events

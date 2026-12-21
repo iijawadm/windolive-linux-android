@@ -108,6 +108,7 @@ impl Canvas {
     }
 
     /// The outline of a rounded rectangle, `width` thick, inside its edge.
+    #[allow(clippy::too_many_arguments)] // a box, a radius, a width and a color
     pub fn round_rect_line(&mut self, l: f32, t: f32, w: f32, h: f32, r: f32, width: f32, c: Rgba) {
         self.shape(l - 1.0, t - 1.0, l + w + 1.0, t + h + 1.0, c, |x, y| {
             let d = round_rect_distance(x, y, l, t, w, h, r);
@@ -116,6 +117,7 @@ impl Canvas {
     }
 
     /// A soft shadow under a rounded rectangle, fading over `blur` pixels.
+    #[allow(clippy::too_many_arguments)] // a box, a radius, a width and a color
     pub fn shadow(&mut self, l: f32, t: f32, w: f32, h: f32, r: f32, blur: f32, c: Rgba) {
         let blur = blur.max(1.0);
         self.shape(l - blur, t - blur, l + w + blur, t + h + blur, c, |x, y| {
@@ -308,6 +310,9 @@ mod tests {
         c.restore_alpha(&saved);
         assert_eq!(c.px[3], 0xff12_3456);
         assert_eq!(Rgba::rgb(1, 2, 3).colorref(), 0x0003_0201);
-        assert_eq!(Rgba::rgb(0, 0, 0).mix(Rgba::rgb(200, 100, 0), 0.5), Rgba::rgb(100, 50, 0));
+        assert_eq!(
+            Rgba::rgb(0, 0, 0).mix(Rgba::rgb(200, 100, 0), 0.5),
+            Rgba::rgb(100, 50, 0)
+        );
     }
 }

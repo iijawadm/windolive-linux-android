@@ -102,7 +102,10 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: false,
         url: "https://openrouter.ai/keys",
         models: &[
-            ("openrouter:anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 (recommended)"),
+            (
+                "openrouter:anthropic/claude-sonnet-5.5",
+                "Claude Sonnet 5.5 (recommended)",
+            ),
             ("openrouter:anthropic/claude-haiku-5.5", "Claude Haiku 5.5"),
             ("openrouter:google/gemini-3.8-flash", "Gemini 3.8 Flash"),
         ],
@@ -345,21 +348,40 @@ there. {talk} Press Esc twice to stop a task at any time."
 pub fn key_status(provider: &Provider, keys: &Keys, env: &dyn Fn(&str) -> Option<String>) -> String {
     let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
     let have = if keys.get(provider.env).is_some() {
-        "A key is saved. Paste a new one to replace it."
+        KEY_HAVE[0]
     } else if set(provider.env) {
-        "Using the key from your Windows environment (setx). Paste one here to replace it."
+        KEY_HAVE[1]
     } else {
-        "No key yet. Click Get a key, copy it, and paste it above."
+        KEY_HAVE[2]
     };
     let all = merged(keys, env);
     let voice = if voice_ready(&all) {
-        "Voice is ready."
+        KEY_VOICE[0]
     } else if provider.voice {
-        "This key also turns on voice."
+        KEY_VOICE[1]
     } else {
-        "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)"
+        KEY_VOICE[2]
     };
     format!("{have} {voice}")
+}
+
+const KEY_HAVE: [&str; 3] = [
+    "A key is saved. Paste a new one to replace it.",
+    "Using the key from your Windows environment (setx). Paste one here to replace it.",
+    "No key yet. Click Get a key, copy it, and paste it above.",
+];
+const KEY_VOICE: [&str; 3] = [
+    "Voice is ready.",
+    "This key also turns on voice.",
+    "This key is all you need: voice runs on this PC. (A free Gemini key adds live two-way conversation.)",
+];
+
+/// Every line [`key_status`] can say (Settings keeps room for the longest).
+pub fn key_status_texts() -> Vec<String> {
+    KEY_HAVE
+        .iter()
+        .flat_map(|h| KEY_VOICE.iter().map(move |v| format!("{h} {v}")))
+        .collect()
 }
 
 /// A warning when `key` clearly belongs to another company than
@@ -520,10 +542,16 @@ impl MicGate {
 }
 
 /// The shortcut's two ways of talking, as Settings lists them.
-pub const TALK_CHOICES: [(&str, &str); 2] = [
-    ("live", "Live conversation: press once, talk, press again to end"),
-    ("hold", "Push to talk: hold the shortcut while you speak"),
-];
+pub const TALK_CHOICES: [(&str, &str); 2] = [("live", "Live conversation"), ("hold", "Push to talk")];
+
+/// Settings' line under "How to talk".
+pub const TALK_NOTE: &str = "Live conversation: press the shortcut once and just talk; Windolive answers out loud \
+and you can cut in. Push to talk: hold the shortcut while you speak, or tap it, talk, and tap it again.";
+
+/// Settings' line under the voice box, with a live model and without one.
+pub const VOICE_NOTE: &str = "The voice Windolive answers with in a live conversation.";
+pub const NO_VOICE_CHOICE: &str =
+    "Windolive talks back in a live conversation, which needs a Gemini or OpenAI key (Gemini's is free).";
 
 /// How the shortcut works now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,8 +654,9 @@ pub const NO_VOICE: &str = "To talk out loud, add a free Gemini key in Settings 
 
 /// Settings' check box: may Windolive use the mouse and keyboard. Off, it
 /// only shows each step it would take.
-pub const DRIVE_CHECK: &str = "Let Windolive click and type for me. It asks before risky steps (sending, \
-deleting, paying). Off: it only shows the steps.";
+pub const DRIVE_TITLE: &str = "Let Windolive click and type for me";
+pub const DRIVE_NOTE: &str =
+    "It asks before risky steps (sending, deleting, paying). Off: it only shows the steps it would take.";
 
 /// `~/.windolive/app.json`: the app's own settings (never a key).
 pub fn settings_path(home: &Path) -> PathBuf {
@@ -636,7 +665,7 @@ pub fn settings_path(home: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    /// None until the person saved Settings ([`DRIVE_CHECK`]).
+    /// None until the person saved Settings ([`DRIVE_TITLE`]).
     #[serde(default)]
     pub drive: Option<bool>,
     /// The talk shortcut's label (one of [`HOTKEYS`]); None: the first.

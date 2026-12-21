@@ -45,6 +45,12 @@ pub struct Log {
 }
 
 impl Log {
+    pub const fn new() -> Log {
+        Log {
+            entries: VecDeque::new(),
+        }
+    }
+
     /// Adds what `line` (a progress line of the run) says, if it is one the
     /// log keeps. `arabic`: the app speaks Arabic.
     pub fn push(&mut self, line: &str, at: &str, arabic: bool) -> bool {
@@ -93,22 +99,23 @@ impl Log {
         }
         self.entries
             .iter()
-            .map(|e| format!("{}  {}  {}", e.at, mark(&e.kind), e.text))
+            .map(|e| format!("{}   {}{}", e.at, lead(&e.kind, arabic), e.text))
             .collect::<Vec<_>>()
             .join("\r\n")
     }
 }
 
-/// The sign in front of a line.
-fn mark(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::You => "🗣",
-        Kind::Task => "▶",
-        Kind::Step(Outcome::Done) => "✔",
-        Kind::Step(Outcome::Failed) => "✘",
-        Kind::Step(Outcome::Preview) => "◌",
-        Kind::Said => "💬",
-        Kind::Problem => "⚠",
+/// The words in front of a line (plain text: every font has them).
+fn lead(kind: &Kind, arabic: bool) -> &'static str {
+    match (kind, arabic) {
+        (Kind::Task, true) => "المهمة: ",
+        (Kind::Task, false) => "Task: ",
+        (Kind::Said, true) => "Windolive: ",
+        (Kind::Said, false) => "Windolive: ",
+        (Kind::Problem, true) => "تنبيه: ",
+        (Kind::Problem, false) => "Problem: ",
+        (Kind::Step(_), _) => "  - ",
+        (Kind::You, _) => "",
     }
 }
 
@@ -119,12 +126,21 @@ pub fn entry(line: &str, arabic: bool) -> Option<(Kind, String)> {
     if rest.is_empty() {
         return None;
     }
-    let you = |t: &str| if arabic { format!("أنت: {t}") } else { format!("You: {t}") };
+    let you = |t: &str| {
+        if arabic {
+            format!("أنت: {t}")
+        } else {
+            format!("You: {t}")
+        }
+    };
     Some(match kind {
         "you" => (Kind::You, you(rest)),
         "task" => (Kind::Task, rest.lines().next().unwrap_or_default().to_string()),
         "say" | "agent" => (Kind::Said, rest.to_string()),
-        "error" => (Kind::Problem, crate::i18n::tr_if(arabic, &crate::app::plain_problem(rest))),
+        "error" => (
+            Kind::Problem,
+            crate::i18n::tr_if(arabic, &crate::app::plain_problem(rest)),
+        ),
         k if k.starts_with("step ") => {
             let (outcome, text) = step(rest, arabic);
             (Kind::Step(outcome), text)
@@ -199,7 +215,11 @@ pub fn describe_ar(what: &str) -> String {
         return format!("ضغط مزدوج عند {}", point(at));
     }
     if matches!(w, "click" | "double-click") {
-        return if w == "click" { "ضغط".into() } else { "ضغط مزدوج".into() };
+        return if w == "click" {
+            "ضغط".into()
+        } else {
+            "ضغط مزدوج".into()
+        };
     }
     if let Some(to) = after("move the pointer to") {
         return format!("تحريك المؤشر إلى {}", point(to));
@@ -273,7 +293,10 @@ mod tests {
 
     #[test]
     fn step_outcomes() {
-        assert_eq!(step("click at 1, 2 (done)", true), (Outcome::Done, "ضغط عند 1، 2".into()));
+        assert_eq!(
+            step("click at 1, 2 (done)", true),
+            (Outcome::Done, "ضغط عند 1، 2".into())
+        );
         assert_eq!(
             step("would press enter", true),
             (Outcome::Preview, "ضغط الأزرار: enter (معاينة، ما تنفّذ)".into())
@@ -290,16 +313,23 @@ mod tests {
         assert!(log.text(true).contains("ما فيه أوامر"));
         assert!(log.push("you: افتح المفكرة", "10:00:00", true));
         assert!(log.push("task: Open Notepad", "10:00:01", true));
-        assert!(!log.push("status: Listening", "10:00:01", true), "idle labels are not kept");
+        assert!(
+            !log.push("status: Listening", "10:00:01", true),
+            "idle labels are not kept"
+        );
         assert!(log.push("step 1: open notepad (done)", "10:00:02", true));
         assert!(log.push("say: Notepad is open", "10:00:03", true));
-        assert!(!log.push("say: Notepad is open", "10:00:03", true), "a repeat is kept once");
+        assert!(
+            !log.push("say: Notepad is open", "10:00:03", true),
+            "a repeat is kept once"
+        );
         assert!(!log.push("log: internal", "10:00:03", true));
         let text = log.text(true);
         let lines: Vec<&str> = text.split("\r\n").collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "10:00:00  🗣  أنت: افتح المفكرة");
-        assert_eq!(lines[2], "10:00:02  ✔  فتح: notepad");
+        assert_eq!(lines[0], "10:00:00   أنت: افتح المفكرة");
+        assert_eq!(lines[1], "10:00:01   المهمة: Open Notepad");
+        assert_eq!(lines[2], "10:00:02     - فتح: notepad");
         for i in 0..KEEP + 5 {
             log.push(&format!("you: {i}"), "t", false);
         }
