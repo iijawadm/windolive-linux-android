@@ -63,10 +63,13 @@ pub fn window() -> Option<HWND> {
 /// Keeps a progress line of the run (from any thread).
 pub fn remember(line: &str) {
     let at = local_time();
-    let added = LOG
+    let (added, asked) = LOG
         .lock()
-        .map(|mut l| l.push(line, &at, i18n::arabic()))
-        .unwrap_or(false);
+        .map(|mut l| (l.push(line, &at, i18n::arabic()), l.just_asked()))
+        .unwrap_or_default();
+    if added && asked {
+        super::bar::state(|s| s.asked = true);
+    }
     if added && let Some(h) = window() {
         // SAFETY: posting to our own window; a closed one only drops it.
         unsafe {
@@ -79,6 +82,18 @@ fn local_time() -> String {
     // SAFETY: a plain read.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+}
+
+/// Today, local: "2026-01-31".
+pub fn today() -> String {
+    // SAFETY: a plain read.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+/// The last request and what was done for it (`crate::missed`).
+pub fn last_request() -> Option<String> {
+    crate::missed::last_request(&LOG.lock().ok()?.entries(), i18n::arabic())
 }
 
 fn text() -> String {
@@ -212,7 +227,12 @@ fn refresh(win: HWND) {
 }
 
 fn copy_all(win: HWND) {
-    let t: Vec<u16> = text().encode_utf16().chain(std::iter::once(0)).collect();
+    copy(win, &text());
+}
+
+/// Puts `text` on the clipboard.
+pub fn copy(win: HWND, text: &str) {
+    let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: the clipboard owns the memory once SetClipboardData succeeds.
     unsafe {
         if OpenClipboard(Some(win)).is_err() {

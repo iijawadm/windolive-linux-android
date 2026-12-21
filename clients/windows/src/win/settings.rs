@@ -719,7 +719,13 @@ fn place(l: &mut Look) {
                     Row::Toggle { title, note, switch: s } => {
                         let tw = iw - switch.0 - px(18);
                         let th = ui::measure(fonts.label, &text_of(*title), tw);
-                        let nh = ui::measure(fonts.note, &text_of(*note), tw);
+                        // The lines are broken here: at some scales the label
+                        // itself broke an Arabic word in two.
+                        let broken = crate::app::break_lines(&text_of(*note), tw, |t| ui::width_of(fonts.note, t));
+                        let wide: Vec<u16> = broken.encode_utf16().chain([0]).collect();
+                        // SAFETY: our own control; `wide` lives for the call.
+                        let _ = unsafe { SetWindowTextW(*note, PCWSTR(wide.as_ptr())) };
+                        let nh = ui::measure(fonts.note, &broken, tw);
                         move_to(*title, ix, y, tw, th);
                         move_to(*note, ix, y + th + px(3), tw, nh);
                         move_to(*s, ix + iw - switch.0, y + (th - switch.1) / 2, switch.0, switch.1);

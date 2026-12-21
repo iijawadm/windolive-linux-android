@@ -17,7 +17,8 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety import plain
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, presses_return, window_closes
 from ..tasks.routines import Recording
 
 
@@ -115,7 +116,10 @@ def _reported_name(name: str) -> str:
     k = name.strip().lower()
     if k.startswith("mouse"):
         return "mouse"
-    return _unside(normalize_key(k) or k)
+    return _unside(normalize_key(k, spellings=False) or k)
+
+
+CONFIRM_S = 60  # how long a question waits for its answer; then it is a no
 
 
 class WireGate(SafetyGate):
@@ -140,6 +144,9 @@ class WireGate(SafetyGate):
             ask_unknown_focus=getattr(cfg, "ask_unknown_focus", True),
         )
 
+        self.unanswered = False  # the last question ran out of time
+        # The lines a fast command runs: the request itself said them.
+        self.asked_for: frozenset[str] = frozenset()
         self.held = session.held
         self.line = session.typed_line
 
@@ -166,6 +173,21 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def question(self, cmd, verdict):
+        """What the line does, for the person who has to say yes or no."""
+        s = self.s
+        frame = s.ring.newest()
+        task = s.tasks.get(s.current) if s.current is not None else None
+        return plain.question(
+            cmd,
+            verdict.reason,
+            verdict.target,
+            app=s.target_app or "",
+            request=task.title if task is not None else "",
+            typed=self.typed_line if presses_return(cmd) else "",
+            size=(frame.width, frame.height) if frame is not None else None,
+        )
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -178,17 +200,28 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        with s.waiting_for_user():
+            approved = await s.request(
+                key,
+                "confirm.request",
+                CONFIRM_S,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=CONFIRM_S,
+                question=self.question(cmd, verdict),
+            )
+        self.unanswered = approved is None
         await s.label("Working")
         return approved is True
+
+    def _ordered_verdict(self, cmd, v):
+        v = super()._ordered_verdict(cmd, v)
+        if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.asked_for:
+            # "Close Chrome" is the yes. The window is asked to close as its X
+            # does (never killed), so an app with unsaved work still asks.
+            return Verdict("allow", "the user asked to close it", v.risk, v.decision_ms, v.backend)
+        return v
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -200,7 +233,14 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        self.unanswered = False
+        v = await super().finalize(cmd, v)
+        if v.action == "deny" and self.unanswered:
+            # Not a no, and not a broken connection: the agent says so.
+            v.reason = v.reason.replace(
+                "(not confirmed)", f"(not confirmed: nobody answered the question on screen in {CONFIRM_S} s)"
+            )
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -359,6 +399,8 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
+        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("via") == "open-starting":
+            result.opened_starting = True
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -386,6 +428,23 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# The client looked for an app, a window or a browser profile and did not act:
+# several fit, or none. Nothing was posted, so these are safe in every mode.
+CHOICE_ERRORS = ("choose_app", "choose_profile", "choose_window")
+NOT_FOUND_ERRORS = ("open_not_found", "window_not_found", "window_unchanged")
+RECOVERY_HINTS |= {
+    "choose_app": "several apps fit. Unless the task already says which, ask the user with say, naming these "
+    "choices, and write nothing else. Otherwise write open again with the exact name.",
+    "choose_profile": "the browser has several profiles. Unless the task already says which, ask the user with "
+    'say, naming these profiles, and write nothing else. Otherwise write open "Chrome profile NAME" with the '
+    "exact name.",
+    "choose_window": "several windows fit. Unless the task already says which, ask the user with say, naming "
+    "them, and write nothing else. Otherwise write the window line again with the exact title.",
+    "window_not_found": "no open window has that name. Look at the screenshot: it may be closed already, or "
+    "have another name.",
+    "window_unchanged": "the window did not change. Look at the screenshot for a question it may be asking, "
+    "such as whether to save, and ask the user before answering that.",
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -399,9 +458,21 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode not in ("background", "dry-run") and code not in CHOICE_ERRORS + NOT_FOUND_ERRORS:
+        return None
+    return RECOVERY_HINTS.get(code)
+
+
+def client_reason(error: str) -> str:
+    """A refusal for the planner: its code, and for a lookup the names the
+    client found (app, window and profile names: untrusted text, one line)."""
+    code = error.split(":")[0].strip()
+    if code not in CHOICE_ERRORS + NOT_FOUND_ERRORS:
+        return code
+    return " ".join("".join(c if c.isprintable() else " " for c in error).split())[:500]
 
 
 def client_to_session(at, frame):
@@ -570,7 +641,7 @@ class SessionBrain(Brain):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                self.feedback.append(f"{cmd.raw} did not run ({client_reason(error)}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":

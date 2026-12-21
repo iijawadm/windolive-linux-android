@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
+use windolive_client_core::runner::Typed;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -81,6 +82,8 @@ const ID_MEMORY: usize = 16;
 const ID_UPDATE: usize = 17;
 const ID_CHECK_UPDATE: usize = 18;
 const ID_CMDLOG: usize = 19;
+const ID_MISSED_COPY: usize = 40;
+const ID_MISSED_CLEAR: usize = 41;
 const ID_TOUR: usize = 20;
 const ID_EDIT: i32 = 100;
 const TITLE: PCWSTR = w!("Windolive");
@@ -216,6 +219,7 @@ fn log(line: &str) {
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     log(&format!("dialog: {}", text.lines().next().unwrap_or_default()));
+    super::ask::note_opened();
     let text = wide(&tr(text));
     let style = if crate::i18n::arabic() {
         style | MB_RTLREADING | MB_RIGHT
@@ -430,6 +434,7 @@ fn start() -> Result<(), String> {
         apply_language(&load_settings());
         let first = load_settings();
         super::bar::create(instance, main, first.bar_at).map_err(|e| format!("bar: {e}"))?;
+        super::marks::create(instance)?;
         super::bar::ring_wanted(!first.plain_pointer);
         SILENT.store(first.silent, Ordering::SeqCst);
         super::bar::state(|s| s.silent = first.silent);
@@ -751,6 +756,15 @@ fn drive_allowed() -> bool {
 }
 
 fn submit(request: Request) {
+    if let Request::Text(text) = &request
+        && LIVE_ON.load(Ordering::SeqCst)
+        && !LIVE_STOP.load(Ordering::SeqCst)
+    {
+        // The conversation goes on: what is typed is part of it.
+        progress(&format!("you: {text}"));
+        say_into_live(Typed::Text(text.clone()));
+        return;
+    }
     if BUSY.load(Ordering::SeqCst) {
         show(
             "Still working on the last task. Press Esc twice to stop it.",
@@ -791,9 +805,62 @@ fn version_label() -> String {
     format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"))
 }
 
-/// Open the type box once the running Live conversation has ended (the
-/// bar's keyboard button during Live).
+/// Open the type box once the running task has stopped ("it got me wrong"
+/// pressed while it ran).
 static TYPE_AFTER: AtomicBool = AtomicBool::new(false);
+
+/// What was typed or pressed during a Live conversation, for its session.
+static TYPED: Mutex<VecDeque<Typed>> = Mutex::new(VecDeque::new());
+/// "It got me wrong" was pressed since the last request: the next one says so.
+static WRONG: AtomicBool = AtomicBool::new(false);
+
+fn say_into_live(t: Typed) {
+    if let Ok(mut q) = TYPED.lock() {
+        q.push_back(t);
+    }
+}
+
+fn missed_path() -> PathBuf {
+    log_path().with_file_name("missed.txt")
+}
+
+/// The bar's "it got me wrong": the last request is written down on this PC
+/// (never sent anywhere), it does not run that way again, and the person is
+/// asked for it in other words.
+fn got_me_wrong() {
+    let Some(one) = super::cmdlog::last_request() else {
+        return;
+    };
+    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
+        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
+        Err(e) => log(&e),
+    }
+    let again = "Noted, on this PC only. Say it another way, or type it.";
+    if LIVE_ON.load(Ordering::SeqCst) {
+        say_into_live(Typed::Wrong);
+        show(again, Phase::Listening);
+        return;
+    }
+    WRONG.store(true, Ordering::SeqCst);
+    if BUSY.load(Ordering::SeqCst) {
+        TYPE_AFTER.store(true, Ordering::SeqCst);
+        super::monitor::stop_task();
+        show("Stopping now…", Phase::Problem);
+    } else {
+        show(again, Phase::Idle);
+        show_ask();
+    }
+}
+
+/// The report the person may share themselves, on the clipboard.
+fn copy_missed(hwnd: HWND) {
+    let s = load_settings();
+    let all = crate::missed::read(&missed_path());
+    let report = crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"));
+    super::cmdlog::copy(hwnd, &report);
+    show("Copied. Nothing was sent: paste it wherever you like.", Phase::Done);
+    hide_later(6000);
+}
 
 /// The talk shortcut, pressed or clicked on the bar's microphone.
 fn talk_pressed(hwnd: HWND) {
@@ -883,6 +950,7 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
                 super::bar::phase(),
             );
         }
+        Button::Missed => got_me_wrong(),
         Button::Stop => {
             if recording() {
                 cancel_recording(hwnd);
@@ -894,14 +962,10 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
             }
         }
         Button::Type => {
-            if live {
-                TYPE_AFTER.store(true, Ordering::SeqCst);
-                LIVE_STOP.store(true, Ordering::SeqCst);
-                show("Ending the voice, then you can type…", Phase::Thinking);
-            } else if recording() {
+            if recording() {
                 cancel_recording(hwnd);
                 show_ask();
-            } else if !BUSY.load(Ordering::SeqCst) {
+            } else if live || !BUSY.load(Ordering::SeqCst) {
                 show_ask();
             }
         }
@@ -962,6 +1026,12 @@ fn open_ask() {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: windows of this thread.
             unsafe {
+                // In the app's language, which may have changed since.
+                let title = wide(&tr("Windolive: what should I do?"));
+                let _ = SetWindowTextW(ui.ask, PCWSTR(title.as_ptr()));
+                if let Ok(go) = GetDlgItem(Some(ui.ask), IDOK.0) {
+                    let _ = SetWindowTextW(go, PCWSTR(wide(&tr("Go")).as_ptr()));
+                }
                 let _ = SetWindowTextW(ui.edit, w!(""));
                 let _ = ShowWindow(ui.ask, SW_SHOW);
                 let _ = SetForegroundWindow(ui.ask);
@@ -1007,6 +1077,13 @@ fn menu(hwnd: HWND) {
             PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_STRING, ID_CMDLOG, PCWSTR(wide(&tr("Command log…")).as_ptr()));
+        let missed = crate::missed::count(&crate::missed::read(&missed_path()));
+        if missed > 0 {
+            let copy = wide(&tr(&format!("Copy what it got wrong ({missed})")));
+            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
+            let clear = wide(&tr("Delete what it got wrong"));
+            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
+        }
         if let Some(v) = pending_version() {
             let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
@@ -1057,6 +1134,15 @@ fn command(hwnd: HWND, id: usize) {
         }
         ID_MEMORY => open_memory(),
         ID_CMDLOG => open_command_log(),
+        ID_MISSED_COPY => copy_missed(hwnd),
+        ID_MISSED_CLEAR => {
+            if let Err(e) = std::fs::remove_file(missed_path()) {
+                log(&format!("got me wrong: could not delete the list: {e}"));
+            } else {
+                show("Deleted.", Phase::Done);
+                hide_later(3000);
+            }
+        }
         ID_TOUR => super::tour::open(hotkey_label(), true),
         ID_CHECK_UPDATE => check_updates_now(),
         ID_UPDATE => {
@@ -1226,6 +1312,9 @@ fn live_start(provider: Option<String>) {
     }
     let drive = drive_allowed();
     BUSY.store(true, Ordering::SeqCst);
+    if let Ok(mut q) = TYPED.lock() {
+        q.clear();
+    }
     LIVE_STOP.store(false, Ordering::SeqCst);
     LIVE_ON.store(true, Ordering::SeqCst);
     MUTED.store(false, Ordering::SeqCst);
@@ -1605,12 +1694,7 @@ fn worker(rx: Receiver<Job>) {
         let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
             let a = app::args(&ensured.url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
-            let confirmer: windolive_client_core::session::Confirmer = Box::new(|summary: &str| {
-                yes(
-                    &format!("Windolive wants to: {summary}\n\nAllow this step?"),
-                    MB_ICONWARNING,
-                )
-            });
+            let confirmer = confirmer();
             let progress: Box<dyn FnMut(String)> = Box::new(|line: String| progress(&line));
             crate::run_on_desktop(
                 &a,
@@ -1618,6 +1702,7 @@ fn worker(rx: Receiver<Job>) {
                 gate,
                 Some(confirmer),
                 Some(progress),
+                WRONG.swap(false, Ordering::SeqCst),
                 |line| log(&line),
             )
         });
@@ -1642,20 +1727,113 @@ fn worker(rx: Receiver<Job>) {
     }
 }
 
+/// Asks the person about a risky step, in plain words (win/ask.rs).
+fn confirmer() -> windolive_client_core::session::Confirmer {
+    Box::new(|r| {
+        let front = super::probe::front_title();
+        let (question, arabic) = match &r.question {
+            Some(q) => (q.clone(), q.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c))),
+            None => (
+                tr(&format!("Windolive wants to: {}\n\nAllow this step?", r.summary)),
+                i18n::arabic(),
+            ),
+        };
+        log("dialog: a step needs the person's yes");
+        // A moment longer than the brain waits, which then knows that nobody
+        // answered instead of hearing a no.
+        let most = Duration::from_secs_f64(r.countdown_s.clamp(5.0, 600.0)) + Duration::from_millis(500);
+        let stop = || super::monitor::closing() || LIVE_STOP.load(Ordering::SeqCst);
+        let yes = super::ask::ask(&question, &front, arabic, most, stop);
+        log(&format!("dialog: answered {}", if yes { "yes" } else { "no" }));
+        yes
+    })
+}
+
+/// The microphone and the speaker of a Live conversation, on the voice
+/// lane's own thread: no command and no dialog makes the voice wait.
+struct DeskAudio {
+    recorder: Recorder,
+    player: Option<super::audio::Player>,
+    cushion: app::Cushion,
+    gate: app::MicGate,
+}
+
+impl DeskAudio {
+    fn open() -> Result<DeskAudio, String> {
+        let player = super::audio::Player::open().map_err(|e| log(&e)).ok();
+        Ok(DeskAudio {
+            recorder: Recorder::start()?,
+            player,
+            cushion: app::Cushion::default(),
+            gate: app::MicGate::default(),
+        })
+    }
+}
+
+impl windolive_client_core::lane::LiveAudio for DeskAudio {
+    fn mic(&mut self) -> Vec<u8> {
+        let now = Instant::now();
+        // Silent was just turned on: what is still playing stops now.
+        if STOP_VOICE.swap(false, Ordering::SeqCst) {
+            self.flush();
+        }
+        let mut talking = false;
+        if let Some(p) = &mut self.player {
+            let playing = p.playing();
+            if let Some(pcm) = self.cushion.ready(playing, now) {
+                p.play(&pcm);
+            }
+            talking = playing || self.cushion.holds() || p.playing();
+        }
+        super::bar::talking(talking);
+        let pcm = self.recorder.drain();
+        if self.recorder.silent_too_long() {
+            show(app::MIC_SILENT, Phase::Problem);
+        }
+        if MUTED.load(Ordering::SeqCst) {
+            // Muted on the bar: the live model hears silence, not nothing,
+            // so its stream keeps its timing.
+            return vec![0u8; pcm.len()];
+        }
+        let deaf = super::ask::just_opened(Duration::from_millis(1500));
+        let heard = self.gate.chunk(pcm, talking, deaf, now);
+        if heard.barge_in {
+            self.flush();
+        }
+        heard.send
+    }
+
+    fn play(&mut self, pcm: &[u8]) {
+        // Silent: the answer is still on the bar, as text.
+        if SILENT.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(p) = &mut self.player {
+            let playing = p.playing();
+            if let Some(pcm) = self.cushion.push(pcm, playing, Instant::now()) {
+                p.play(&pcm);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        self.cushion.clear();
+        if let Some(p) = &mut self.player {
+            p.flush();
+        }
+    }
+}
+
 /// One Live conversation on the worker thread: the microphone streams to
 /// the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
 fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
-    use std::rc::Rc;
+    // No microphone, or one Windows blocks: said at once, before the person
+    // is asked to share the screen for a talk that cannot start.
+    drop(Recorder::start()?);
     let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
-    let confirmer: windolive_client_core::session::Confirmer = Box::new(|summary: &str| {
-        yes(
-            &format!("Windolive wants to: {summary}\n\nAllow this step?"),
-            MB_ICONWARNING,
-        )
-    });
     let hotkey = hotkey_label().to_string();
     let progress: Box<dyn FnMut(String)> = Box::new(move |line: String| {
         if line == "live: on" {
@@ -1665,67 +1843,18 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
             progress(&line);
         }
     });
-    let player = match super::audio::Player::open() {
-        Ok(p) => Some(Rc::new(RefCell::new(p))),
-        Err(e) => {
-            log(&e);
-            None
-        }
-    };
-    let mut recorder = Recorder::start()?;
-    let speaker = player.clone();
-    let voice: windolive_client_core::session::VoiceSink = Box::new(move |pcm: Option<&[u8]>| {
-        if let Some(p) = &speaker {
-            match pcm {
-                // Silent: the answer is still on the bar, as text.
-                Some(_) if SILENT.load(Ordering::SeqCst) => {}
-                Some(pcm) => p.borrow_mut().play(pcm),
-                None => p.borrow_mut().flush(),
-            }
-        }
-    });
-    let mut mic_gate = app::MicGate::default();
-    let mic = Box::new(move || {
-        let pcm = recorder.drain();
-        if recorder.silent_too_long() {
-            show(app::MIC_SILENT, Phase::Problem);
-        }
-        // Silent was just turned on: what is still playing stops now.
-        if STOP_VOICE.swap(false, Ordering::SeqCst)
-            && let Some(p) = &player
-        {
-            p.borrow_mut().flush();
-        }
-        let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
-        super::bar::talking(talking);
-        if MUTED.load(Ordering::SeqCst) {
-            // Muted on the bar: the live model hears silence, not nothing,
-            // so its stream keeps its timing.
-            return vec![0u8; pcm.len()];
-        }
-        match mic_gate.chunk(&pcm, talking, Instant::now()) {
-            app::Mic::Send => pcm,
-            app::Mic::BargeIn => {
-                if let Some(p) = &player {
-                    p.borrow_mut().flush();
-                }
-                pcm
-            }
-            app::Mic::Drop => Vec::new(),
-        }
-    });
     let live = windolive_client_core::runner::LiveHooks {
         provider,
         speak: true,
-        mic,
-        voice,
+        audio: Box::new(|| Ok(Box::new(DeskAudio::open()?) as _)),
         keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
+        typed: Box::new(|| TYPED.lock().ok()?.pop_front()),
     };
     crate::live_on_desktop(
         &a,
         ensured.owner_token.clone(),
         gate,
-        Some(confirmer),
+        Some(confirmer()),
         Some(progress),
         live,
         |line| log(&line),
@@ -2240,7 +2369,9 @@ fn show_settings() {
         // SAFETY: windows of this thread.
         unsafe {
             let _ = ShowWindow(s.window, SW_SHOW);
-            let _ = SetForegroundWindow(s.window);
+            // Started from the Start menu, Windows may leave it behind the
+            // window that was in front.
+            let _ = super::window::switch_to(s.window);
             if look::current_page() == 0 {
                 let _ = SetFocus(Some(s.key));
             }
@@ -2697,6 +2828,43 @@ fn take_shots(dir: &std::path::Path) {
         );
         shot(bar(), 16, "bar-problem");
         super::bar::hide();
+        // What it draws when asked "where?", and the numbers on controls.
+        {
+            use windolive_client_core::marks::Mark;
+            super::marks::show(&[
+                Mark::Outline {
+                    rect: [420.0, 260.0, 160.0, 44.0],
+                    label: "اضغط هنا عشان تحفظ".into(),
+                },
+                Mark::Arrow {
+                    x1: 250.0,
+                    y1: 420.0,
+                    x2: 412.0,
+                    y2: 300.0,
+                },
+                Mark::Circle {
+                    x: 700.0,
+                    y: 380.0,
+                    r: 45.0,
+                },
+            ]);
+            shot(super::marks::window(), 0, "marks-where");
+            super::marks::show(&[]);
+            let numbers: Vec<Mark> = (0..24u32)
+                .map(|i| Mark::Number {
+                    n: i + 1,
+                    rect: [
+                        300.0 + 60.0 * f64::from(i % 8),
+                        250.0 + 40.0 * f64::from(i / 8),
+                        56.0,
+                        36.0,
+                    ],
+                })
+                .collect();
+            super::marks::show(&numbers);
+            shot(super::marks::window(), 0, "marks-numbers");
+            super::marks::show(&[]);
+        }
         // The welcome tour, every page.
         for (setup, pages) in [(false, 0..5usize), (true, 4..5)] {
             super::tour::open("Ctrl+Space", setup);

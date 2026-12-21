@@ -17,9 +17,12 @@ Windows only: the catalogue's keys are Windows shortcuts.
 from __future__ import annotations
 
 from ..platforms import resolve_platform
+from . import choices, numbers, teach, undo
+from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, key_of, warm
 from .matcher import match as match_builtin
+from .plan import Plan, Target
 from .text import fold, words
 
 warm()
@@ -51,7 +54,48 @@ def _web_search_here(app: str | None) -> bool:
     return not name or name in _SHELL or _is_browser(app)
 
 
-__all__ = ["Match", "Phrases", "key_of", "match", "is_correction", "steady_lines"]
+__all__ = [
+    "Match", "Phrases", "Plan", "Target", "attempt", "choices", "is_correction", "key_of", "match", "numbers", "plan",
+    "steady_lines", "teach", "undo",
+]  # fmt: skip
+
+
+def plan(
+    text: str,
+    *,
+    platform: str | None,
+    phrases: Phrases | None = None,
+    front_app: str | None = None,
+    last: Target | None = None,
+) -> tuple[Plan | None, str]:
+    """The fast lines for `text`: one command, a window by name, a follow-up
+    about `last`, or several commands in one sentence. (None, why): the
+    planner."""
+    try:
+        if resolve_platform(platform) != "windows":
+            return None, "not Windows"
+    except ValueError:
+        return None, "unknown platform"
+    if not isinstance(text, str) or not text.strip() or len(text) > 300 or "\n" in text.strip():
+        return None, "not one line"
+    if phrases is not None and phrases.blocked(key_of(text)):
+        return None, "the user corrected this phrase before"
+    return _plan.plan(text, lambda t: match(t, platform="windows", phrases=phrases, front_app=front_app), last)
+
+
+def attempt(text: str, *, platform: str | None, phrases: Phrases | None = None) -> Plan | None:
+    """`text` as a program or window the catalogue does not know, for the
+    client to look up by name; None when it is not that."""
+    try:
+        if resolve_platform(platform) != "windows":
+            return None
+    except ValueError:
+        return None
+    if not isinstance(text, str) or len(text) > 120 or "\n" in text.strip():
+        return None
+    if phrases is not None and phrases.blocked(key_of(text)):
+        return None
+    return _plan.attempt(text)
 
 
 def match(

@@ -103,6 +103,10 @@ KEY_CODES: dict[str, int] = {
     "rightcontrol": 62,
 }
 
+# Keys only the Windows client knows (clients/windows/src/keys.rs): what the
+# media keys of a keyboard do, whichever app is playing, and Print Screen.
+MEDIA_KEYS = frozenset({"playpause", "nexttrack", "prevtrack", "printscreen"})
+
 ALIASES: dict[str, str] = {
     "command": "cmd",
     "meta": "cmd",
@@ -149,6 +153,48 @@ ALIASES: dict[str, str] = {
     "plus": "+",
 }
 
+# What models write for the same keys. An unknown key drops its line and the
+# rest of the turn, so every usual spelling is known. Apart from ALIASES: the
+# names a client reports for held keys (server/dispatch.py) go through those
+# alone, as they do in the Rust gate.
+SPELLINGS: dict[str, str] = {
+    "windows": "cmd",
+    "winkey": "cmd",
+    "windowskey": "cmd",
+    "leftwin": "cmd",
+    "leftctrl": "control",
+    "leftcontrol": "control",
+    "leftshift": "shift",
+    "leftalt": "option",
+    "caps": "capslock",
+    "leftarrow": "left",
+    "rightarrow": "right",
+    "uparrow": "up",
+    "downarrow": "down",
+    "prtscr": "printscreen",
+    "prtscn": "printscreen",
+    "prtsc": "printscreen",
+    "printscr": "printscreen",
+    "printscrn": "printscreen",
+    "snapshot": "printscreen",
+    "volup": "volumeup",
+    "voldown": "volumedown",
+    "volumemute": "mute",
+    "audiovolumeup": "volumeup",
+    "audiovolumedown": "volumedown",
+    "audiovolumemute": "mute",
+    "mediaplaypause": "playpause",
+    "playpausemedia": "playpause",
+    "mediapause": "playpause",
+    "mediaplay": "playpause",
+    "medianexttrack": "nexttrack",
+    "medianext": "nexttrack",
+    "mediaprevtrack": "prevtrack",
+    "mediaprevioustrack": "prevtrack",
+    "mediaprevious": "prevtrack",
+    "previoustrack": "prevtrack",
+}
+
 MODIFIER_FLAGS: dict[str, int] = {
     "shift": 0x00020000,
     "control": 0x00040000,
@@ -164,19 +210,24 @@ MODIFIER_FLAGS: dict[str, int] = {
 MODIFIERS = frozenset(MODIFIER_FLAGS)
 
 
-def normalize_key(name: str) -> str | None:
-    """Return the canonical key name, or None if unknown."""
+def normalize_key(name: str, *, spellings: bool = True) -> str | None:
+    """Return the canonical key name, or None if unknown. `spellings`: also
+    what a model may write for the key (volume_up, Print Screen, ArrowUp)."""
     k = name.strip().lower()
     if not k:
         return None
-    if len(k) == 1 and k in KEY_CODES:
+    if (len(k) == 1 and k in KEY_CODES) or k in MEDIA_KEYS:
         return k
     # Keep the internal Quartz names stable across platforms. On Windows
     # the literal Delete key is forward delete, while Backspace remains 0x08.
     if sys.platform == "win32" and k == "delete":
         return "forwarddelete"
     k = ALIASES.get(k, k)
-    return k if k in KEY_CODES else None
+    if spellings and k not in KEY_CODES and k not in MEDIA_KEYS:
+        joined = "".join(c for c in k if c not in " _-")
+        if len(joined) > 1:  # "-;" is a slip, not the semicolon key
+            k = SPELLINGS.get(joined) or ALIASES.get(joined, joined)
+    return k if k in KEY_CODES or k in MEDIA_KEYS else None
 
 
 def parse_combo(combo: str) -> list[str] | None:

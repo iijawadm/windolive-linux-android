@@ -1,0 +1,305 @@
+//! `window ACTION "Name"`: the other apps' windows, minimized ones too, and
+//! what a person does to them with the title bar buttons. Each change is
+//! looked at afterwards: what did not happen is reported, never assumed.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowPos, ShowWindow, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST,
+};
+
+use super::{probe, shell};
+use crate::keys::EXTRA_INFO;
+use crate::launch::{self, OpenWindow, WindowAction};
+use crate::winlist;
+
+/// The window in front, whoever owns it.
+pub fn front() -> isize {
+    // SAFETY: no arguments; null (0) while none is.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// Other apps' open windows, the one in front first, minimized ones too.
+/// The desktop, the taskbar, tool windows, hidden Store frames and
+/// Windolive's own windows are left out.
+pub fn list() -> Vec<(isize, OpenWindow)> {
+    let me = std::process::id();
+    let front = front();
+    let mut out: Vec<(isize, OpenWindow)> = probe::raw_windows()
+        .into_iter()
+        .filter(|w| {
+            w.visible
+                && !w.cloaked
+                && !w.tool
+                && w.pid != me
+                && !winlist::is_shell_window(&w.class)
+                && (w.iconic || w.on_screen())
+        })
+        .filter_map(|w| {
+            let title = probe::title(w.hwnd);
+            let exe = probe::image_path(winlist::owner(&w).0)?;
+            let exe = Path::new(&exe).file_name()?.to_string_lossy().to_string();
+            (!title.is_empty()).then(|| {
+                let folder = winlist::FOLDER_CLASSES.contains(&w.class.as_str());
+                let minimized = w.iconic;
+                (
+                    w.hwnd,
+                    OpenWindow {
+                        exe,
+                        title,
+                        folder,
+                        minimized,
+                    },
+                )
+            })
+        })
+        .collect();
+    // An always-on-top helper (a picture in picture, a meter) is listed
+    // first by Windows without being the window the person works in.
+    // SAFETY: a read of a style; a stale handle yields 0.
+    let above = |h: isize| unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    out.sort_by_key(|(h, _)| if *h == front { 0 } else { 1 + u8::from(above(*h)) });
+    out
+}
+
+/// Bring `h` to the front. Windows lets only the foreground app do that, so
+/// a tagged Alt tap (ignored by Windolive's own takeover check) unlocks it.
+pub fn switch_to(h: HWND) -> Result<(), String> {
+    // SAFETY: plain window calls on a window listed a moment ago.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if GetForegroundWindow() == h || SetForegroundWindow(h).as_bool() {
+            return Ok(());
+        }
+        let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: EXTRA_INFO,
+                },
+            },
+        };
+        SendInput(
+            &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+            size_of::<INPUT>() as i32,
+        );
+        if SetForegroundWindow(h).as_bool() {
+            Ok(())
+        } else {
+            Err("open: Windows did not bring the window to the front".into())
+        }
+    }
+}
+
+/// Wait until `done`, a short while.
+fn seen(done: impl Fn() -> bool, wait: Duration) -> bool {
+    let since = Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if since.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// The part of its screen a window may cover (not the taskbar).
+fn work_area(h: HWND) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a valid out structure with its size set.
+    unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
+}
+
+/// (the window's rectangle, the part of it that is seen: Windows 10 and 11
+/// keep an invisible border around a window).
+fn rects(h: HWND) -> (RECT, RECT) {
+    let (mut outer, mut shown) = (RECT::default(), RECT::default());
+    // SAFETY: valid out structures; on failure they stay empty or equal.
+    unsafe {
+        let _ = GetWindowRect(h, &mut outer);
+        if DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut shown as *mut RECT as _,
+            size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            shown = outer;
+        }
+    }
+    (outer, shown)
+}
+
+fn half(h: HWND, left: bool) -> bool {
+    let Some(area) = work_area(h) else { return false };
+    let middle = area.left + (area.right - area.left) / 2;
+    let (from, to) = if left {
+        (area.left, middle)
+    } else {
+        (middle, area.right)
+    };
+    // SAFETY: plain window calls on a window listed a moment ago.
+    unsafe {
+        if IsIconic(h).as_bool() || IsZoomed(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+            if !seen(
+                || !IsIconic(h).as_bool() && !IsZoomed(h).as_bool(),
+                Duration::from_secs(1),
+            ) {
+                return false;
+            }
+        }
+        let (outer, shown) = rects(h);
+        let border = [
+            shown.left - outer.left,
+            shown.top - outer.top,
+            outer.right - shown.right,
+            outer.bottom - shown.bottom,
+        ];
+        let (x, y) = (from - border[0], area.top - border[1]);
+        let _ = SetWindowPos(
+            h,
+            None,
+            x,
+            y,
+            to + border[2] - x,
+            area.bottom + border[3] - y,
+            SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
+        );
+    }
+    // A window may refuse to be that narrow; where it starts is enough.
+    seen(|| (rects(h).1.left - from).abs() <= 24, Duration::from_secs(1))
+}
+
+/// Do it and look: the `observed.via` value once it is so.
+pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
+    let second = Duration::from_secs(1);
+    // SAFETY: plain window calls on a window listed a moment ago; a window
+    // that went away in between makes them fail harmlessly.
+    let (done, via) = unsafe {
+        let iconic = || IsIconic(h).as_bool();
+        let zoomed = || IsZoomed(h).as_bool();
+        match action {
+            WindowAction::Minimize => {
+                let _ = ShowWindowAsync(h, SW_MINIMIZE);
+                (seen(iconic, second), "window-minimize")
+            }
+            WindowAction::Maximize => {
+                let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+                let done = seen(zoomed, second);
+                let _ = switch_to(h);
+                (done, "window-maximize")
+            }
+            WindowAction::Restore => {
+                let was_iconic = iconic();
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+                let done = seen(|| !iconic() && (was_iconic || !zoomed()), second);
+                let _ = switch_to(h);
+                (done, "window-restore")
+            }
+            WindowAction::Front => {
+                switch_to(h).map_err(|_| "window_unchanged: Windows did not bring it to the front".to_string())?;
+                (seen(|| front() == h.0 as isize, second), "window-front")
+            }
+            WindowAction::Left | WindowAction::Right => {
+                let done = half(h, action == WindowAction::Left);
+                let _ = switch_to(h);
+                (done, "window-half")
+            }
+            WindowAction::SortDate | WindowAction::SortName | WindowAction::SortSize | WindowAction::SortType => {
+                if iconic() {
+                    let _ = switch_to(h);
+                }
+                (shell::sort(h.0 as isize, action), "window-sort")
+            }
+            // Every window, not one: see `run`.
+            WindowAction::Desktop | WindowAction::RestoreAll => return all(action == WindowAction::RestoreAll),
+            WindowAction::Close => {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let gone = || !IsWindow(Some(h)).as_bool() || !IsWindowVisible(h).as_bool();
+                if !seen(gone, 2 * second) {
+                    return Err("window_unchanged: the window is still open (it may be asking whether to save)".into());
+                }
+                (true, "window-close")
+            }
+        }
+    };
+    if done {
+        Ok(via)
+    } else {
+        Err("window_unchanged: the window did not change (it may belong to an app running as administrator)".into())
+    }
+}
+
+/// Show the desktop, or put the windows back. Unlike Win+D, asking for the
+/// desktop twice never brings the windows back.
+fn all(back: bool) -> Result<&'static str, String> {
+    let open = || list().iter().filter(|(_, w)| !w.minimized).count();
+    let before = open();
+    if back {
+        shell::all_windows(true);
+        return if seen(|| open() > before, Duration::from_secs(1)) || before > 0 {
+            Ok("window-restore")
+        } else {
+            Err("window_unchanged: there was nothing to bring back".into())
+        };
+    }
+    if before == 0 {
+        return Ok("window-desktop");
+    }
+    shell::all_windows(false);
+    if !seen(|| open() == 0, Duration::from_millis(700)) {
+        // What the shell leaves up is asked one by one.
+        for (h, w) in list() {
+            if !w.minimized {
+                // SAFETY: a plain window call on a window listed just now.
+                unsafe {
+                    let _ = ShowWindowAsync(probe::hwnd(h), SW_MINIMIZE);
+                }
+            }
+        }
+    }
+    let _ = seen(|| open() == 0, Duration::from_millis(700));
+    if open() < before {
+        Ok("window-desktop")
+    } else {
+        Err("window_unchanged: the windows did not go away".into())
+    }
+}
+
+/// `window ACTION "Name"`; "" is the window in front.
+pub fn run(action: WindowAction, name: &str) -> Result<&'static str, String> {
+    if matches!(action, WindowAction::Desktop | WindowAction::RestoreAll) {
+        return all(action == WindowAction::RestoreAll);
+    }
+    let windows = list();
+    let known: Vec<OpenWindow> = windows.iter().map(|(_, w)| w.clone()).collect();
+    let i = launch::find_window(name, action, &known)?;
+    if !matches!(action, WindowAction::Minimize | WindowAction::Close) && !launch::may_front(&known[i]) {
+        return Err("denied: Windolive does not bring shells and script hosts to the front".into());
+    }
+    act(probe::hwnd(windows[i].0), action)
+}

@@ -33,7 +33,7 @@ _MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+
 # Off macOS the shortcut key is ctrl; `cmd` (alias win) is the Windows or Super key.
 _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - Click what you can see (a button, a link, a field, a search result) with the mouse instead of tabbing to it: the user watches the pointer move there. Click a field before you type into it.
-- On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut, except press win+d, which shows the desktop (use it to show or reach the desktop instead of clicking the screen corner).
+- On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut, except press win+d, which shows the desktop (use it to show or reach the desktop instead of clicking the screen corner), and press win+printscreen, which saves a picture of the screen in Pictures > Screenshots.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - In type "...", write each backslash of a path twice: type "C:\\\\Temp\\\\new.txt". A single \\n is a new line and \\t a tab.
@@ -141,11 +141,34 @@ OPEN_COMMAND_LINE = (
 _WIN_START_LINE = (
     "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
 )
-_WIN_OPEN_LINES = """- Take the shortest way. To start or switch to an app write open "Name" (open "Chrome", open "Excel", open "Notepad"); to go to a website write open "https://..." (it opens in the user's browser); for a folder open "Downloads". Never click through the Start menu or the taskbar for that.
-- Inside an app, prefer its keyboard shortcuts to clicking menus: ctrl+l the address bar, ctrl+t a new tab, ctrl+f find, ctrl+s save, ctrl+n new."""
+# What a person who knows Windows does without thinking. Each line is here
+# because a weaker model got it wrong on a real PC: it hunted for the taskbar
+# icon by its looks, minimized with a pixel guess, or pressed a step again
+# that the user had just refused.
+_WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "Open Downloads" ends when Downloads is open; do not click around in it. Several things asked for: do them in the order they were said.
+- Pick the surest way to do each step, in this order:
+  1. open "Name" and window ACTION "Name". Windows does these itself, at once, wherever things are on the screen. An app pinned to the taskbar or Start, installed, or already running opens by its name: open "Claude Code", open "WhatsApp". A folder: open "Downloads", open "Documents". A site: open "https://...". A file: open "Downloads search report". A settings page: open "display settings".
+  2. A keyboard shortcut you are sure of: ctrl+l the address bar, ctrl+t a new tab, ctrl+w closes the tab, ctrl+f find, ctrl+s save, ctrl+n new, ctrl+z undo, f2 renames the selected file, alt+left goes back.
+  3. An element of this turn's list, by its number: press #N, type #N "text".
+  4. Coordinates, only for something you can see and read in the screenshot.
+- Never look for an app by the picture on its taskbar or Start icon, and never minimize, maximize or close a window with a click: icons look alike and those buttons are small. Use open and window.
+- "This window", "it" and "ها" mean the window in front, or the one the task last named.
+- "Sort by date" in a folder is window sort_date "Downloads" (sort_name, sort_size and sort_type too).
+- "The desktop" is window desktop. "Start" is press win. After either, stop: the user says what comes next.
+- Several things fit (two apps, two files, two people with that name, several browser profiles)? Do not pick one. Ask with one say that names the real choices ("Work or Personal?"), and stop. When the screen or an earlier answer already settles it, do not ask.
+- The user asks where something is or how to do it themselves ("وين أضغط؟", "وريني كيف", "where do I click?"): show them, do not do it for them. Write say with the answer in a few words, then mark the place: point #N "label" when it is in this turn's list, else highlight X Y W H or circle X Y R around it, or arrow X1 Y1 X2 Y2. The marks are drawn over the screen for the user, you will not see them in the screenshots, and they go by themselves. Then done.
+- The browser: use the one that is already open. When none is and the user has several profiles, open "Chrome profile ?" tells you their names, and open "Chrome profile Work" opens one.
+- A line refused as not found: the name was wrong. Read the names the refusal lists and use the right one, or tell the user it is not on this computer. Never open something else instead.
+- A line the user did not allow is final. Never write it again or do the same thing another way: say what is left and stop.
+- Look before you say it is done. Write done only when the screenshot shows the result, and say what is there now. Nothing changed? Try the next way in the list above, once; then say what stopped you."""
 WIN_OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (start or switch to an app, or open a folder: open "Chrome", open "Downloads")\n'
+    'window ACTION "Name"      (minimize, maximize, restore, close, front, left or right: window minimize "Downloads"; '
+    "without a name, the window in front)\n"
+    "window desktop            (show the desktop; window restore_all brings the windows back)\n"
+    'point X Y "label"         (draw a mark there for the user, only to show them where; also circle X Y R, '
+    "arrow X1 Y1 X2 Y2, highlight X Y W H, clear)\n"
 )
 
 # Background mode acts inside one app at a time without the user's focus or

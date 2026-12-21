@@ -79,6 +79,15 @@ impl Log {
         self.entries.clear();
     }
 
+    pub fn entries(&self) -> Vec<Entry> {
+        self.entries.iter().cloned().collect()
+    }
+
+    /// The newest line is a request.
+    pub fn just_asked(&self) -> bool {
+        matches!(self.entries.back().map(|e| &e.kind), Some(Kind::You | Kind::Task))
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -106,7 +115,7 @@ impl Log {
 }
 
 /// The words in front of a line (plain text: every font has them).
-fn lead(kind: &Kind, arabic: bool) -> &'static str {
+pub fn lead(kind: &Kind, arabic: bool) -> &'static str {
     match (kind, arabic) {
         (Kind::Task, true) => "المهمة: ",
         (Kind::Task, false) => "Task: ",
@@ -197,6 +206,25 @@ fn point(s: &str) -> String {
     s.replace(", ", "، ")
 }
 
+fn window_ar(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "minimize" => "تصغير نافذة",
+        "maximize" => "تكبير نافذة",
+        "restore" => "استعادة نافذة",
+        "front" => "إظهار نافذة",
+        "close" => "إغلاق نافذة",
+        "left" => "نقل لليسار نافذة",
+        "right" => "نقل لليمين نافذة",
+        "desktop" => "إظهار سطح المكتب",
+        "restore_all" => "إرجاع كل النوافذ",
+        "sort_date" => "ترتيب بالتاريخ",
+        "sort_name" => "ترتيب بالاسم",
+        "sort_size" => "ترتيب بالحجم",
+        "sort_type" => "ترتيب بالنوع",
+        _ => return None,
+    })
+}
+
 /// A step in Arabic: `runner::describe_line`'s English, word for word.
 /// Anything it does not know stays as it is.
 pub fn describe_ar(what: &str) -> String {
@@ -250,6 +278,11 @@ pub fn describe_ar(what: &str) -> String {
     if let Some(ms) = after("wait").and_then(|r| r.strip_suffix("ms")) {
         return format!("انتظار {} ملّي ثانية", ms.trim());
     }
+    if let Some((action, name)) = w.split_once(" window")
+        && let Some(said) = window_ar(action)
+    {
+        return format!("{said} {}", name.trim()).trim_end().to_string();
+    }
     if let Some(t) = after("open") {
         return format!("فتح: {t}");
     }
@@ -285,6 +318,8 @@ mod tests {
         assert_eq!(describe_ar("press ctrl+s"), "ضغط الأزرار: ctrl+s");
         assert_eq!(describe_ar("wait 500 ms"), "انتظار 500 ملّي ثانية");
         assert_eq!(describe_ar("open notepad"), "فتح: notepad");
+        assert_eq!(describe_ar("minimize window Downloads"), "تصغير نافذة Downloads");
+        assert_eq!(describe_ar("close window"), "إغلاق نافذة");
         assert_eq!(describe_ar("scroll down"), "تمرير لتحت");
         assert_eq!(describe_ar("let go of shift"), "إفلات: shift");
         assert_eq!(describe_ar("finish: all set"), "إنهاء: all set");

@@ -160,7 +160,11 @@ def guarded(raw: str, w: Words) -> str | None:
         return "empty"
     if len(w) > MAX_WORDS:
         return "long"
-    for f in w.folded:
+    for i, f in enumerate(w.folded):
+        if f == "after" and w.folded[i + 1 : i + 2] == ["effects"]:
+            continue  # Adobe After Effects
+        if i and w.folded[i - 1] in ("اللي", "الي") and f in ("بعدها", "بعده", "بعد"):
+            continue  # "الاغنية اللي بعدها": the next one, not a second job
         if f in catalog.QUESTIONS:
             return "question"
         if f in catalog.NEGATIONS:
@@ -361,8 +365,11 @@ def _name_key(text: str) -> str:
 def _bare(words: list[str]) -> list[str]:
     """A name without "the", "my", "app", "برنامج": the words that name it."""
     words = [w for w in words if w not in catalog.KIND_WORDS]
+    words = ["مجلد" if stem(w) == "فولدر" else w for w in words]
     while words and words[0] in catalog.OPEN_LINKS:
         words = words[1:]
+    if len(words) > 1 and stem(words[0]) == "متصفح" and stem(words[1]) in ("كروم", "ايدج", "فايرفوكس"):
+        words = words[1:]  # "متصفح كروم"
     return words
 
 
@@ -450,6 +457,14 @@ def match_open(w: Words) -> tuple[Match | None, str]:
         ):
             return Match("open", name, "فتح " + name, (f'open "{name}"',)), "ok"
     return None, "no app"
+
+
+def _exact_open(w: Words) -> Match | None:
+    """An open verb and a catalogue name exactly as written there."""
+    if len(w) < 2 or w.folded[0] not in catalog.OPEN_VERBS:
+        return None
+    app = _app_names().get(" ".join(stem(x) for x in _bare(w.folded[1:])))
+    return Match("open", app.label, "فتح " + app.label, app.lines) if app else None
 
 
 # ----------------------------------------------------------------- search
@@ -564,6 +579,8 @@ def match(text: str, *, app_is_browser: bool = False, web_search: bool = True) -
         return None, why
     stems = tuple(stem(f) for f in w.folded if f not in _LINKS)
     m, why = match_action(stems, app_is_browser)
+    if (m is None or m.score < 1.0) and (exact := _exact_open(w)) is not None:
+        return _keyed(exact, text), "ok"  # "افتح paint" is Paint, never a misspelt "print"
     if m is not None or why.startswith("ambiguous"):
         return _keyed(m, text), why  # two commands fit: never pick one
     m, why_open = match_open(w)

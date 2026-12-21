@@ -28,6 +28,7 @@ from test_voice_local import offline, whisper  # noqa: F401  (fixtures)
 
 FIX = Path(__file__).parent / "fixtures" / "voice"
 SCRIPT = 'click 100 50\ntype "hello"\nsay "I typed hello"\ndone "typed hello"\n'
+LOOKED = 'done "typed hello"\n'  # after one look at what the typing did (LOOK_BEFORE_DONE)
 FIRST = "click 100 50"
 
 # What whisper.cpp v1.9.5 with ggml-base.bin wrote for each fixture, language set.
@@ -203,7 +204,7 @@ def wire(cfg, body, monkeypatch):
     from windolive.server import Hub
     from windolive.server.session import HEADER
 
-    planner = FakeProvider("scripted", SCRIPT)
+    planner = FakeProvider("scripted", [SCRIPT, LOOKED])
     monkeypatch.setattr("windolive.server.session.get_provider", lambda *_a, **_k: planner)
     buf = io.BytesIO()
     Image.new("RGB", (320, 200), "white").save(buf, "JPEG")
@@ -251,7 +252,8 @@ def test_spoken_request_reaches_the_planner_and_the_fixture(lang, offline, whisp
         assert c.of("task.updated")[0]["title"] == RECORDED[f"{lang}_open_type"]
         assert c.of("task.updated")[0]["origin"] == "user"
         assert planner.calls[0]["messages"][1].content.startswith(f"Task: {RECORDED[f'{lang}_open_type']}")
-        assert c.lines == [FIRST, 'type "hello"', 'say "I typed hello"', 'done "typed hello"']
+        # The second done follows the look at what the typing did.
+        assert c.lines == [FIRST, 'type "hello"', 'say "I typed hello"', 'done "typed hello"', 'done "typed hello"']
         assert [s["text"] for s in c.of("say")] == ["I typed hello"]
         assert c.of("error") == []
 

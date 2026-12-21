@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
+use crate::marks::{self, Shape};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
@@ -132,7 +133,8 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
+    /// Tables sent, newest last: id, elements and the app they were read from.
+    tables: VecDeque<(String, Vec<AxElement>, TargetBinding)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
@@ -166,18 +168,21 @@ pub struct Client<T: Transport> {
     confirmer: Option<Confirmer>,
     /// Sequence number of the push-to-talk audio chunks sent.
     audio_seq: u32,
-    /// Plays the agent's voice in Live mode (the app's speaker). `None` in
-    /// the call: drop what is still queued (the user talked over it).
-    voice: Option<VoiceSink>,
+    /// When the person last answered a dialog of ours (see `settling`).
+    answered: Option<Instant>,
     /// Live mode is on (the brain said so).
     pub live: bool,
 }
 
-/// Takes the agent's voice (PCM16 24 kHz mono); `None` flushes it.
-pub type VoiceSink = Box<dyn FnMut(Option<&[u8]>)>;
+/// Shows a confirmation to the person; true when they approve. It must not
+/// outlast the request's countdown: then the brain has already said no.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
-/// Shows a confirmation's summary to the person; true when they approve.
-pub type Confirmer = Box<dyn FnMut(&str) -> bool>;
+/// After an answer the hand is still on the mouse, moving away from the
+/// button: that is the end of the answer, not a takeover. It lasts until the
+/// pointer rests this long, and never longer than `SETTLE_MOST`.
+pub const SETTLE_REST_S: f64 = 0.4;
+pub const SETTLE_MOST: Duration = Duration::from_secs(3);
 
 /// PCM16 24 kHz mono bytes per audio chunk sent to the brain (100 ms).
 pub const AUDIO_CHUNK_BYTES: usize = 4800;
@@ -212,14 +217,23 @@ impl<T: Transport> Client<T> {
             seen_cmds: std::collections::HashSet::new(),
             refusals: Vec::new(),
             confirmer: None,
+            answered: None,
             audio_seq: 0,
-            voice: None,
             live: false,
         }
     }
 
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// When this session's clock started (`now` counts from it).
+    pub(crate) fn started(&self) -> Instant {
+        self.started
+    }
+
+    pub(crate) fn transport(&mut self) -> &mut T {
+        &mut self.t
     }
 
     pub fn stopped(&self) -> bool {
@@ -324,6 +338,11 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// The person pressed "it got me wrong": the request before this one.
+    pub fn send_wrong(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": "", "wrong": true }))
+    }
+
     /// One push to talk: the recording (PCM16 24 kHz mono, little endian) in
     /// 100 ms binary frames, then `input.audio.end`. The brain transcribes it
     /// and starts the task, as if it was typed.
@@ -339,20 +358,6 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
-    /// Live mode: one chunk of the microphone (PCM16 24 kHz mono), sent as
-    /// it is heard. The brain's live model decides when the user is done.
-    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
-        if pcm.len() % 2 != 0 {
-            return Err("audio must be whole PCM16 samples".into());
-        }
-        for chunk in pcm.chunks(AUDIO_CHUNK_BYTES) {
-            self.audio_seq = self.audio_seq.wrapping_add(1);
-            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
-            self.t.send_binary(frame)?;
-        }
-        Ok(())
-    }
-
     /// Start Live mode: a two-way voice conversation with a live model
     /// (`None`: the brain's default). `speak`: the agent answers out loud.
     pub fn live_start(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
@@ -360,19 +365,7 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn live_stop(&mut self) -> Result<(), String> {
-        self.flush_voice();
         self.send(ev::LIVE_STOP, &json!({}))
-    }
-
-    /// Where the agent's voice goes from now on (the app's speaker).
-    pub fn set_voice(&mut self, sink: VoiceSink) {
-        self.voice = Some(sink);
-    }
-
-    fn flush_voice(&mut self) {
-        if let Some(v) = self.voice.as_mut() {
-            v(None);
-        }
     }
 
     /// Who answers `confirm.request` from now on (the app's dialog).
@@ -442,11 +435,23 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
+    /// Remember a table that is about to be sent, so a line may name its
+    /// elements. Returns the table's id.
+    fn keep_table(&mut self, elements: &[AxElement], owner: TargetBinding) -> String {
+        self.table_serial += 1;
+        let table = format!("t{}", self.table_serial);
+        self.tables.push_back((table.clone(), elements.to_vec(), owner));
+        while self.tables.len() > KEEP_TABLES {
+            self.tables.pop_front();
+        }
+        table
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+            && let Some((table, _, _)) = self.tables.back()
         {
             let table = table.clone();
             return self.send(
@@ -461,12 +466,7 @@ impl<T: Transport> Client<T> {
                 },
             );
         }
-        self.table_serial += 1;
-        let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
-        while self.tables.len() > KEEP_TABLES {
-            self.tables.pop_front();
-        }
+        let table = self.keep_table(&elements, target);
         self.last_table = Some((elements.clone(), size));
         self.send(
             ev::AX_ELEMENTS,
@@ -489,16 +489,8 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(b)) => {
-                // The agent's voice; anything else from the brain is ignored.
-                // After Esc twice nothing more is played.
-                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b) {
-                    if let (Some(v), false) = (self.voice.as_mut(), self.stopped) {
-                        v(Some(pcm));
-                    }
-                }
-                return Ok(None);
-            }
+            // Only a Live conversation gets sound, on its own lane (lane.rs).
+            Some(Incoming::Binary(_)) => return Ok(None),
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -546,7 +538,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::ConfirmRequest(r) => {
                 let approved = match self.confirmer.as_mut() {
                     Some(ask) if !self.stopped => {
-                        let yes = ask(&r.summary);
+                        let yes = ask(r);
                         // The clicks and keys that answered the dialog are the
                         // answer, not a takeover; Esc twice still stops.
                         self.forget_user_input()?;
@@ -572,8 +564,25 @@ impl<T: Transport> Client<T> {
                     CaptureScope::Private { .. } => (self.binding(), false),
                     CaptureScope::FullScreen { .. } => (self.b.ax.front(), true),
                 };
+                let mut table = None;
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) if full => {
+                            let tree = privacy::uncovered(tree);
+                            let elements = privacy::element_table(&tree, target, m.frame).0;
+                            // Named, so `press #N` can act on one of them.
+                            table = Some(self.keep_table(&elements, target));
+                            if q.show == Some(true) {
+                                self.hide_marks();
+                                let marks = marks::numbers(&elements, &m);
+                                if !marks.is_empty() {
+                                    self.b.input.show(&marks);
+                                }
+                            } else if q.show == Some(false) {
+                                self.hide_marks();
+                            }
+                            (elements, Some(m.frame))
+                        }
                         Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
                         // The app in front closed or will not answer: no table.
                         Err(e) if full => {
@@ -595,25 +604,21 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        table,
                     },
                 )?;
             }
             BrainEvent::LiveState(l) => {
                 self.live = l.on;
-                if !l.on {
-                    self.flush_voice();
-                }
                 if let Some(e) = &l.error {
                     self.log.push(format!("live: {e}"));
                 }
             }
-            BrainEvent::LiveActivity(a) => {
-                // The user talked over the agent: stop its voice now.
-                if a.interrupted {
-                    self.flush_voice();
-                }
-            }
-            BrainEvent::LiveTranscript(_) | BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            // The voice lane (lane.rs) stops the agent's voice.
+            BrainEvent::LiveActivity(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -678,9 +683,14 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Show(shape) = &line {
+            return self.show(c, shape);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
+        // What was pointed at is about to change.
+        self.hide_marks();
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
@@ -696,6 +706,9 @@ impl<T: Transport> Client<T> {
         }
         if let Line::Open { target } = &line {
             return self.open(target);
+        }
+        if let Line::Window { action, name } = &line {
+            return self.window(action, name);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -777,6 +790,8 @@ impl<T: Transport> Client<T> {
                 self.on_user_event(e)?;
             }
         }
+        self.arbiter.settle();
+        self.answered = Some(Instant::now());
         Ok(())
     }
 
@@ -815,8 +830,60 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": via }))
     }
 
+    /// `window ACTION "name"`: no input events. A session with a target app
+    /// reaches that app's window only, and never from the background, where
+    /// the person is using the windows themselves.
+    fn window(&mut self, action: &str, name: &str) -> Result<Value, String> {
+        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope {
+            let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+            if app(name) != app(target) {
+                return Err("off_target_app".into());
+            }
+        }
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": [format!("window {action}")] }));
+        }
+        if self.cfg.mode != Mode::Drive {
+            return Err("bad_command: windows are changed only with real control on".into());
+        }
+        let via = self.b.input.window(action, name)?;
+        Ok(json!({ "via": via }))
+    }
+
+    /// A drawing line: put over the screen for the person, whatever the mode
+    /// (it changes nothing in any app).
+    fn show(&mut self, c: &WireCommand, shape: &Shape) -> Result<Value, String> {
+        let seq = c.frame_seq.or(c.seq);
+        let map = self
+            .frames
+            .iter()
+            .find(|(s, _)| Some(*s) == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping");
+        if *shape == Shape::Clear {
+            self.hide_marks();
+            return Ok(json!({ "via": "overlay" }));
+        }
+        let table = c
+            .element
+            .as_ref()
+            .and_then(|r| self.tables.iter().find(|(t, _, _)| *t == r.table))
+            .map(|(_, t, _)| t.as_slice());
+        if let Some(mark) = shape.on_screen(&map?, table)? {
+            self.b.input.show(&[mark]);
+        }
+        Ok(json!({ "via": "overlay" }))
+    }
+
+    fn hide_marks(&mut self) {
+        self.b.input.show(&[]); // an earlier session may have drawn them
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        let full = matches!(self.cfg.scope, CaptureScope::FullScreen { .. });
+        if !full && self.binding().is_none() {
+            return Err("no_target_app".into());
+        }
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -825,11 +892,28 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let (_, table, owner) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        // Full screen has no bound app: the table's own app is the target, and
+        // only while it is still the one in front.
+        let target = if full {
+            *owner
+        } else {
+            self.binding().ok_or("no_target_app")?
+        };
+        if full && self.b.ax.front() != Some(target) {
+            return Err("stale_target".into());
+        }
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let mut tree = self.b.ax.tree(target, m.region, m.frame)?;
+        if full {
+            tree = privacy::uncovered(tree);
+        }
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
@@ -894,6 +978,10 @@ impl<T: Transport> Client<T> {
     /// background or guide mode (dry-run injects nothing, and the user keeps
     /// working elsewhere in the other two). Esc twice applies in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if self.answered.is_some_and(|t| t.elapsed() > SETTLE_MOST) {
+            self.answered = None;
+            self.arbiter.settled();
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::DryRun | Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -902,7 +990,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
-                self.flush_voice();
+                self.hide_marks();
                 NackScope::Escape
             }
         };

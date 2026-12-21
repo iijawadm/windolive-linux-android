@@ -1693,6 +1693,13 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
+# Closing one of these folders' windows loses nothing: no question.
+FOLDER_WINDOWS = {
+    "downloads", "documents", "desktop", "pictures", "music", "videos", "file explorer",
+    "التنزيلات", "المستندات",
+}  # fmt: skip
+# `window` is not in CHECK_VERBS: it only moves windows about, and its one
+# risky action (close) is a rule (window_closes).
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -1823,6 +1830,7 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    target: str = ""  # what the line lands on (`button "Send"`), for the question put to the user
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1852,6 +1860,16 @@ def risk_answer(answers, name: str) -> Answer | None:
         if getattr(a, "name", None) == name:
             return a
     return None
+
+
+def window_closes(cmd: Command) -> str | None:
+    """The close reason of `window close "Name"`, None for any other line."""
+    if cmd.verb != "window" or cmd.args.get("action") != "close":
+        return None
+    name = str(cmd.args.get("text", "")).strip()
+    if name.lower() in FOLDER_WINDOWS:
+        return None
+    return f"{CLOSE_REASON}: {name or 'the window in front'}"
 
 
 class SafetyGate:
@@ -1995,6 +2013,8 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if why := window_closes(cmd):
+            return Verdict("confirm", why)
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -2054,6 +2074,15 @@ class SafetyGate:
         el = els[0]
         dialog = element_dialog(el)
         return element_describe(el) + (f" in dialog {quote(dialog[:200])}" if dialog else "")
+
+    @staticmethod
+    def _names_its_job(cmd: Command, targets: Sequence[dict]) -> bool:
+        """Does what the line lands on say what it does? Not a control with no
+        name of any kind, and not the document or picture around a point."""
+        els = SafetyGate._elements(cmd, targets)
+        if not els:
+            return True  # only `under`: a name is all it holds
+        return bool(element_names(els[0])) and els[0].get("role") not in ("document", "image")
 
     @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
@@ -2153,7 +2182,10 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        # So does an element that names nothing: a bare icon button may be Send,
+        # and the page around a control the app did not list says only its title.
+        known = bool(what) and self._names_its_job(cmd, targets)
+        answers = await self.fallback.decide([question], text=text if not known or is_focus_key(cmd) else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
@@ -2165,6 +2197,20 @@ class SafetyGate:
         return score, ms, backend
 
     async def assess(
+        self,
+        cmd: Command,
+        frame: Frame | None = None,
+        context: str = "",
+        under: str = "",
+        targets: Sequence[dict] = (),
+        **how,
+    ) -> Verdict:
+        """`_assess`, and what the line lands on for the question (plain.py)."""
+        v = await self._assess(cmd, frame, context, under, targets, **how)
+        v.target = self._describe(cmd, under, targets)
+        return v
+
+    async def _assess(
         self,
         cmd: Command,
         frame: Frame | None = None,
@@ -2243,6 +2289,11 @@ class SafetyGate:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        out = self._ordered_verdict(cmd, v)
+        out.target = v.target
+        return out
+
+    def _ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         # Assessments run concurrently; this runs in command order. A line
         # assessed before earlier holds ran is checked again against the keys
         # held now, so `hold cmd` then `press delete` asks like `press
@@ -2311,6 +2362,8 @@ class SafetyGate:
         app or closes a window or tab, else None. Checked on its own, not
         through rule_check: an earlier rule (a delete combo, multiline text)
         names the line first, and cmd+delete+q still quits."""
+        if why := window_closes(cmd):
+            return why
         keys = self.keys_down(cmd)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
             if any(c <= keys for c in self.close_combos):

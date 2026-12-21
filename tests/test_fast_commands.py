@@ -14,7 +14,7 @@ from fast_dialects import SHOULD, SHOULD_IN_BROWSER, SHOULD_NOT
 from test_instant import NoNetwork, ack, client, send, until
 
 from windolive import fast
-from windolive.commands import Rejected, parse_line
+from windolive.commands import WINDOW_ACTIONS, Rejected, parse_line
 from windolive.fast import catalog
 from windolive.fast.learned import Phrases, steady_lines
 from windolive.fast.matcher import key_of
@@ -76,7 +76,7 @@ def test_every_catalogue_line_is_a_valid_command_with_an_allowed_link():
         if p.verb == "open":
             assert link_error(p.args["text"]) is None, line
         else:
-            assert p.verb == "press", line
+            assert p.verb == "press" or p.verb == "window" and p.args["action"] in WINDOW_ACTIONS, line
 
 
 def test_nothing_that_cannot_be_undone_is_in_the_catalogue():
@@ -238,7 +238,7 @@ def test_spoken_arabic_runs_at_once_with_no_model_and_no_network(monkeypatch):
     async def go():
         async with client("drive") as (ws, s):
             for text, lines in [
-                ("ورّيني سطح المكتب", ["press cmd+d"]),
+                ("ورّيني سطح المكتب", ["window desktop"]),
                 ("افتح اليوتيوب لو سمحت", ['open "https://www.youtube.com"']),
                 ("ارفع الصوت", ["press volumeup"] * 5),
             ]:
@@ -314,7 +314,7 @@ def test_a_correction_right_after_sends_that_phrase_to_the_planner(monkeypatch, 
         async with client("dry-run", decider="fake", data_dir=str(tmp_path)) as (ws, s):
             await send(ws, "input.text.append", text="خذ سكرين شوت")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press cmd+shift+s"
+            assert c["line"] == "press cmd+printscreen"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 2)
             # The user says it was wrong: that phrase goes to the planner now.

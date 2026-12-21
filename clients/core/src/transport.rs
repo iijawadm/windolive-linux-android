@@ -31,6 +31,36 @@ pub trait Transport {
     }
 }
 
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn send_text(&mut self, text: String) -> Result<(), String> {
+        (**self).send_text(text)
+    }
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        (**self).send_binary(bytes)
+    }
+    fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
+        (**self).recv(timeout)
+    }
+    fn close_reason(&self) -> Option<String> {
+        (**self).close_reason()
+    }
+}
+
+/// No connection (while one is handed over).
+pub struct Gone;
+
+impl Transport for Gone {
+    fn send_text(&mut self, _: String) -> Result<(), String> {
+        Err("the connection is gone".into())
+    }
+    fn send_binary(&mut self, _: Vec<u8>) -> Result<(), String> {
+        Err("the connection is gone".into())
+    }
+    fn recv(&mut self, _: Duration) -> Result<Option<Incoming>, String> {
+        Ok(Some(Incoming::Closed))
+    }
+}
+
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
 pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
     let rest = url

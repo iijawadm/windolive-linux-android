@@ -2,6 +2,7 @@
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
 pub mod app;
+pub mod ask;
 pub mod audio;
 pub mod ax;
 pub mod bar;
@@ -11,16 +12,19 @@ pub mod count;
 pub mod input;
 pub mod jpeg;
 pub mod launch;
+pub mod marks;
 pub mod monitor;
 pub mod probe;
 pub mod secrets;
 pub mod settings;
+pub mod shell;
 pub mod shots;
 pub mod store;
 pub mod teach;
 pub mod tour;
 pub mod ui;
 pub mod update;
+pub mod window;
 
 use windolive_client_core::backend::Backends;
 use windolive_client_core::privacy::TargetBinding;
@@ -60,6 +64,7 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+    launch::warm();
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
         ax: Box::new(ax::WinAx::new(background)?),

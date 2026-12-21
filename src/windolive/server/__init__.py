@@ -102,6 +102,10 @@ class Hub:
         # starting block is per process, so a task id from before a brain
         # restart cannot name a task of the new process either (public #1159).
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
+        # What "it", "undo" and an answer to a question are about, handed from
+        # one of the app's sessions to its next: each typed or push-to-talk
+        # request is a connection of its own.
+        self._short: dict | None = None
         self._nonces = set()  # owner nonces already used: a proof is good once
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
 
@@ -150,6 +154,8 @@ class Hub:
             s.owner = proof is not None
             s.owner_proof = proof
             await s.create(first["data"])
+            if s.owner:
+                s.take_over(self._short)
             self.sessions.add(s)
             async for msg in ws:
                 try:
@@ -180,6 +186,8 @@ class Hub:
             pass
         finally:
             self.sessions.discard(s)
+            if s.owner:
+                self._short = s.hand_over()
             await s.close()
 
     async def control(self, reader, writer, *, token=None):

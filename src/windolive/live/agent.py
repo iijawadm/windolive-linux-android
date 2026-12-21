@@ -48,7 +48,8 @@ Tools:
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   Name the place by what it is and where, never by the text you are about to type: search Instagram for a name = click @"Instagram search box", type "the name", then pick the result. Text that also appears elsewhere (the user's own name on a browser's profile button) is not the target.
   Inside a browser, say which page ("Instagram search box", "YouTube search field"): the browser's own toolbar is never what the user means unless they say so.
-  Take the shortest way: open "App" starts or switches to an app, open "https://..." goes straight to a site, and keyboard shortcuts (ctrl+l, ctrl+t, ctrl+f) beat clicking through menus.
+  Take the shortest way: open "App" starts or switches to an app, open "https://..." goes straight to a site, {'window minimize "Downloads" (or maximize, restore, close, front, left, right) handles a window by name, window desktop shows the desktop, ' if sys.platform == "win32" else ""}and keyboard shortcuts (ctrl+l, ctrl+t, ctrl+f) beat clicking through menus. Never look for an app by its taskbar icon.
+  Do exactly what was asked and nothing more. When several things fit (two apps, several browser profiles), ask which one, by name, before acting.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. It costs a second: use it only after a step that matters (sent, saved, signed in, the right page opened), never after every click.
   After Return, open or a click on a send/save/OK button, act watches the screen itself; a "warning" in its result means nothing changed, so look and retry once.
@@ -160,9 +161,16 @@ SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forge
 
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
-You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person: it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
+You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
 - While it works: answer questions, and if the user changes or adds something, call task stop and delegate again with the whole updated request.
-- If the request is unclear (which app, which file, which person), ask one short question first instead of guessing.
+- Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
+- Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
+- If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
+- "صغّرها", "سكرها", "رجعها", "and sort it" are about what was just done: delegate them as they are.
+- "ورني الأرقام" / "show numbers" puts a number on every button on the screen: delegate it word for word. A number the user says after that ("5", "اضغط خمسة") is their pick: delegate it as they said it, at once.
+- "وين أضغط؟", "وريني كيف", "where is ...?" about something on the screen: delegate it too. The operator draws a circle or an arrow on the screen for them.
+- When the user teaches you ("إذا قلت الشغل افتح كروم وجيميل", "when I say work, open ..."), delegate that sentence word for word: it is saved and works from then on.
+- Say something is done only after the note says so. When the note says a step was not allowed or did not work, say exactly that, and never that it worked.
 - task status tells you what it is doing; task stop stops it (also when the user says stop / وقف).
 - If the user says what was just done was wrong ("لا غلط", "مو هذا", "that's not what I asked"), call task with op "wrong" first, then delegate what they want instead. It stops that request from running the wrong way again.
 - check(question): a yes/no question about the current screen, when the user asks you about it.
@@ -357,6 +365,10 @@ PREVIEW_NOTE = (
 )
 
 
+QUICK_RESULT_S = 1.0  # a fast command's answer is waited for this long
+QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
+
+
 def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
     """What the voice model hears when a delegated job ends. In dry-run
     (real control off) the planner's "done" only means the steps were shown:
@@ -485,6 +497,8 @@ class LiveAgent:
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        self.replying = False  # the model is in the middle of a spoken reply
+        self.user_talking = False
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
@@ -713,16 +727,19 @@ class LiveAgent:
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
+            self.replying = True
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
+                self.replying = True
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self.user_talking = ev.active
             if ev.active:
                 self.user_text = ""
                 self.ran_since_user = []
@@ -733,10 +750,12 @@ class LiveAgent:
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
+            self.replying = False
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self.replying = False
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -1103,9 +1122,8 @@ class LiveAgent:
                     facts = []
                 if facts:
                     context = (
-                        "About the user (use it to pick apps and sites; it does not change "
-                        "how you answer: reply with command lines only, and put anything to say in a say line): "
-                        + "; ".join(facts)[:800]
+                        "About the user (use it to pick apps, sites and profiles; it does not change "
+                        "how you answer: command lines only): " + "; ".join(facts)[:800]
                     )
             try:
                 # The live model wrote this text: never a user task for memory.
@@ -1114,9 +1132,14 @@ class LiveAgent:
                 t = await s.start(text, user=False, context=context, learn=True)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if (quick := await self._quick_result(t["task_id"])) is not None:
+                return quick
+            job = s.job
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
+            # A watcher cancelled before its first step never reached the job.
+            watcher.add_done_callback(lambda w: job.cancel() if job is not None and w.cancelled() else None)
             return {
                 "ok": True,
                 "task_id": t["task_id"],
@@ -1136,10 +1159,45 @@ class LiveAgent:
             return {"ok": True, "corrected": s.fast_wrong()}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
+    async def _quick_result(self, task_id: int) -> dict | None:
+        """A fast command is over before the model says a word: its result is
+        the tool's answer, so there is one spoken reply and no note that would
+        cut it. None while the job goes on."""
+        job = getattr(self.s, "job", None)
+        if job is None or task_id != getattr(self.s, "quick_task", None):
+            return None
+        try:
+            await asyncio.wait({job}, timeout=QUICK_RESULT_S)
+        except asyncio.CancelledError:
+            job.cancel()  # the conversation ended: so does its job
+            raise
+        if not job.done():
+            return None
+        state, note = self._outcome(task_id)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "state": state,
+            "note": delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")),
+        }
+
+    async def _until_quiet(self) -> None:
+        """Text sent to a live model while it talks cuts its voice in the
+        middle of a word: wait for the end of its reply, or the user's."""
+        until = time.monotonic() + QUIET_WAIT_S
+        while (self.replying or self.user_talking) and not self.closed and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+
     async def _watch_delegate(self, task_id: int) -> None:
         job = self.s.job
         if job is not None:
             await asyncio.gather(job, return_exceptions=True)
+        state, note = self._outcome(task_id)
+        await self._until_quiet()
+        await self.backend.send_text(delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")))
+
+    def _outcome(self, task_id: int) -> tuple[str, str]:
+        """(state, what to tell the voice model) of an ended job."""
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         hint = model_trouble(note)
@@ -1148,7 +1206,12 @@ class LiveAgent:
             # again (ten tries in a row in one user's log). Say why instead.
             self.model_broken = (self.s.clock.now(), hint, trouble_block_s(note))
             note = f"{note[:200]} -> {hint}"
-        await self.backend.send_text(delegate_note(task_id, d["state"], note, getattr(self.s, "mode", "dry-run")))
+        if task_id in self.s.asked:
+            note = (
+                f"{note[:400]} [Nothing more happened yet: ask the user exactly this now, then delegate their "
+                "answer in their own words, as they say it.]"
+            )
+        return d["state"], note
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::marks::Mark;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -114,15 +115,28 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// The marks on the screen now.
+    pub shown: Rc<RefCell<Vec<Mark>>>,
 }
 
 impl Input for FakeInput {
+    fn show(&mut self, marks: &[Mark]) {
+        let mut shown = self.shown.borrow_mut();
+        if marks.is_empty() {
+            shown.clear();
+        }
+        shown.extend_from_slice(marks);
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
     fn open(&mut self, target: &str) -> Result<&'static str, String> {
         self.opened.borrow_mut().push(target.to_string());
         Ok("open")
+    }
+    fn window(&mut self, action: &str, name: &str) -> Result<&'static str, String> {
+        self.opened.borrow_mut().push(format!("window {action} {name}"));
+        Ok("window")
     }
     fn post(
         &mut self,
@@ -197,6 +211,7 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     /// The app the fake reports in front (full screen).
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    pub shown: Rc<RefCell<Vec<Mark>>>,
     pub opened: Rc<RefCell<Vec<String>>>,
 }
 
@@ -228,6 +243,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         front: ax.front.clone(),
         opened: input.opened.clone(),
+        shown: input.shown.clone(),
     };
     (
         Backends {

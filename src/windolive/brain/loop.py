@@ -110,6 +110,20 @@ BACKGROUND_OPENED = (
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
 
+# Told after an app that Windows accepted but whose window is not there yet.
+OPEN_STARTING = (
+    "{line} was accepted and is still starting: no window came yet. Write wait 2000 and look again. "
+    "Do not open it a second time."
+)
+# Asked for one more look when done came with lines whose result nobody saw.
+LOOK_BEFORE_DONE = (
+    "You wrote done in the same reply as an action, before seeing its result. This screenshot shows the result. "
+    "If the task is complete, reply with done alone; if not, correct it."
+)
+# Lines that can miss: the click lands beside its target, the text goes to
+# another field. `open` and `window` are checked by the client itself.
+CAN_MISS = frozenset({"click", "double", "drag", "type", "el_press", "el_type", "el_focus"})
+
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
@@ -120,7 +134,7 @@ def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
     last focus report no longer counts until a newer one arrives."""
     v, a = cmd.verb, cmd.args
-    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
+    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "window", "type"):
         return True
     if v in ("hold", "release"):
         # Any key but a lone modifier: arrows, Escape, letters with a held
@@ -479,6 +493,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self.waited_s = 0.0  # spent on questions to the user: not the task's time
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -1507,10 +1522,16 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            # On Windows the client itself checks that the window came to the
+            # front, and knows an app by names the front one does not show
+            # ("كلاود كود", "Chrome profile Work").
+            windows = resolve_platform(self.cfg.platform) == "windows"
+            if SCHEME.match(cmd.args["text"].strip()) or (windows and not res.opened_app):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            if res.opened_starting:
+                self.feedback.append(OPEN_STARTING.format(line=cmd.as_written))
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -2375,6 +2396,7 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
+        looked = False  # the model was already sent back once to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         while turn < self.cfg.max_turns:
@@ -2382,7 +2404,7 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
+            if self.clock.now() - start - self.waited_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
@@ -2532,6 +2554,24 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
+                if (
+                    not looked
+                    and self.cfg.verify_done
+                    and not self.cfg.dry_run
+                    and self._turn_verbs & CAN_MISS
+                    and turn < self.cfg.max_turns
+                    and getattr(self.decider, "name", "") == "local"
+                ):
+                    # The offline check cannot see the screen, so nobody has
+                    # seen what these lines did: the model looks once itself.
+                    looked = True
+                    await self._settle()
+                    self._log("done_check", ok=False, reason="done before its result was seen")
+                    self.feedback.append(LOOK_BEFORE_DONE)
+                    self._done_summary = None
+                    if self._after_repeat(changes0, result):
+                        break
+                    continue
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.

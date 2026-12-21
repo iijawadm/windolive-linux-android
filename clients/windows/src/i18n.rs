@@ -670,7 +670,22 @@ const TABLE: &[(&str, &str)] = &[
     ("Send what I said", "أرسل اللي قلته"),
     ("Talk", "تكلم"),
     ("Stop now (same as Esc twice)", "وقّف الحين (مثل Esc مرتين)"),
-    ("Switch to typing (ends the voice)", "حوّل للكتابة (ينهي الصوت)"),
+    (
+        "It got me wrong (saved on this PC only)",
+        "ما فهمني (تنحفظ في جهازك بس)",
+    ),
+    (
+        "Noted, on this PC only. Say it another way, or type it.",
+        "سجّلتها عندك في الجهاز بس. قلها بطريقة ثانية، أو اكتبها.",
+    ),
+    (
+        "Copied. Nothing was sent: paste it wherever you like.",
+        "انتسخت. ما انرسل شي: الصقها وين ما تبي.",
+    ),
+    ("Copy what it got wrong ({})", "انسخ اللي ما فهمه ({})"),
+    ("Delete what it got wrong", "احذف اللي ما فهمه"),
+    ("Deleted.", "انحذفت."),
+    ("Go", "نفّذ"),
     ("Type a request", "اكتب طلب"),
     ("End the conversation", "أنهِ المحادثة"),
     ("Stop the task and hide the bar", "وقّف المهمة وأخفِ الشريط"),
@@ -715,7 +730,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Microphone on. Talk to me.", "المايك شغّال. كلمني."),
     ("Cancelled: nothing was sent.", "انلغى: ما انرسل شي."),
     ("Stopping now…", "يوقف الحين…"),
-    ("Ending the voice, then you can type…", "ينهي الصوت، وبعدها تقدر تكتب…"),
     ("Windolive: command log", "Windolive: سجل الأوامر"),
     ("Copy", "نسخ"),
     ("Clear", "مسح"),
@@ -956,6 +970,7 @@ mod tests {
             busy,
             recording,
             silent: busy,
+            asked: true,
         };
         for s in [
             state(false, false, false, false),
@@ -1011,7 +1026,7 @@ mod tests {
             "Cancelled: nothing was sent.",
             "Stopping now…",
             "Ending the conversation…",
-            "Ending the voice, then you can type…",
+            "Copy what it got wrong (3)",
             "Conversation ended",
             "Connecting the live conversation…",
         ] {

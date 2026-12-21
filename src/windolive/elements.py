@@ -16,9 +16,10 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -252,4 +253,46 @@ class ElementStore:
                     await self._changed.wait()
             except TimeoutError:
                 break
+        return self.for_frame(width, height)
+
+
+class FrontElements(ElementStore):
+    """The controls of the app in front, when the whole screen is shared.
+
+    Such a client pushes no tables: which app is in front changes all the
+    time, and reading its accessibility tree costs the user's machine. It is
+    asked once for each frame a turn plans on instead. The reply names its
+    table, so the planner's `press #12` is checked by the client again (same
+    app in front, same element, same place) before it acts.
+
+    `ask(timeout)` returns the `ax.result` payload, or None.
+    """
+
+    TIMEOUT_S = 1.2  # a browser page of a few thousand nodes reads in about half of it
+    GIVE_UP_AFTER = 3  # an app that never answers costs a task this many waits
+
+    def __init__(self, ask: Callable[[float], Awaitable[dict | None]]) -> None:
+        super().__init__()
+        self._ask = ask
+        self._silent = 0
+
+    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+        t = self.latest
+        if t is not None and t.frame_seq >= seq:
+            return self.for_frame(width, height)
+        self.latest = None  # never plan on the app that was in front before
+        if self._silent >= self.GIVE_UP_AFTER:
+            return None
+        reply = await self._ask(self.TIMEOUT_S)
+        if reply is None:
+            self._silent += 1
+            return None
+        self._silent = 0
+        if not reply.get("table"):
+            return None  # nothing in front, or a client that names no table
+        data = {k: reply.get(k) for k in ("table", "frame", "elements")}
+        with contextlib.suppress(ValueError):  # malformed: this turn plans on the picture alone
+            table = parse_table(data | {"frame_seq": seq})
+            if len(table):
+                self.put(table)
         return self.for_frame(width, height)

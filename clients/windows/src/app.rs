@@ -326,6 +326,24 @@ pub fn right_to_left(text: &str) -> bool {
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// `s` with a line break where the next word would pass `width`, between
+/// words only. The space before a break stays, so breaking it again for
+/// another width starts from the same words.
+pub fn break_lines(s: &str, width: i32, width_of: impl Fn(&str) -> i32) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in s.split_whitespace() {
+        let fits = lines
+            .last()
+            .map(|line| format!("{line} {word}"))
+            .filter(|line| width_of(line) <= width);
+        match (fits, lines.last_mut()) {
+            (Some(line), Some(last)) => *last = line,
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join(" \r\n")
+}
+
 /// Whether `text` is drawn right to left: Arabic first, or any Arabic in it
 /// while the app speaks Arabic ("Windolive هلا فيك" is an Arabic line).
 pub fn reads_right_to_left(text: &str, arabic_ui: bool) -> bool {
@@ -524,30 +542,122 @@ pub fn rms(pcm: &[u8]) -> f64 {
 #[derive(Debug, Default)]
 pub struct MicGate {
     open_until: Option<std::time::Instant>,
+    /// Loud sound heard while the agent talks, not yet long enough.
+    loud: Vec<u8>,
 }
 
-/// What to do with one chunk of microphone audio.
+/// What to do with the microphone's sound: `send` goes to the brain;
+/// `barge_in`: the person talked over the agent, stop its voice first.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Mic {
-    Send,
-    /// The person talked over the agent: stop its voice, then send.
-    BargeIn,
-    Drop,
+pub struct Heard {
+    pub send: Vec<u8>,
+    pub barge_in: bool,
 }
+
+/// A person talks for longer than a click, a cough or Windows' ding.
+pub const BARGE_IN_LOUD: std::time::Duration = std::time::Duration::from_millis(190);
 
 impl MicGate {
-    pub fn chunk(&mut self, pcm: &[u8], agent_talking: bool, now: std::time::Instant) -> Mic {
-        if !agent_talking {
-            return Mic::Send;
+    /// `deaf`: a dialog of ours just opened, and Windows may have dinged.
+    pub fn chunk(&mut self, pcm: Vec<u8>, agent_talking: bool, deaf: bool, now: std::time::Instant) -> Heard {
+        let mut heard = Heard {
+            send: Vec::new(),
+            barge_in: false,
+        };
+        if pcm.is_empty() {
+            return heard;
         }
-        if self.open_until.is_some_and(|t| now < t) {
-            return Mic::Send;
+        if !agent_talking || self.open_until.is_some_and(|t| now < t) {
+            heard.send = std::mem::take(&mut self.loud);
+            heard.send.extend(pcm);
+        } else if deaf || rms(&pcm) < BARGE_IN_RMS {
+            self.loud.clear();
+        } else {
+            self.loud.extend(pcm);
+            if pcm_duration(self.loud.len()) >= BARGE_IN_LOUD {
+                self.open_until = Some(now + BARGE_IN_HOLD);
+                heard.send = std::mem::take(&mut self.loud);
+                heard.barge_in = true;
+            }
         }
-        if rms(pcm) >= BARGE_IN_RMS {
-            self.open_until = Some(now + BARGE_IN_HOLD);
-            return Mic::BargeIn;
+        heard
+    }
+}
+
+/// The start of what the agent says is kept back until there is a little of
+/// it: the network brings sound in uneven pieces, and a voice that starts on
+/// the first small piece runs dry and stutters.
+#[derive(Debug, Default)]
+pub struct Cushion {
+    kept: Vec<u8>,
+    since: Option<std::time::Instant>,
+}
+
+/// How much sound is kept back, and the longest it waits.
+pub const CUSHION: std::time::Duration = std::time::Duration::from_millis(160);
+
+impl Cushion {
+    /// New sound. What the speaker gets now, if anything.
+    pub fn push(&mut self, pcm: &[u8], playing: bool, now: std::time::Instant) -> Option<Vec<u8>> {
+        self.kept.extend_from_slice(pcm);
+        self.since.get_or_insert(now);
+        self.ready(playing, now)
+    }
+
+    /// Asked again and again: a short word is not kept back for good.
+    pub fn ready(&mut self, playing: bool, now: std::time::Instant) -> Option<Vec<u8>> {
+        let since = self.since?;
+        if !playing && pcm_duration(self.kept.len()) < CUSHION && now.duration_since(since) < CUSHION {
+            return None;
         }
-        Mic::Drop
+        self.since = None;
+        Some(std::mem::take(&mut self.kept))
+    }
+
+    pub fn holds(&self) -> bool {
+        self.since.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Cushion::default();
+    }
+}
+
+/// The confirmation dialog's texts (win/ask.rs).
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuestionParts {
+    pub step: String,
+    pub more: String,
+    pub front: String,
+    pub yes: &'static str,
+    pub no: &'static str,
+}
+
+/// `question`: the brain's (its first line is the step). `front`: the title
+/// of the window in front, for the footer.
+pub fn question_parts(question: &str, front: &str, arabic: bool) -> QuestionParts {
+    let (step, more) = question.trim().split_once('\n').unwrap_or((question.trim(), ""));
+    let mut name: String = front
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if name.chars().count() > 60 {
+        name = name.chars().take(59).collect::<String>() + "…";
+    }
+    QuestionParts {
+        step: step.trim().to_string(),
+        more: more.trim().to_string(),
+        front: match (name.is_empty(), arabic) {
+            (true, _) => String::new(),
+            (_, true) => format!("النافذة اللي قدامك: {name}"),
+            (_, false) => format!("In front now: {name}"),
+        },
+        yes: if arabic { "نعم" } else { "Yes" },
+        no: if arabic { "لا" } else { "No" },
     }
 }
 
@@ -1526,19 +1636,85 @@ mod tests {
         let loud: Vec<u8> = (0..2400)
             .flat_map(|i| (if i % 2 == 0 { 9000i16 } else { -9000 }).to_le_bytes())
             .collect();
+        let ms = std::time::Duration::from_millis;
+        let say = |g: &mut MicGate, pcm: &Vec<u8>, talking, deaf, at| {
+            let h = g.chunk(pcm.clone(), talking, deaf, t0 + ms(at));
+            (h.send.len(), h.barge_in)
+        };
+        let one = quiet.len();
         let mut g = MicGate::default();
-        assert_eq!(g.chunk(&quiet, false, t0), Mic::Send, "the agent is quiet: all of it");
-        assert_eq!(g.chunk(&quiet, true, t0), Mic::Drop, "its echo stays out");
-        assert_eq!(g.chunk(&loud, true, t0), Mic::BargeIn);
-        let later = t0 + std::time::Duration::from_millis(500);
         assert_eq!(
-            g.chunk(&quiet, true, later),
-            Mic::Send,
+            say(&mut g, &quiet, false, false, 0),
+            (one, false),
+            "the agent is quiet: all of it"
+        );
+        assert_eq!(say(&mut g, &quiet, true, false, 0), (0, false), "its echo stays out");
+        // One loud moment (a click, a ding) does not cut the agent off.
+        assert_eq!(say(&mut g, &loud, true, false, 100), (0, false));
+        assert_eq!(say(&mut g, &quiet, true, false, 200), (0, false));
+        // A person who goes on does, and the first of it is not lost.
+        assert_eq!(say(&mut g, &loud, true, false, 300), (0, false));
+        assert_eq!(say(&mut g, &loud, true, false, 400), (2 * one, true));
+        assert_eq!(
+            say(&mut g, &quiet, true, false, 900),
+            (one, false),
             "open for the rest of the sentence"
         );
-        assert_eq!(g.chunk(&quiet, true, t0 + BARGE_IN_HOLD * 2), Mic::Drop);
+        assert_eq!(say(&mut g, &quiet, true, false, 4000), (0, false));
+        // A question just opened: whatever is loud now is Windows.
+        for at in [5000, 5100, 5200] {
+            assert_eq!(say(&mut g, &loud, true, true, at), (0, false));
+        }
+        // The agent stops while the person starts: nothing is lost.
+        assert_eq!(say(&mut g, &loud, true, false, 6000), (0, false));
+        assert_eq!(say(&mut g, &loud, false, false, 6100), (2 * one, false));
         assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
     }
+    #[test]
+    fn a_voice_starts_with_a_little_in_hand_and_never_waits_long() {
+        let t0 = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let piece = vec![0u8; 1920]; // 40 ms
+        let mut c = Cushion::default();
+        assert_eq!(c.ready(false, t0), None);
+        for _ in 0..3 {
+            assert_eq!(c.push(&piece, false, t0), None);
+        }
+        assert!(c.holds());
+        assert_eq!(c.push(&piece, false, t0).map(|p| p.len()), Some(4 * 1920));
+        assert!(!c.holds());
+        assert_eq!(
+            c.push(&piece, true, t0).map(|p| p.len()),
+            Some(1920),
+            "it plays: straight on"
+        );
+        // A short word alone.
+        assert_eq!(c.push(&piece, false, t0), None);
+        assert_eq!(c.ready(false, t0 + ms(100)), None);
+        assert_eq!(c.ready(false, t0 + ms(170)).map(|p| p.len()), Some(1920));
+        c.push(&piece, false, t0);
+        c.clear();
+        assert_eq!(c.ready(false, t0 + ms(500)), None);
+    }
+
+    #[test]
+    fn the_question_is_shown_in_plain_words() {
+        let p = question_parts(
+            "أضغط زر «إرسال»؟\nهذا يرسل شي لغيرك.\nطلبك: «رد على أحمد»",
+            "WhatsApp",
+            true,
+        );
+        assert_eq!(p.step, "أضغط زر «إرسال»؟");
+        assert_eq!(p.more, "هذا يرسل شي لغيرك.\nطلبك: «رد على أحمد»");
+        assert_eq!(
+            (p.front.as_str(), p.yes, p.no),
+            ("النافذة اللي قدامك: WhatsApp", "نعم", "لا")
+        );
+        let p = question_parts("Click “Send”?", &format!("a\u{202e}{}", "x".repeat(200)), false);
+        assert_eq!((p.more.as_str(), p.yes), ("", "Yes"));
+        assert!(!p.front.contains('\u{202e}') && p.front.chars().count() < 90);
+    }
+
     #[test]
     fn microphone_problems_are_said_plainly() {
         assert!(mic_open_error(4).contains("busy"));
@@ -1548,6 +1724,18 @@ mod tests {
         assert!(!digital_silence(&[0, 0, 1, 0]));
         assert!(!digital_silence(&[]));
     }
+    #[test]
+    fn a_long_note_breaks_between_words_and_can_be_broken_again() {
+        let count = |t: &str| t.chars().count() as i32;
+        let note = "ويكتب ردوده في الشريط";
+        let once = break_lines(note, 15, count);
+        assert_eq!(once, "ويكتب ردوده في \r\nالشريط");
+        assert_eq!(break_lines(&once, 10, count), "ويكتب \r\nردوده في \r\nالشريط");
+        assert_eq!(break_lines(&once, 99, count), note);
+        assert_eq!(break_lines("a verylongword b", 4, count), "a \r\nverylongword \r\nb");
+        assert_eq!(break_lines("", 4, count), "");
+    }
+
     #[test]
     fn the_split_brain_upgrade_moves_only_the_old_default() {
         let mut old = Settings {

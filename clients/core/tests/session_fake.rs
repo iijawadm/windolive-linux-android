@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use windolive_client_core::backend::{AxAction, Input};
 use windolive_client_core::fakes::{self, FakeHandles};
+use windolive_client_core::marks::Mark;
 use windolive_client_core::media;
 use windolive_client_core::plan::PlannedEvent;
 use windolive_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -181,7 +182,8 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     assert_eq!(r[2]["observed"]["via"], json!("noop"));
     assert_eq!(r[3]["error"], json!("no_frame_mapping"));
     assert!(r[4]["error"].as_str().unwrap().starts_with("bad_command: mode drive"));
-    assert_eq!(r[5]["error"], json!("no_target_app"));
+    // No table was asked for, so its name means nothing (and nothing is read).
+    assert_eq!(r[5]["error"], json!("stale_target"));
     assert!(h.posted.borrow().is_empty(), "dry-run never posts");
     assert!(h.ax_reads.borrow().is_empty(), "no app is read without a target");
 }
@@ -810,6 +812,35 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 }
 
 #[test]
+fn window_lines_change_windows_only_with_real_control() {
+    let window = |line: &str, id: &str, mode: &str| json!([{"cmd_id": id, "line": line, "frame_seq": 1, "mode": mode}]);
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window minimize \"Downloads\"", "c1", "dry-run"),
+    );
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "dry-run", "planned": ["window minimize"]})
+    );
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window close \"Notepad\"", "c1", "background"),
+    );
+    assert_eq!(r[0]["error"], json!("off_target_app"));
+    let r = command(
+        &mut brain,
+        &mut c,
+        window("window close \"fixtureapp\"", "c2", "background"),
+    );
+    assert!(r[0]["error"].as_str().unwrap().contains("real control"), "{}", r[0]);
+    assert!(h.opened.borrow().is_empty() && h.posted.borrow().is_empty());
+}
+
+#[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let open = |name: &str, mode: &str| {
         // Each command its own id, as the brain numbers them.
@@ -1088,8 +1119,8 @@ fn the_apps_dialog_answers_confirmations_and_its_clicks_are_no_takeover() {
     let (mut c, mut brain, _h) = drive_session();
     let asked = Rc::new(RefCell::new(Vec::new()));
     let log = asked.clone();
-    c.set_confirmer(Box::new(move |summary| {
-        log.borrow_mut().push(summary.to_string());
+    c.set_confirmer(Box::new(move |r| {
+        log.borrow_mut().push(r.summary.clone());
         true
     }));
     // The click that answered the dialog, then nothing.
@@ -1123,15 +1154,8 @@ fn an_esc_in_the_dialog_still_counts_toward_esc_twice() {
 }
 
 #[test]
-fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+fn live_mode_starts_shows_the_conversation_and_ends() {
     let (mut c, mut brain, _h) = session(Mode::Drive, false);
-    let played: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
-    let sink = played.clone();
-    c.set_voice(Box::new(move |pcm: Option<&[u8]>| {
-        sink.borrow_mut().push(pcm.map(<[u8]>::len))
-    }));
     c.live_start(None, true).unwrap();
     let start = brain.expect("live.start");
     assert_eq!(start["speak"], json!(true));
@@ -1142,23 +1166,6 @@ fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
     );
     c.pump(T).unwrap();
     assert!(c.live);
-    // 150 ms of microphone: two frames, no end of speech (the live model decides).
-    c.send_audio_chunk(&vec![0u8; 7200]).unwrap();
-    assert_eq!(brain.expect("media")["kind"], json!(2));
-    assert_eq!(brain.expect("media")["kind"], json!(2));
-    assert!(brain.idle(), "no input.audio.end in Live");
-    // The agent's voice reaches the speaker.
-    let voice = media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1u8; 960]);
-    brain.0.send_binary(voice.clone()).unwrap();
-    c.pump(T).unwrap();
-    assert_eq!(*played.borrow(), vec![Some(960)]);
-    // The person talked over it: what is queued stops now.
-    brain.say(
-        "live.activity",
-        json!({"who": "agent", "active": false, "interrupted": true}),
-    );
-    c.pump(T).unwrap();
-    assert_eq!(played.borrow().last(), Some(&None));
     let transcript = json!({"role": "user", "text": "افتح المفكرة", "final": true});
     brain.say("live.transcript", transcript);
     let e = c.pump(T).unwrap();
@@ -1168,6 +1175,32 @@ fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
     brain.say("live.state", json!({"on": false, "provider": "fake"}));
     c.pump(T).unwrap();
     assert!(!c.live);
+}
+
+#[test]
+fn an_approved_click_runs_while_the_hand_leaves_the_dialog() {
+    // 0.9.6 on a real PC: Yes, the mouse moves on, "interrupted", and the
+    // same question again.
+    let (mut c, mut brain, h) = drive_session();
+    c.set_confirmer(Box::new(|r| r.question.as_deref() == Some("أضغط زر «إرسال»؟")));
+    let mv = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t,
+    };
+    c.set_user_monitor(monitor(vec![
+        vec![CLICK],
+        (0..30).map(|i| mv(f64::from(i) * 0.01)).collect(),
+    ]));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "click 10 10", "countdown_s": 60, "question": "أضغط زر «إرسال»؟"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(!h.posted.borrow().is_empty());
 }
 
 #[test]
@@ -1199,6 +1232,67 @@ fn full_screen_reads_the_buttons_of_the_app_in_front() {
     c.pump(T).unwrap();
     assert_eq!(brain.expect("ax.result")["elements"], json!([]));
     assert_eq!(h.ax_reads.borrow().len(), 1);
+}
+
+#[test]
+fn full_screen_presses_an_element_of_the_app_in_front_by_its_number() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    *h.front.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    let window = |title: &str, rect: [i64; 4], children: Vec<_>| {
+        let mut w = button(title, rect, true);
+        w.role = "window".into();
+        w.children = children;
+        w
+    };
+    // Two windows of the same app: the second is behind, its button covered.
+    *h.tree.borrow_mut() = vec![
+        window(
+            "Front",
+            [100, 100, 400, 300],
+            vec![button("Sort", [200, 200, 80, 30], true)],
+        ),
+        window(
+            "Behind",
+            [100, 100, 900, 500],
+            vec![
+                button("Covered", [210, 260, 80, 30], true),
+                button("Beside", [700, 200, 80, 30], true),
+            ],
+        ),
+    ];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let seq = brain.expect("media.frame.meta")["seq"].clone();
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let r = brain.expect("ax.result");
+    let titles: Vec<_> = r["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].clone())
+        .collect();
+    assert_eq!(titles, [json!("Sort"), json!("Beside")]);
+    let press = |id: &str| json!([{"cmd_id": id, "line": "press #1", "frame_seq": seq, "element": {"table": r["table"], "n": 1}}]);
+    let done = command(&mut brain, &mut c, press("c1"));
+    assert_eq!(done[0]["ok"], json!(true), "{done:?}");
+    assert_eq!(h.acted.borrow().len(), 1);
+    assert_eq!(h.acted.borrow()[0].0, "Sort");
+    // Another app came to the front: the number means nothing any more.
+    *h.front.borrow_mut() = Some(TargetBinding {
+        pid: APP.pid + 1,
+        ..APP
+    });
+    let done = command(&mut brain, &mut c, press("c2"));
+    assert_eq!(done[0]["error"], "stale_target");
+    // Same app, the button is gone.
+    *h.front.borrow_mut() = Some(APP);
+    h.tree.borrow_mut()[0].children.clear();
+    let done = command(&mut brain, &mut c, press("c3"));
+    assert_eq!(done[0]["error"], "stale_target");
+    assert_eq!(h.acted.borrow().len(), 1);
 }
 
 #[test]
@@ -1234,4 +1328,66 @@ fn a_command_id_runs_at_most_once() {
         .filter(|(_, e)| e.to_string().starts_with("unicode"))
         .count();
     assert_eq!(typed, 1, "\"a\" was typed once");
+}
+
+#[test]
+fn marks_are_drawn_for_the_person_and_go_when_something_is_done() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    *h.front.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    let mut words = button("Total", [700, 300, 80, 30], true);
+    words.role = "text".into();
+    *h.tree.borrow_mut() = vec![
+        button("Search", [600, 300, 80, 30], true),
+        button("Greyed", [600, 400, 80, 30], false),
+        words,
+    ];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let seq = brain.expect("media.frame.meta")["seq"].clone();
+    // The numbers: only what can be pressed now, each the element's own.
+    brain.say("ax.query", json!({"query_id": "q1", "show": true}));
+    c.pump(T).unwrap();
+    let table = brain.expect("ax.result")["table"].clone();
+    assert_eq!(
+        *h.shown.borrow(),
+        vec![Mark::Number {
+            n: 1,
+            rect: [600.0, 300.0, 80.0, 30.0]
+        }]
+    );
+    let mut id = 0;
+    let mut run = |brain: &mut _, c: &mut _, line: &str| {
+        id += 1;
+        command(
+            brain,
+            c,
+            json!([{"cmd_id": format!("c{id}"), "line": line, "frame_seq": seq, "mode": "drive",
+                    "element": {"table": table, "n": 1}}]),
+        )[0]
+        .clone()
+    };
+    // A drawing is added and posts nothing.
+    let r = run(&mut brain, &mut c, r#"point #1 "Here""#);
+    assert_eq!(r["observed"]["via"], json!("overlay"));
+    run(&mut brain, &mut c, "circle 640 360 20");
+    assert_eq!(h.shown.borrow().len(), 3);
+    assert_eq!(
+        h.shown.borrow()[1],
+        Mark::Outline {
+            rect: [600.0, 300.0, 80.0, 30.0],
+            label: "Here".into()
+        }
+    );
+    assert!(h.posted.borrow().is_empty());
+    let r = run(&mut brain, &mut c, "circle 5000 360 20");
+    assert!(r["error"].as_str().unwrap().contains("outside the frame"), "{r}");
+    // Doing something takes them away, and so does `clear`.
+    run(&mut brain, &mut c, "press #1");
+    assert!(h.shown.borrow().is_empty());
+    run(&mut brain, &mut c, "highlight 10 20 30 40");
+    assert_eq!(h.shown.borrow().len(), 1);
+    run(&mut brain, &mut c, "clear");
+    assert!(h.shown.borrow().is_empty());
 }

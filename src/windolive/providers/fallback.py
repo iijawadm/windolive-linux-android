@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 from ..commands import coordinate_space
@@ -32,6 +32,14 @@ def should_move_on(exc: Exception) -> bool:
     return blip_delay(exc) is not None
 
 
+def _why(exc: Exception) -> str:
+    """gone, limit (too many requests, or the free daily limit) or busy."""
+    text = str(exc)
+    if _GONE.search(text):
+        return "gone"
+    return "limit" if text.startswith("HTTP 429") or "RESOURCE_EXHAUSTED" in text else "busy"
+
+
 def note(text: str) -> None:
     """A line for the app's log (the app copies the brain's stderr)."""
     print(f"planner: {text}", file=sys.stderr, flush=True)
@@ -54,6 +62,10 @@ class FallbackProvider:
         self._current = self._first
         # The brain reads the coordinate space once: a backup must use the same.
         self._space = coordinate_space(self._current)
+        # Told once per switch: (model that failed, the one that took over,
+        # why). The person chose the first one; a smaller one makes more
+        # mistakes, and without a word they blame the app.
+        self.on_switch: Callable[[str, str, str], Awaitable[None]] | None = None
 
     @property
     def name(self) -> str:
@@ -109,3 +121,5 @@ class FallbackProvider:
                     raise
                 note(f"{failed} failed ({error_text(exc, limit=160)}); switching to {nxt.name}")
                 self._current, self._switched_at = nxt, self._clock()
+                if self.on_switch is not None:
+                    await self.on_switch(failed, nxt.name, _why(exc))
