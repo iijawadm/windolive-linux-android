@@ -1,0 +1,37 @@
+# The anonymous version count (src/windolive/count.py, PRIVACY.md): keeps
+# the "count" pre-release's files in place for every version, and saves a
+# daily copy of their download counts to the count-data branch for
+# docs/stats/. Uses only this workflow's GITHUB_TOKEN; no other service.
+name: count
+
+on:
+  schedule:
+    - cron: "55 23 * * *"   # each UTC day's final count
+  release:
+    types: [published]      # a new version is counted from its first start
+  push:
+    branches: [main]
+    paths: [".github/workflows/count.yml", "scripts/count/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: count
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write   # the count release, its files, the count-data branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sync the count
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I scripts/count/sync.py

@@ -38,7 +38,7 @@
 - 🖱️ **Background mode.** Acts inside the target app through UI Automation while your own mouse stays where it is.
 - 🛑 **You are in charge.** Esc twice stops everything. Your mouse or keyboard takes over at once. Password fields are never read.
 - 🔌 **MCP server.** Let Claude Code, Codex or Cursor drive Windows through the same safety gate (`windolive mcp`).
-- 🔒 **No telemetry.** Keys stay on your PC, encrypted for your Windows account. Timing logs stay on your PC.
+- 🔒 **No tracking.** Keys stay on your PC, encrypted for your Windows account. Timing logs stay on your PC. Optional anonymous version count, off until you say yes: see [Privacy](#privacy).
 
 > **Status: early.** The first time you start it, WINDOLIVE's Settings asks for a key and whether it may use your mouse and keyboard. Say yes and it clicks and types for you; say no and it only shows each step it would take. Esc twice stops it at any moment. Please try it and [open an issue](https://github.com/mustafabushra/WINDOLIVE/issues) with what you find.
 
@@ -227,6 +227,20 @@ Tools include `windolive_observe`, `windolive_run_task`, `windolive_act`, `windo
 - **The command line never drives** the real mouse and keyboard; that needs the app's one-time consent.
 
 Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+
+## Privacy
+
+WINDOLIVE has no account and no tracking. Your screen, your text and your keys go only to the AI company you picked (or nowhere, with a local model). Full policy: [PRIVACY.md](PRIVACY.md).
+
+**Anonymous version count (optional, off until you say yes).** So the project can see how many people run each version and whether updates reach them, Settings has a box *"Count me anonymously"* (people who set WINDOLIVE up before it existed are asked once). With it ticked, once a day the app downloads one tiny file from this repository's public [`count` release](https://github.com/mustafabushra/WINDOLIVE/releases/tag/count), named after its version:
+
+```
+https://github.com/mustafabushra/WINDOLIVE/releases/download/count/v-1.0.0.txt
+```
+
+and, on the first day a newer version runs, one more (`up-1.0.0.txt`). GitHub's public download count of each file is the whole statistic. There is no ID of any kind, no name, no keys, nothing from your screen or files, and no server of ours: it is the same kind of request as the update check. Untick the box to stop it. `windolive count show` prints exactly what is downloaded; `WINDOLIVE_NO_COUNT=1` turns it off for a whole PC. The numbers are public at [mustafabushra.github.io/WINDOLIVE/stats](https://mustafabushra.github.io/WINDOLIVE/stats/).
+
+**الخصوصية بالعربي.** ما فيه حساب ولا تتبّع. فيه خيار واحد اختياري ومقفول إلا لو وافقت: *"احسبني بدون ما تعرفني"*. لو وافقت، التطبيق ينزّل مرة في اليوم ملف صغير من GitHub اسمه رقم النسخة (مثل `v-1.0.0.txt`)، وعدد مرات التنزيل هو العدّ كله. ما فيه رقم تعريف ولا اسم ولا مفاتيح ولا شي من الشاشة أو ملفاتك، وما فيه سيرفر خاص فينا. تقدر تقفله أي وقت من الإعدادات.
 
 ## Development
 
