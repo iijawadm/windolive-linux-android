@@ -582,6 +582,51 @@ fn hooks_that_windows_drops_silently_are_noticed_and_put_back() {
     );
 }
 
+/// The app's Quit and Ctrl+C in the terminal stop a task the way Esc twice
+/// does (`monitor::close`): the session sees Esc twice and lets go, a drive
+/// command stops before it sends anything, the held key is let go, and no
+/// new run starts.
+#[test]
+fn quit_and_ctrl_c_stop_the_task_as_esc_twice_does() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    win::init().unwrap();
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    // SAFETY: reads key state only.
+    let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+    let hold = [PlannedEvent::KeyDown { key: "shift".into() }];
+    assert_eq!(b.input.post(&hold, Mode::Drive, None).unwrap(), "hid-events");
+    assert!(lshift_down());
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = monitor.drain();
+
+    win::monitor::close();
+
+    // The session sees Esc twice: KillAll, its stop (lets go, tells the brain).
+    let mut a = InputArbiter::new();
+    let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
+    assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
+    // A drive command under way stops before its next input and lets go of
+    // what the agent holds: shift is up in Windows, nothing is left held.
+    let typed = [
+        PlannedEvent::KeyDown { key: "a".into() },
+        PlannedEvent::KeyUp { key: "a".into() },
+    ];
+    let err = b.input.post(&typed, Mode::Drive, None).unwrap_err();
+    assert!(err.contains("closing"), "{err}");
+    assert!(!lshift_down(), "shift is up again");
+    assert!(b.input.held().is_empty());
+    assert!(b.input.let_go().unwrap().is_empty(), "nothing is left to let go of");
+    // No new run starts while the process closes.
+    drop(monitor);
+    let again = win::monitor::Monitor::start().err().unwrap_or_default();
+    assert!(again.contains("closing"), "{again}");
+}
+
 /// The fixture's password field is painted over in Private-mode frames
 /// before they are encoded, and its Name field is not.
 #[test]

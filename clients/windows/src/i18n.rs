@@ -345,6 +345,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Starting…", "يشتغل…"),
     ("Still working on the last task.", "للحين أشتغل على المهمة اللي قبل."),
     ("Press Esc twice to stop it.", "اضغط Esc مرتين عشان توقفها."),
+    (
+        "Stopping the task, then quitting…",
+        "أوقف المهمة، وبعدين أقفل البرنامج…",
+    ),
     ("Connecting the live conversation…", "أوصّل المحادثة المباشرة…"),
     ("Live: I'm listening.", "مباشر: أسمعك."),
     ("Talk to me.", "كلمني."),

@@ -44,6 +44,22 @@ const REHOOK: u32 = WM_APP + 1;
 const DROP_HOOKS: u32 = WM_APP + 2;
 /// The hook thread, for REHOOK.
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+/// The process is closing (the app's Quit, Ctrl+C in the terminal): the
+/// running session stops as on Esc twice, typing stops at once, and no new
+/// run starts. Never cleared.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Stop the running task as Esc twice does, because the process is about to
+/// end: what the agent holds is let go and the brain is told, instead of
+/// keys left down in Windows when the process goes. Safe from any thread
+/// (the app's window thread, the console's Ctrl+C thread).
+pub fn close() {
+    CLOSING.store(true, Ordering::SeqCst);
+}
+
+pub fn closing() -> bool {
+    CLOSING.load(Ordering::SeqCst)
+}
 
 /// GetLastInputInfo's tick, if it answers.
 fn last_input_tick() -> Option<u32> {
@@ -109,10 +125,10 @@ fn now() -> f64 {
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
-/// no longer be seen, so typing stops).
+/// no longer be seen) or the process is closing, so typing stops.
 pub fn user_input_count() -> u64 {
     check_missed();
-    if LOST.load(Ordering::SeqCst) {
+    if LOST.load(Ordering::SeqCst) || closing() {
         return u64::MAX;
     }
     USER_INPUT.load(Ordering::SeqCst)
@@ -162,6 +178,9 @@ pub struct Monitor {
 impl Monitor {
     /// Install both hooks. One monitor per process.
     pub fn start() -> Result<Monitor, String> {
+        if closing() {
+            return Err("stopped: Windolive is closing".into());
+        }
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
@@ -239,6 +258,9 @@ impl Monitor {
         }
         if LOST.swap(false, Ordering::SeqCst) {
             events.extend(hooks::hooks_lost(now()));
+        }
+        if closing() {
+            events.extend(hooks::stop_asked(now()));
         }
         events
     }

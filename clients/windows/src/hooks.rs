@@ -49,6 +49,18 @@ pub fn pumped(get_message: i32) -> Pumped {
 /// When the hook thread dies, Esc twice can no longer be seen: the session
 /// stops as if the user pressed it (fail-safe), and the run ends.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
+    esc_twice(t)
+}
+
+/// A stop the user asked for outside the keyboard (the app's Quit, Ctrl+C
+/// in the terminal): the session sees Esc twice, so it stops the same way
+/// (lets go of what the agent holds, tells the brain) and nothing differs
+/// between the ways to stop.
+pub fn stop_asked(t: f64) -> [UserEvent; 2] {
+    esc_twice(t)
+}
+
+fn esc_twice(t: f64) -> [UserEvent; 2] {
     let esc = |t| UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
@@ -177,6 +189,20 @@ mod tests {
         assert_eq!(a.observe(ours(0.0), true), Decision::Ignore);
         assert_eq!(a.observe(ours(0.1), true), Decision::Ignore);
         assert!(!a.kill.stopped());
+    }
+
+    #[test]
+    fn a_stop_asked_outside_the_keyboard_stops_as_esc_twice() {
+        // Mid-task (while the agent acts) and between commands alike.
+        for agent_acting in [true, false] {
+            let mut a = InputArbiter::new();
+            let d: Vec<Decision> = stop_asked(3.0)
+                .into_iter()
+                .map(|e| a.observe(e, agent_acting))
+                .collect();
+            assert_eq!(d.last(), Some(&Decision::KillAll), "{d:?}");
+            assert!(a.kill.stopped());
+        }
     }
 
     #[test]

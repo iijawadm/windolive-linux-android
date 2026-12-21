@@ -69,6 +69,8 @@ const MAIN_TITLE: &str = concat!("Windolive ", env!("CARGO_PKG_VERSION"));
 const HOTKEY_ID: i32 = 1;
 const TIMER_TALK: usize = 1;
 const TIMER_HIDE: usize = 2;
+/// Quit asked during a task: quit now even if the task has not ended.
+const TIMER_QUIT: usize = 3;
 
 const ID_TYPE: usize = 10;
 const ID_DRIVE: usize = 11;
@@ -114,6 +116,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static LIVE_ON: AtomicBool = AtomicBool::new(false);
 /// The person pressed the shortcut again: end the Live conversation.
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
+/// Quit was asked while a task ran: quit once it has stopped (WM_DONE).
+static QUIT_AFTER_TASK: AtomicBool = AtomicBool::new(false);
 /// A verified update with its rollback copy, waiting for "Update now".
 static PENDING: Mutex<Option<super::update::Ready>> = Mutex::new(None);
 /// "Check for updates now" wakes the update thread (None: checks are off).
@@ -927,12 +931,27 @@ fn command(hwnd: HWND, id: usize) {
                 ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
             }
         }
-        ID_QUIT => {
-            // SAFETY: our own window.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+        ID_QUIT => match crate::stop::on_quit(BUSY.load(Ordering::SeqCst)) {
+            crate::stop::Quit::Now => {
+                // SAFETY: our own window.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
             }
-        }
+            crate::stop::Quit::AfterStop => {
+                // Stop the task as Esc twice does, so it lets go of the keys
+                // and the button it holds before the process ends.
+                log("quit: stopping the running task first");
+                QUIT_AFTER_TASK.store(true, Ordering::SeqCst);
+                LIVE_STOP.store(true, Ordering::SeqCst);
+                super::monitor::close();
+                show("Stopping the task, then quitting…", Tone::Working);
+                // SAFETY: a timer on our own window.
+                unsafe {
+                    SetTimer(Some(hwnd), TIMER_QUIT, crate::stop::CLOSE_WAIT_MS as u32, None);
+                }
+            }
+        },
         _ => {}
     }
 }
@@ -1186,6 +1205,15 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             talk_tick(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_QUIT => {
+            log("quit: the task did not stop in time; quitting anyway");
+            // SAFETY: our own window.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_QUIT);
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_HIDE => {
             // SAFETY: windows of this thread.
             unsafe {
@@ -1237,6 +1265,15 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
+            if QUIT_AFTER_TASK.load(Ordering::SeqCst) {
+                log("quit: the task stopped");
+                // SAFETY: our own window.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_QUIT);
+                    let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
             // An update that arrived during the task is told now.
             if let Some(v) = pending_version()
                 && !UPDATE_TOLD.swap(true, Ordering::SeqCst)
@@ -1605,40 +1642,49 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     )
 }
 
+/// What a brain this user's Windolive starts goes by, the app's and the
+/// command line's alike: the keys saved in Settings, the speech-to-text and
+/// checker they allow, the "careful" safety setting, the proxy set in
+/// Windows and the planner model picked in Settings. `log` gets each choice.
+pub fn brain_env(log: &dyn Fn(&str)) -> Vec<(String, String)> {
+    let keys = store::load_keys();
+    let all = app::merged(&keys, &env);
+    let mut extra = keys.env_pairs();
+    if let Some((spec, company)) = app::speech_service(&all) {
+        log(&format!("push to talk uses {company} speech-to-text ({spec})"));
+        extra.push((app::STT_ENV.to_string(), spec));
+    }
+    let (name, value) = app::ask_unknown_focus(&load_settings());
+    extra.push((name.to_string(), value.to_string()));
+    if let Some(spec) = app::verifier(&all) {
+        log(&format!("live checker: {spec}"));
+        extra.push(("WINDOLIVE_VERIFIER".to_string(), spec.to_string()));
+    }
+    // A proxy set in Windows (offices, some ISPs) works for the brain too,
+    // unless the person set proxy variables themselves.
+    if env("HTTPS_PROXY").is_none()
+        && env("HTTP_PROXY").is_none()
+        && let Some(server) = store::system_proxy()
+    {
+        log("network: using the proxy set in Windows");
+        extra.extend(app::proxy_env(&server));
+    }
+    if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
+        log(&format!("planner: {spec}"));
+        if let Some(backups) = app::planner_fallbacks(&spec) {
+            extra.push(("WINDOLIVE_PROVIDER_FALLBACKS".to_string(), backups));
+        }
+        extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
+    }
+    extra
+}
+
 fn ensure_brain<'a>(
     exe: &std::path::Path,
     brain: &'a mut Option<crate::brain::Ensured>,
 ) -> Result<&'a crate::brain::Ensured, String> {
     if brain.is_none() {
-        let keys = store::load_keys();
-        let all = app::merged(&keys, &env);
-        let mut extra = keys.env_pairs();
-        if let Some((spec, company)) = app::speech_service(&all) {
-            log(&format!("push to talk uses {company} speech-to-text ({spec})"));
-            extra.push((app::STT_ENV.to_string(), spec));
-        }
-        let (name, value) = app::ask_unknown_focus(&load_settings());
-        extra.push((name.to_string(), value.to_string()));
-        if let Some(spec) = app::verifier(&all) {
-            log(&format!("live checker: {spec}"));
-            extra.push(("WINDOLIVE_VERIFIER".to_string(), spec.to_string()));
-        }
-        // A proxy set in Windows (offices, some ISPs) works for the brain too,
-        // unless the person set proxy variables themselves.
-        if env("HTTPS_PROXY").is_none()
-            && env("HTTP_PROXY").is_none()
-            && let Some(server) = store::system_proxy()
-        {
-            log("network: using the proxy set in Windows");
-            extra.extend(app::proxy_env(&server));
-        }
-        if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
-            log(&format!("planner: {spec}"));
-            if let Some(backups) = app::planner_fallbacks(&spec) {
-                extra.push(("WINDOLIVE_PROVIDER_FALLBACKS".to_string(), backups));
-            }
-            extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
-        }
+        let extra = brain_env(&|line| log(line));
         if BUSY.load(Ordering::SeqCst) {
             show(
                 "Starting the Windolive brain (the first start can take a minute)…",
