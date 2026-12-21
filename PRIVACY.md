@@ -23,8 +23,7 @@ The only exception is an anonymous version count, off until you say yes
   releases API, with two headers (`Accept`, `User-Agent: Windolive-update-check`)
   and no machine or user id. Downloads come from GitHub's release servers.
 - **Anonymous version count (opt-in).** Off until you tick "Count me
-  anonymously" in Settings or answer yes to the one-time question (asked
-  only of setups made before the count existed). Then, at most once a UTC
+  anonymously" in Settings; the app never asks about it in a dialog. Then, at most once a UTC
   day, the app downloads one tiny file from this repository's public
   `count` release on GitHub, named after its version (`v-1.0.0.txt`), and
   on the first day a newer version runs, one more (`up-1.0.0.txt`). The

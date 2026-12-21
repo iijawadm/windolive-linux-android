@@ -2949,41 +2949,16 @@ fn start_update_checks() {
 }
 
 /// The anonymous version count (src/windolive/count.py), once the app
-/// works: sends only after a yes. A setup from before the count is asked
-/// once, on its own thread so a task is never held up by the question.
+/// works: only when the person ticked it in Settings. No dialog ever asks.
 /// WINDOLIVE_NO_COUNT=1 turns it off for the whole PC.
 fn start_count() {
     if env("WINDOLIVE_NO_COUNT").as_deref() == Some("1") {
         log("count: off (WINDOLIVE_NO_COUNT=1)");
         return;
     }
-    let settings = load_settings();
-    if !app::ask_count(&settings) {
-        if settings.count == Some(true) {
-            apply_count(true);
-        }
-        return;
+    if app::count_on(&load_settings()) {
+        apply_count(true);
     }
-    let _ = std::thread::Builder::new()
-        .name("windolive-count-ask".into())
-        .spawn(|| {
-            let answer = yes(app::COUNT_QUESTION, MB_ICONQUESTION);
-            log(&format!(
-                "count: the person answered {}",
-                if answer { "yes" } else { "no" }
-            ));
-            if let Some(path) = settings_path() {
-                // Read again: Settings may have been saved while the question was open.
-                let mut saved = Settings::load(&path);
-                if saved.count.is_none() {
-                    saved.count = Some(answer);
-                    if let Err(e) = saved.save(&path) {
-                        log(&e);
-                    }
-                    apply_count(answer);
-                }
-            }
-        });
 }
 
 fn apply_count(on: bool) {
