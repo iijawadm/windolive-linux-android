@@ -148,6 +148,89 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     Ok(out)
 }
 
+/// What [`deliver`] needs from the OS, so the rules below are tested
+/// without Windows. `W` is a window handle.
+pub trait Windows {
+    type W: Copy + PartialEq + std::fmt::Debug;
+    /// The window under a global point now (WindowFromPoint), if any.
+    fn at(&mut self, x: f64, y: f64) -> Option<Self::W>;
+    /// Whether the window belongs to the bound app instance now (same pid
+    /// and same process start time).
+    fn owned(&mut self, w: Self::W) -> bool;
+    /// The target's window that takes keys.
+    fn focus(&mut self) -> Result<Self::W, String>;
+    /// Post one message to `w` (a mouse point goes to w's client area).
+    fn post(&mut self, w: Self::W, m: &Msg) -> Result<(), String>;
+    fn sleep(&mut self, ms: u64);
+}
+
+/// The button-up message that ends a button-down one.
+fn up_for(down: u32) -> Option<u32> {
+    match down {
+        WM_LBUTTONDOWN => Some(WM_LBUTTONUP),
+        WM_RBUTTONDOWN => Some(WM_RBUTTONUP),
+        WM_MBUTTONDOWN => Some(WM_MBUTTONUP),
+        _ => None,
+    }
+}
+
+/// The bound app's window under a point, checked now.
+fn owned_at<O: Windows>(os: &mut O, x: f64, y: f64) -> Result<O::W, String> {
+    match os.at(x, y) {
+        Some(w) if os.owned(w) => Ok(w),
+        _ => Err("off_target_window".into()),
+    }
+}
+
+/// Post `msgs` to the bound app only. Every window is checked right before
+/// its own message, not once for the command: the window under a point,
+/// or the one taking keys, may close, change hands or be covered by
+/// another app's window between two messages. The first message that has
+/// no window of the target stops the rest.
+///
+/// A button-up goes to the window its button-down went to while that window
+/// is still the target's, as Windows' own mouse capture does: a window that
+/// came up under the point in between neither gets a stray up nor leaves
+/// the target with a button it thinks is still down.
+pub fn deliver<O: Windows>(msgs: &[Msg], os: &mut O) -> Result<(), String> {
+    let mut focus: Option<O::W> = None;
+    let mut pressed: Vec<(u32, O::W)> = Vec::new();
+    for m in msgs {
+        let w = match *m {
+            Msg::Mouse { msg, x, y, .. } => match pressed.iter().position(|(up, _)| *up == msg) {
+                Some(i) => {
+                    let (_, w) = pressed.remove(i);
+                    if os.owned(w) { w } else { owned_at(os, x, y)? }
+                }
+                None => {
+                    let w = owned_at(os, x, y)?;
+                    if let Some(up) = up_for(msg) {
+                        pressed.push((up, w));
+                    }
+                    w
+                }
+            },
+            Msg::Wheel { x, y, .. } => owned_at(os, x, y)?,
+            Msg::Key { .. } | Msg::Char { .. } => {
+                let w = match focus {
+                    Some(w) => w,
+                    None => *focus.insert(os.focus()?),
+                };
+                if !os.owned(w) {
+                    return Err("off_target_window".into());
+                }
+                w
+            }
+            Msg::Sleep { ms } => {
+                os.sleep(ms);
+                continue;
+            }
+        };
+        os.post(w, m)?;
+    }
+    Ok(())
+}
+
 /// lParam of a WM_KEYDOWN or WM_KEYUP: repeat count 1, the scan code, and
 /// for key up the previous-state and transition bits.
 pub fn key_lparam(msg: u32, scan: u32, extended: bool) -> isize {
@@ -302,6 +385,137 @@ mod tests {
                 key(WM_KEYUP, keys::VK_TAB),
                 Msg::Char { unit: b'c' as u16 },
             ]
+        );
+    }
+
+    // ---- deliver: each window checked right before its own message ----
+
+    /// A fake desktop: `windows` maps a point's x to a window (pid, start
+    /// time) per step; each posted message advances the step, so a test can
+    /// change what is under a point or who owns a window between two
+    /// messages, the race a single up-front check misses.
+    struct Desk {
+        target: (u32, u64),
+        /// Window id under x < 100 and under x >= 100, per step.
+        under: Vec<[u32; 2]>,
+        /// Owner of each window id, per step.
+        owner: Vec<Vec<(u32, (u32, u64))>>,
+        focus: u32,
+        step: usize,
+        posted: Vec<(u32, Msg)>,
+    }
+
+    impl Desk {
+        fn now<T: Clone>(v: &[T], step: usize) -> T {
+            v[step.min(v.len() - 1)].clone()
+        }
+    }
+
+    impl Windows for Desk {
+        type W = u32;
+        fn at(&mut self, x: f64, _y: f64) -> Option<u32> {
+            let u = Desk::now(&self.under, self.step);
+            Some(if x < 100.0 { u[0] } else { u[1] })
+        }
+        fn owned(&mut self, w: u32) -> bool {
+            Desk::now(&self.owner, self.step)
+                .iter()
+                .any(|(id, who)| *id == w && *who == self.target)
+        }
+        fn focus(&mut self) -> Result<u32, String> {
+            Ok(self.focus)
+        }
+        fn post(&mut self, w: u32, m: &Msg) -> Result<(), String> {
+            self.posted.push((w, m.clone()));
+            self.step += 1;
+            Ok(())
+        }
+        fn sleep(&mut self, _ms: u64) {}
+    }
+
+    const APP: (u32, u64) = (10, 99);
+    const OTHER: (u32, u64) = (20, 5);
+
+    fn desk(under: Vec<[u32; 2]>, owner: Vec<Vec<(u32, (u32, u64))>>) -> Desk {
+        Desk {
+            target: APP,
+            under,
+            owner,
+            focus: 1,
+            step: 0,
+            posted: Vec::new(),
+        }
+    }
+
+    fn click(x: f64) -> Vec<Msg> {
+        messages(&[
+            PlannedEvent::MouseMove { x, y: 5.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn a_window_of_another_app_under_the_point_gets_nothing() {
+        let mut d = desk(vec![[1, 2]], vec![vec![(1, APP), (2, OTHER)]]);
+        assert_eq!(deliver(&click(150.0), &mut d).unwrap_err(), "off_target_window");
+        assert!(d.posted.is_empty());
+        deliver(&click(50.0), &mut d).unwrap();
+        assert_eq!(d.posted.iter().map(|(w, _)| *w).collect::<Vec<_>>(), [1, 1]);
+    }
+
+    #[test]
+    fn the_button_up_goes_where_the_down_went_when_another_window_comes_up() {
+        // After the down, another app's window (3) appears under the point.
+        let mut d = desk(vec![[1, 2], [3, 2]], vec![vec![(1, APP), (3, OTHER)]]);
+        deliver(&click(50.0), &mut d).unwrap();
+        assert_eq!(
+            d.posted.iter().map(|(w, _)| *w).collect::<Vec<_>>(),
+            [1, 1],
+            "the up is not lost and does not go to the other app"
+        );
+    }
+
+    #[test]
+    fn a_press_after_the_target_window_changes_hands_is_refused() {
+        // Window 1 is the target's for the first message only: the app
+        // closed and window id 1 was reused by another process, or the same
+        // pid now belongs to a new start (the app restarted).
+        for later in [(1, OTHER), (1, (10, 100))] {
+            let ev = messages(&[
+                PlannedEvent::MouseMove { x: 50.0, y: 5.0 },
+                PlannedEvent::Scroll { dx: 0, dy: -2 },
+                PlannedEvent::MouseDown { button: Button::Left },
+            ])
+            .unwrap();
+            let mut d = desk(vec![[1, 2]], vec![vec![(1, APP)], vec![later]]);
+            assert_eq!(deliver(&ev, &mut d).unwrap_err(), "off_target_window");
+            assert_eq!(d.posted.len(), 1, "the scroll went, the click did not");
+        }
+    }
+
+    #[test]
+    fn an_up_whose_down_window_is_gone_goes_to_the_targets_window_under_the_point_or_nowhere() {
+        // The down's window closed; the target's window 4 is under the point now.
+        let mut d = desk(vec![[1, 2], [4, 2]], vec![vec![(1, APP)], vec![(4, APP)]]);
+        deliver(&click(50.0), &mut d).unwrap();
+        assert_eq!(d.posted.iter().map(|(w, _)| *w).collect::<Vec<_>>(), [1, 4]);
+        // Nothing of the target's is there: the up is refused, not sent to another app.
+        let mut d = desk(vec![[1, 2], [3, 2]], vec![vec![(1, APP)], vec![(3, OTHER)]]);
+        assert_eq!(deliver(&click(50.0), &mut d).unwrap_err(), "off_target_window");
+        assert_eq!(d.posted.len(), 1);
+    }
+
+    #[test]
+    fn typing_stops_at_the_character_whose_window_left_the_target() {
+        let ev = messages(&[PlannedEvent::Unicode { text: "abc".into() }]).unwrap();
+        // The focused window belongs to the target for two characters only.
+        let mut d = desk(vec![[1, 2]], vec![vec![(1, APP)], vec![(1, APP)], vec![(1, OTHER)]]);
+        assert_eq!(deliver(&ev, &mut d).unwrap_err(), "off_target_window");
+        assert_eq!(
+            d.posted,
+            vec![(1, Msg::Char { unit: 'a' as u16 }), (1, Msg::Char { unit: 'b' as u16 })]
         );
     }
 }
