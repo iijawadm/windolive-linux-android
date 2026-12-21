@@ -670,6 +670,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Type a request", "اكتب طلب"),
     ("End the conversation", "أنهِ المحادثة"),
     ("Stop the task and hide the bar", "وقّف المهمة وأخفِ الشريط"),
+    ("Answers", "الردود"),
+    (
+        "How Windolive answers you: its voice and speed, or silently in writing.",
+        "كيف يرد عليك Windolive: صوته وسرعته، أو بصمت كتابة.",
+    ),
+    ("How you talk to Windolive.", "كيف تكلّم Windolive."),
     ("Work silently", "اشتغل بصمت"),
     (
         "Windolive does the work without talking and writes its answers on the bar.",
@@ -910,6 +916,7 @@ mod tests {
             !t.chars().any(|c| c.is_ascii_lowercase())
                 || t.starts_with("Windolive") && !t.contains(' ')
                 || t.contains(": {")
+                || t.starts_with('{') && t.ends_with('}')
                 || t.contains(": cannot")
                 || ["Segoe UI", "ComboBox", "system", "Type"].contains(&t)
         };

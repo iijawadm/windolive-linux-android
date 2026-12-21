@@ -245,6 +245,18 @@ fn inner(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             refresh(h);
             LRESULT(0)
         }
+        // The read-only text: white like a page, not grey like a disabled box.
+        WM_CTLCOLORSTATIC => {
+            // SAFETY: the DC the control paints with, for this message.
+            unsafe {
+                let dc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as _);
+                windows::Win32::Graphics::Gdi::SetBkColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+                LRESULT(
+                    windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::WHITE_BRUSH).0
+                        as isize,
+                )
+            }
+        }
         WM_SIZE => {
             lay_out(h);
             LRESULT(0)

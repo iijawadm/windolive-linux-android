@@ -103,10 +103,12 @@ if you do not see its icon, click the ^ arrow there."
         ),
         1 => (
             "Just talk".to_string(),
-            format!(
+            // Translated with {hotkey} in it, then the shortcut put in.
+            tr(
                 "Press {hotkey} once and talk. Windolive answers out loud and works on the PC while you watch. \
-Press {hotkey} again to end. You can also click the icon and type."
-            ),
+Press {hotkey} again to end. You can also click the icon and type.",
+            )
+            .replace("{hotkey}", hotkey),
         ),
         2 => (
             "The control bar".to_string(),
@@ -278,11 +280,15 @@ fn art(c: &mut Canvas, t: &Tour, w: i32) -> Vec<(String, RECT, HFONT, Rgba)> {
         }
         1 => {
             // The shortcut as keys.
-            let keys: Vec<String> = if t.hotkey.is_empty() {
+            let mut keys: Vec<String> = if t.hotkey.is_empty() {
                 vec![tr("Type")]
             } else {
                 t.hotkey.split('+').map(|s| s.trim().to_string()).collect()
             };
+            // The window is mirrored in Arabic; a shortcut still reads Ctrl + Space.
+            if i18n::arabic() {
+                keys.reverse();
+            }
             let kw = |s: &str| px(28.0) + ui::width_of(t.key, s) as f32;
             let plus = px(34.0);
             let total: f32 = keys.iter().map(|s| kw(s)).sum::<f32>() + plus * (keys.len() as f32 - 1.0);

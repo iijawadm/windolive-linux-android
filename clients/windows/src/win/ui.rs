@@ -192,7 +192,7 @@ pub fn text(dc: HDC, font: HFONT, s: &str, r: RECT, c: Rgba, flags: DRAW_TEXT_FO
         return; // an empty slice's pointer dangles, and DrawTextW reads it
     }
     let mut r = r;
-    let rtl = if crate::app::right_to_left(s) {
+    let rtl = if crate::app::reads_right_to_left(s, crate::i18n::arabic()) {
         DT_RTLREADING
     } else {
         DRAW_TEXT_FORMAT(0)
@@ -223,7 +223,7 @@ pub fn measure(font: HFONT, s: &str, width: i32) -> i32 {
     unsafe {
         let dc = GetDC(None);
         let old = SelectObject(dc, font.into());
-        let rtl = if crate::app::right_to_left(s) {
+        let rtl = if crate::app::reads_right_to_left(s, crate::i18n::arabic()) {
             DT_RTLREADING
         } else {
             DRAW_TEXT_FORMAT(0)

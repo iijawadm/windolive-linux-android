@@ -2610,7 +2610,7 @@ fn take_shots(dir: &std::path::Path) {
             }
         }
     };
-    for (lang, pages) in [(true, &[0usize, 1, 2, 3][..]), (false, &[0, 2][..])] {
+    for (lang, pages) in [(true, &[0usize, 1, 2, 3, 4][..]), (false, &[0, 3][..])] {
         i18n::set_arabic(lang);
         rebuild_settings();
         show_settings();

@@ -326,6 +326,16 @@ pub fn right_to_left(text: &str) -> bool {
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// Whether `text` is drawn right to left: Arabic first, or any Arabic in it
+/// while the app speaks Arabic ("Windolive هلا فيك" is an Arabic line).
+pub fn reads_right_to_left(text: &str, arabic_ui: bool) -> bool {
+    right_to_left(text)
+        || arabic_ui
+            && text
+                .chars()
+                .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF))
+}
+
 /// The first window's text: where the app lives and how to use it.
 pub fn welcome(hotkey: &str, live: bool) -> String {
     let talk = if hotkey.is_empty() {
@@ -985,6 +995,14 @@ pub const ICON: &[u8] = include_bytes!("../packaging/windolive.ico");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arabic_lines_read_right_to_left() {
+        assert!(reads_right_to_left("مرحبا Windolive", false));
+        assert!(!reads_right_to_left("Windolive هلا فيك", false));
+        assert!(reads_right_to_left("Windolive هلا فيك", true));
+        assert!(!reads_right_to_left("Ctrl+Space", true));
+    }
 
     #[test]
     fn the_live_bar_says_when_real_control_is_off() {

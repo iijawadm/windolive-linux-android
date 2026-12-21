@@ -205,13 +205,18 @@ thread_local! {
 }
 
 /// The sections: (title, line under it, glyph).
-const PAGES: [(&str, &str, char); 4] = [
+const PAGES: [(&str, &str, char); 5] = [
     (
         "AI model",
         "Windolive thinks with the AI company you choose. Your key stays on this PC.",
         '\u{E945}',
     ),
-    ("Voice", "How you talk to Windolive, and how it answers.", '\u{E720}'),
+    ("Voice", "How you talk to Windolive.", '\u{E720}'),
+    (
+        "Answers",
+        "How Windolive answers you: its voice and speed, or silently in writing.",
+        '\u{E8BD}',
+    ),
     (
         "Control",
         "What Windolive may do on your PC, and when it asks first.",
@@ -415,6 +420,13 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
                     note: None,
                 },
             ],
+            vec![Row::Toggle {
+                title: mt,
+                note: mn,
+                switch: mic,
+            }],
+        ];
+        pages[2].cards = vec![
             vec![
                 Row::Field {
                     label: half("Windolive's voice"),
@@ -431,18 +443,11 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
                     note: None,
                 },
             ],
-            vec![
-                Row::Toggle {
-                    title: st,
-                    note: sn,
-                    switch: silent,
-                },
-                Row::Toggle {
-                    title: mt,
-                    note: mn,
-                    switch: mic,
-                },
-            ],
+            vec![Row::Toggle {
+                title: st,
+                note: sn,
+                switch: silent,
+            }],
         ];
         // ---- Control
         let (dt, dn, drive) = toggle(crate::app::DRIVE_TITLE, crate::app::DRIVE_NOTE, ID_S_DRIVE);
@@ -462,7 +467,7 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
             -1,
             fonts.body,
         );
-        pages[2].cards = vec![
+        pages[3].cards = vec![
             vec![
                 Row::Toggle {
                     title: dt,
@@ -505,7 +510,7 @@ they belong to.",
             -1,
             fonts.note,
         );
-        pages[3].cards = vec![
+        pages[4].cards = vec![
             vec![
                 Row::Field {
                     label: half("Language"),
