@@ -144,7 +144,7 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     assert_eq!(results[1]["error"], "no_frame_mapping");
 
     let results = send(json!({"cmds": [
-        {"cmd_id": "legacy", "line": "click 10 20", "seq": 1},
+        {"cmd_id": "legacy2", "line": "click 10 20", "seq": 1},
         {"cmd_id": "missing", "line": "click 10 20"}
     ]}));
     assert_eq!(results[0]["ok"], true);
@@ -811,7 +811,12 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 
 #[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
-    let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
+    let open = |name: &str, mode: &str| {
+        // Each command its own id, as the brain numbers them.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let id = format!("c{}", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        json!([{"cmd_id": id, "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}])
+    };
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
     let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
     assert_eq!(r[0]["observed"], json!({"via": "dry-run", "planned": ["open"]}));
@@ -886,6 +891,8 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     assert_eq!(refused[1]["error"], json!("bad_command: interrupted by the user"));
 
     // The brain ends the task: nothing is sent back, and Shift comes up.
+    // (Its next commands carry new ids, as every command does.)
+    let batch = json!({"cmds": [cmd("c4", "hold shift"), cmd("c5", "wait 60"), cmd("c6", "press a")]});
     brain.say("computer.commands", batch);
     c.pump(T).unwrap();
     brain.expect("computer.command.results");
@@ -1192,4 +1199,39 @@ fn full_screen_reads_the_buttons_of_the_app_in_front() {
     c.pump(T).unwrap();
     assert_eq!(brain.expect("ax.result")["elements"], json!([]));
     assert_eq!(h.ax_reads.borrow().len(), 1);
+}
+
+#[test]
+fn a_command_id_runs_at_most_once() {
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert_eq!(r[0]["ok"], json!(true));
+    let posted = h.posted.borrow().len();
+    // The same id again (a resend or a replayed message): refused, nothing posted.
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert_eq!(r[0]["cmd_id"], json!("c1"));
+    assert_eq!(r[0]["ok"], json!(false));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("bad_command"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), posted, "the click did not run twice");
+    // Twice in one batch: the first runs, the second does not.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            cmd("c2", "type \"a\""),
+            cmd("c2", "type \"a\""),
+            cmd("c3", "press return")
+        ]),
+    );
+    let by_ok: Vec<(Value, Value)> = r.iter().map(|x| (x["cmd_id"].clone(), x["ok"].clone())).collect();
+    assert!(by_ok.contains(&(json!("c2"), json!(true))), "{r:?}");
+    assert!(by_ok.contains(&(json!("c2"), json!(false))), "{r:?}");
+    assert!(by_ok.contains(&(json!("c3"), json!(true))), "{r:?}");
+    let typed = h
+        .posted
+        .borrow()
+        .iter()
+        .filter(|(_, e)| e.to_string().starts_with("unicode"))
+        .count();
+    assert_eq!(typed, 1, "\"a\" was typed once");
 }
