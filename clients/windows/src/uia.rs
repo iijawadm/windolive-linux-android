@@ -98,6 +98,53 @@ pub fn is_dialog(e: &UiaElement) -> bool {
     e.is_dialog || e.is_modal || (e.control_type == control::WINDOW && e.class_name == DIALOG_CLASS)
 }
 
+/// Words that name a secret field in English and Arabic: a password, a PIN,
+/// a one-time code, a card security code. Matched case-insensitively against
+/// a field's name, automation id, help text and class.
+const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passcode",
+    "passphrase",
+    "pincode",
+    "pin code",
+    "one-time code",
+    "one time code",
+    "cvv",
+    "cvc",
+    "security code",
+    "verification code",
+    "كلمة المرور",
+    "كلمة السر",
+    "الرقم السري",
+    "رمز التحقق",
+    "رمز المرور",
+];
+
+/// A text field that holds a secret although its app does not set UIA's
+/// IsPassword (custom-drawn controls, some web views and toolkits). Only
+/// fields count: a "Forgot password?" link or button is not one.
+pub fn looks_secret(control_type: i32, name: &str, automation_id: &str, help_text: &str, class_name: &str) -> bool {
+    if control_type != control::EDIT {
+        return false;
+    }
+    let words = |s: &str| {
+        let s = s.to_lowercase();
+        // "pin" alone only as a whole word ("pinned", "spinner" are not secrets).
+        SECRET_WORDS.iter().any(|w| s.contains(w))
+            || s.split(|c: char| !c.is_alphanumeric())
+                .any(|t| t == "pin" || t == "otp")
+            || s.replace(['_', '-'], "").contains("password")
+    };
+    [name, automation_id, help_text, class_name].iter().any(|s| words(s))
+}
+
+/// Is this element treated as a secret? UIA's IsPassword (unknown reads as
+/// a secret), or a field that names itself one (`looks_secret`).
+pub fn is_secret(e: &UiaElement) -> bool {
+    e.is_password || looks_secret(e.control_type, &e.name, &e.automation_id, &e.help_text, &e.class_name)
+}
+
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
 
@@ -619,5 +666,39 @@ mod tests {
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    #[test]
+    fn fields_that_name_a_secret_are_secrets_even_without_is_password() {
+        use control::*;
+        for (name, id) in [
+            ("Password", ""),
+            ("", "txtPassWord"),
+            ("", "user_pass_word"),
+            ("Enter PIN", ""),
+            ("One-time code", ""),
+            ("CVV", ""),
+            ("كلمة المرور", ""),
+            ("أدخل رمز التحقق", ""),
+        ] {
+            assert!(looks_secret(EDIT, name, id, "", ""), "{name:?} {id:?}");
+        }
+        for name in ["Forgot password?", "Password"] {
+            assert!(!looks_secret(BUTTON, name, "", "", ""), "a button is not a field");
+            assert!(!looks_secret(HYPERLINK, name, "", "", ""), "a link is not a field");
+        }
+        for name in ["Search", "Pinned items", "Spinner", "Name", "Topic", "Shipping"] {
+            assert!(!looks_secret(EDIT, name, "", "", ""), "{name:?}");
+        }
+        let mut e = UiaElement {
+            control_type: EDIT,
+            name: "Password".into(),
+            ..Default::default()
+        };
+        assert!(is_secret(&e));
+        e.name = "Name".into();
+        assert!(!is_secret(&e));
+        e.is_password = true;
+        assert!(is_secret(&e));
     }
 }
