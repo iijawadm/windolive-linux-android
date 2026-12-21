@@ -10,7 +10,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
 
@@ -406,6 +406,8 @@ class Session(FastSession):
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         # Background the planner reads with a task but the person never sees
         # (Live's remembered preferences): task id -> text.
+        self.quick_task = None  # the task that runs without a model
+        self.time_limit = None  # the running task's asyncio.timeout
         self.task_context: dict[int, str] = {}
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -465,6 +467,34 @@ class Session(FastSession):
             return None
         finally:
             self.pending.pop(key, None)
+
+    @asynccontextmanager
+    async def limited(self, seconds):
+        """asyncio.timeout for a task, which waiting_for_user can hold."""
+        async with asyncio.timeout(seconds) as limit:
+            self.time_limit = limit
+            try:
+                yield
+            finally:
+                self.time_limit = None
+
+    @contextmanager
+    def waiting_for_user(self):
+        """The time the user takes to answer a question is theirs: it does
+        not count toward the task's time limit."""
+        limit, brain, t0 = self.time_limit, self.planning, time.monotonic()
+        running = limit is not None and limit.when() is not None
+        end = limit.when() if running else None
+        if running:
+            limit.reschedule(None)
+        try:
+            yield
+        finally:
+            waited = time.monotonic() - t0
+            if running and self.time_limit is limit:
+                limit.reschedule(end + waited)
+            if brain is not None:
+                brain.waited_s += waited
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -1290,7 +1320,7 @@ class Session(FastSession):
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with self.limited(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1489,6 +1519,7 @@ class Session(FastSession):
         self.current = t.id
         if run is not None:
             self.fast_runs[t.id] = run
+        self.quick_task = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
@@ -1510,7 +1541,7 @@ class Session(FastSession):
         if intent.kind == "fast" or intent.label:
             limit = min(limit, self.FAST_TIMEOUT_S)
         try:
-            async with asyncio.timeout(limit):
+            async with self.limited(limit):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.

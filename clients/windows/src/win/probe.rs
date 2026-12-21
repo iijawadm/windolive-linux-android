@@ -12,8 +12,8 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -124,6 +124,16 @@ pub fn title(raw: isize) -> String {
     // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
     let n = unsafe { GetWindowTextW(hwnd(raw), &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// The title of the window in front, or "" when it is one of ours.
+pub fn front_title() -> String {
+    // SAFETY: no pointers; a null handle is handled below.
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_invalid() || pid_of(h) == std::process::id() {
+        return String::new();
+    }
+    title(h.0 as isize)
 }
 
 /// A Store app frame's child windows as (class, pid, hwnd); empty for any

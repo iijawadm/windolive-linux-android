@@ -493,6 +493,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self.waited_s = 0.0  # spent on questions to the user: not the task's time
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -2403,7 +2404,7 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
+            if self.clock.now() - start - self.waited_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():

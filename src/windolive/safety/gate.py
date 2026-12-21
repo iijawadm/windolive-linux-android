@@ -1830,6 +1830,7 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    target: str = ""  # what the line lands on (`button "Send"`), for the question put to the user
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2190,6 +2191,20 @@ class SafetyGate:
         context: str = "",
         under: str = "",
         targets: Sequence[dict] = (),
+        **how,
+    ) -> Verdict:
+        """`_assess`, and what the line lands on for the question (plain.py)."""
+        v = await self._assess(cmd, frame, context, under, targets, **how)
+        v.target = self._describe(cmd, under, targets)
+        return v
+
+    async def _assess(
+        self,
+        cmd: Command,
+        frame: Frame | None = None,
+        context: str = "",
+        under: str = "",
+        targets: Sequence[dict] = (),
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
@@ -2262,6 +2277,11 @@ class SafetyGate:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        out = self._ordered_verdict(cmd, v)
+        out.target = v.target
+        return out
+
+    def _ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         # Assessments run concurrently; this runs in command order. A line
         # assessed before earlier holds ran is checked again against the keys
         # held now, so `hold cmd` then `press delete` asks like `press

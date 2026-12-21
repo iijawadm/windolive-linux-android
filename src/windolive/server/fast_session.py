@@ -213,6 +213,7 @@ class FastSession:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
+        self.quick_task = t.id
         self.job = asyncio.create_task(self._reply(t, reply))
         return self.describe(t)
 

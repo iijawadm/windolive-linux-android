@@ -166,18 +166,21 @@ pub struct Client<T: Transport> {
     confirmer: Option<Confirmer>,
     /// Sequence number of the push-to-talk audio chunks sent.
     audio_seq: u32,
-    /// Plays the agent's voice in Live mode (the app's speaker). `None` in
-    /// the call: drop what is still queued (the user talked over it).
-    voice: Option<VoiceSink>,
+    /// When the person last answered a dialog of ours (see `settling`).
+    answered: Option<Instant>,
     /// Live mode is on (the brain said so).
     pub live: bool,
 }
 
-/// Takes the agent's voice (PCM16 24 kHz mono); `None` flushes it.
-pub type VoiceSink = Box<dyn FnMut(Option<&[u8]>)>;
+/// Shows a confirmation to the person; true when they approve. It must not
+/// outlast the request's countdown: then the brain has already said no.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
-/// Shows a confirmation's summary to the person; true when they approve.
-pub type Confirmer = Box<dyn FnMut(&str) -> bool>;
+/// After an answer the hand is still on the mouse, moving away from the
+/// button: that is the end of the answer, not a takeover. It lasts until the
+/// pointer rests this long, and never longer than `SETTLE_MOST`.
+pub const SETTLE_REST_S: f64 = 0.4;
+pub const SETTLE_MOST: Duration = Duration::from_secs(3);
 
 /// PCM16 24 kHz mono bytes per audio chunk sent to the brain (100 ms).
 pub const AUDIO_CHUNK_BYTES: usize = 4800;
@@ -212,14 +215,23 @@ impl<T: Transport> Client<T> {
             seen_cmds: std::collections::HashSet::new(),
             refusals: Vec::new(),
             confirmer: None,
+            answered: None,
             audio_seq: 0,
-            voice: None,
             live: false,
         }
     }
 
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// When this session's clock started (`now` counts from it).
+    pub(crate) fn started(&self) -> Instant {
+        self.started
+    }
+
+    pub(crate) fn transport(&mut self) -> &mut T {
+        &mut self.t
     }
 
     pub fn stopped(&self) -> bool {
@@ -339,20 +351,6 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
-    /// Live mode: one chunk of the microphone (PCM16 24 kHz mono), sent as
-    /// it is heard. The brain's live model decides when the user is done.
-    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
-        if pcm.len() % 2 != 0 {
-            return Err("audio must be whole PCM16 samples".into());
-        }
-        for chunk in pcm.chunks(AUDIO_CHUNK_BYTES) {
-            self.audio_seq = self.audio_seq.wrapping_add(1);
-            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
-            self.t.send_binary(frame)?;
-        }
-        Ok(())
-    }
-
     /// Start Live mode: a two-way voice conversation with a live model
     /// (`None`: the brain's default). `speak`: the agent answers out loud.
     pub fn live_start(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
@@ -360,19 +358,7 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn live_stop(&mut self) -> Result<(), String> {
-        self.flush_voice();
         self.send(ev::LIVE_STOP, &json!({}))
-    }
-
-    /// Where the agent's voice goes from now on (the app's speaker).
-    pub fn set_voice(&mut self, sink: VoiceSink) {
-        self.voice = Some(sink);
-    }
-
-    fn flush_voice(&mut self) {
-        if let Some(v) = self.voice.as_mut() {
-            v(None);
-        }
     }
 
     /// Who answers `confirm.request` from now on (the app's dialog).
@@ -489,16 +475,8 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(b)) => {
-                // The agent's voice; anything else from the brain is ignored.
-                // After Esc twice nothing more is played.
-                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b) {
-                    if let (Some(v), false) = (self.voice.as_mut(), self.stopped) {
-                        v(Some(pcm));
-                    }
-                }
-                return Ok(None);
-            }
+            // Only a Live conversation gets sound, on its own lane (lane.rs).
+            Some(Incoming::Binary(_)) => return Ok(None),
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -546,7 +524,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::ConfirmRequest(r) => {
                 let approved = match self.confirmer.as_mut() {
                     Some(ask) if !self.stopped => {
-                        let yes = ask(&r.summary);
+                        let yes = ask(r);
                         // The clicks and keys that answered the dialog are the
                         // answer, not a takeover; Esc twice still stops.
                         self.forget_user_input()?;
@@ -600,20 +578,15 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::LiveState(l) => {
                 self.live = l.on;
-                if !l.on {
-                    self.flush_voice();
-                }
                 if let Some(e) = &l.error {
                     self.log.push(format!("live: {e}"));
                 }
             }
-            BrainEvent::LiveActivity(a) => {
-                // The user talked over the agent: stop its voice now.
-                if a.interrupted {
-                    self.flush_voice();
-                }
-            }
-            BrainEvent::LiveTranscript(_) | BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            // The voice lane (lane.rs) stops the agent's voice.
+            BrainEvent::LiveActivity(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -780,6 +753,8 @@ impl<T: Transport> Client<T> {
                 self.on_user_event(e)?;
             }
         }
+        self.arbiter.settle();
+        self.answered = Some(Instant::now());
         Ok(())
     }
 
@@ -917,6 +892,10 @@ impl<T: Transport> Client<T> {
     /// background or guide mode (dry-run injects nothing, and the user keeps
     /// working elsewhere in the other two). Esc twice applies in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if self.answered.is_some_and(|t| t.elapsed() > SETTLE_MOST) {
+            self.answered = None;
+            self.arbiter.settled();
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::DryRun | Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -925,7 +904,6 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
-                self.flush_voice();
                 NackScope::Escape
             }
         };

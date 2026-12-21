@@ -84,6 +84,9 @@ pub enum Decision {
 pub struct InputArbiter {
     pub kill: KillSwitch,
     moves: Vec<f64>,
+    /// The person just answered a dialog: pointer moves up to the next rest
+    /// belong to that answer. The time of the last such move, if any.
+    settling: Option<Option<f64>>,
 }
 
 impl InputArbiter {
@@ -91,7 +94,17 @@ impl InputArbiter {
         InputArbiter {
             kill: KillSwitch::new(),
             moves: Vec::new(),
+            settling: None,
         }
+    }
+    /// From now on pointer moves are the end of an answer, until a rest.
+    /// Clicks, keys and scrolls still take over at once.
+    pub fn settle(&mut self) {
+        self.moves.clear();
+        self.settling = Some(None);
+    }
+    pub fn settled(&mut self) {
+        self.settling = None;
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
@@ -106,6 +119,13 @@ impl InputArbiter {
             } else {
                 Decision::Ignore
             };
+        }
+        if let (Some(last), UserEventKind::MouseMove) = (self.settling, e.kind) {
+            if last.is_none_or(|t| e.t - t <= crate::session::SETTLE_REST_S) {
+                self.settling = Some(Some(e.t));
+                return Decision::Ignore;
+            }
+            self.settling = None;
         }
         if !agent_busy {
             return Decision::Ignore;
@@ -208,6 +228,43 @@ mod tests {
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+    }
+
+    #[test]
+    fn the_hand_leaving_the_answer_is_not_a_takeover() {
+        // 0.9.6: Yes was clicked, the mouse moved on, the approved click was
+        // dropped as "interrupted" and the same question came back.
+        let at = |kind, t| UserEvent { kind, tag: 0, t };
+        let mut a = InputArbiter::new();
+        a.settle();
+        for i in 0..40 {
+            assert_eq!(
+                a.observe(at(UserEventKind::MouseMove, f64::from(i) * 0.02), true),
+                Decision::Ignore
+            );
+        }
+        // It rested, then moved again: the person takes over.
+        for (t, want) in [
+            (1.5, Decision::Ignore),
+            (1.52, Decision::Ignore),
+            (1.54, Decision::Interrupt),
+        ] {
+            assert_eq!(a.observe(at(UserEventKind::MouseMove, t), true), want);
+        }
+        // A click or a key is a takeover at any time.
+        a.settle();
+        assert_eq!(a.observe(at(UserEventKind::MouseDown, 2.0), true), Decision::Interrupt);
+        a.settle();
+        assert_eq!(a.observe(key(false, 2.1), true), Decision::Interrupt);
+        a.settle();
+        a.settled();
+        for (t, want) in [
+            (3.0, Decision::Ignore),
+            (3.01, Decision::Ignore),
+            (3.02, Decision::Interrupt),
+        ] {
+            assert_eq!(a.observe(at(UserEventKind::MouseMove, t), true), want);
+        }
     }
 
     #[test]

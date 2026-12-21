@@ -357,6 +357,10 @@ PREVIEW_NOTE = (
 )
 
 
+QUICK_RESULT_S = 1.0  # a fast command's answer is waited for this long
+QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
+
+
 def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
     """What the voice model hears when a delegated job ends. In dry-run
     (real control off) the planner's "done" only means the steps were shown:
@@ -485,6 +489,8 @@ class LiveAgent:
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        self.replying = False  # the model is in the middle of a spoken reply
+        self.user_talking = False
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
@@ -713,16 +719,19 @@ class LiveAgent:
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
+            self.replying = True
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
+                self.replying = True
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self.user_talking = ev.active
             if ev.active:
                 self.user_text = ""
                 self.ran_since_user = []
@@ -733,10 +742,12 @@ class LiveAgent:
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
+            self.replying = False
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self.replying = False
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -1113,9 +1124,14 @@ class LiveAgent:
                 t = await s.start(text, user=False, context=context, learn=True)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if (quick := await self._quick_result(t["task_id"])) is not None:
+                return quick
+            job = s.job
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
+            # A watcher cancelled before its first step never reached the job.
+            watcher.add_done_callback(lambda w: job.cancel() if job is not None and w.cancelled() else None)
             return {
                 "ok": True,
                 "task_id": t["task_id"],
@@ -1135,10 +1151,45 @@ class LiveAgent:
             return {"ok": True, "corrected": s.fast_wrong()}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
+    async def _quick_result(self, task_id: int) -> dict | None:
+        """A fast command is over before the model says a word: its result is
+        the tool's answer, so there is one spoken reply and no note that would
+        cut it. None while the job goes on."""
+        job = getattr(self.s, "job", None)
+        if job is None or task_id != getattr(self.s, "quick_task", None):
+            return None
+        try:
+            await asyncio.wait({job}, timeout=QUICK_RESULT_S)
+        except asyncio.CancelledError:
+            job.cancel()  # the conversation ended: so does its job
+            raise
+        if not job.done():
+            return None
+        state, note = self._outcome(task_id)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "state": state,
+            "note": delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")),
+        }
+
+    async def _until_quiet(self) -> None:
+        """Text sent to a live model while it talks cuts its voice in the
+        middle of a word: wait for the end of its reply, or the user's."""
+        until = time.monotonic() + QUIET_WAIT_S
+        while (self.replying or self.user_talking) and not self.closed and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+
     async def _watch_delegate(self, task_id: int) -> None:
         job = self.s.job
         if job is not None:
             await asyncio.gather(job, return_exceptions=True)
+        state, note = self._outcome(task_id)
+        await self._until_quiet()
+        await self.backend.send_text(delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")))
+
+    def _outcome(self, task_id: int) -> tuple[str, str]:
+        """(state, what to tell the voice model) of an ended job."""
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         hint = model_trouble(note)
@@ -1152,7 +1203,7 @@ class LiveAgent:
                 f"{note[:400]} [Nothing more happened yet: ask the user exactly this now, then delegate their "
                 "answer in their own words, as they say it.]"
             )
-        await self.backend.send_text(delegate_note(task_id, d["state"], note, getattr(self.s, "mode", "dry-run")))
+        return d["state"], note
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

@@ -1117,8 +1117,8 @@ fn the_apps_dialog_answers_confirmations_and_its_clicks_are_no_takeover() {
     let (mut c, mut brain, _h) = drive_session();
     let asked = Rc::new(RefCell::new(Vec::new()));
     let log = asked.clone();
-    c.set_confirmer(Box::new(move |summary| {
-        log.borrow_mut().push(summary.to_string());
+    c.set_confirmer(Box::new(move |r| {
+        log.borrow_mut().push(r.summary.clone());
         true
     }));
     // The click that answered the dialog, then nothing.
@@ -1152,15 +1152,8 @@ fn an_esc_in_the_dialog_still_counts_toward_esc_twice() {
 }
 
 #[test]
-fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+fn live_mode_starts_shows_the_conversation_and_ends() {
     let (mut c, mut brain, _h) = session(Mode::Drive, false);
-    let played: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
-    let sink = played.clone();
-    c.set_voice(Box::new(move |pcm: Option<&[u8]>| {
-        sink.borrow_mut().push(pcm.map(<[u8]>::len))
-    }));
     c.live_start(None, true).unwrap();
     let start = brain.expect("live.start");
     assert_eq!(start["speak"], json!(true));
@@ -1171,23 +1164,6 @@ fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
     );
     c.pump(T).unwrap();
     assert!(c.live);
-    // 150 ms of microphone: two frames, no end of speech (the live model decides).
-    c.send_audio_chunk(&vec![0u8; 7200]).unwrap();
-    assert_eq!(brain.expect("media")["kind"], json!(2));
-    assert_eq!(brain.expect("media")["kind"], json!(2));
-    assert!(brain.idle(), "no input.audio.end in Live");
-    // The agent's voice reaches the speaker.
-    let voice = media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1u8; 960]);
-    brain.0.send_binary(voice.clone()).unwrap();
-    c.pump(T).unwrap();
-    assert_eq!(*played.borrow(), vec![Some(960)]);
-    // The person talked over it: what is queued stops now.
-    brain.say(
-        "live.activity",
-        json!({"who": "agent", "active": false, "interrupted": true}),
-    );
-    c.pump(T).unwrap();
-    assert_eq!(played.borrow().last(), Some(&None));
     let transcript = json!({"role": "user", "text": "افتح المفكرة", "final": true});
     brain.say("live.transcript", transcript);
     let e = c.pump(T).unwrap();
@@ -1197,6 +1173,32 @@ fn live_mode_streams_the_mic_plays_the_agent_and_stops_its_voice_on_barge_in() {
     brain.say("live.state", json!({"on": false, "provider": "fake"}));
     c.pump(T).unwrap();
     assert!(!c.live);
+}
+
+#[test]
+fn an_approved_click_runs_while_the_hand_leaves_the_dialog() {
+    // 0.9.6 on a real PC: Yes, the mouse moves on, "interrupted", and the
+    // same question again.
+    let (mut c, mut brain, h) = drive_session();
+    c.set_confirmer(Box::new(|r| r.question.as_deref() == Some("أضغط زر «إرسال»؟")));
+    let mv = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t,
+    };
+    c.set_user_monitor(monitor(vec![
+        vec![CLICK],
+        (0..30).map(|i| mv(f64::from(i) * 0.01)).collect(),
+    ]));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "click 10 10", "countdown_s": 60, "question": "أضغط زر «إرسال»؟"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(!h.posted.borrow().is_empty());
 }
 
 #[test]

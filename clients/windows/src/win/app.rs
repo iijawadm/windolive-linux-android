@@ -216,6 +216,7 @@ fn log(line: &str) {
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     log(&format!("dialog: {}", text.lines().next().unwrap_or_default()));
+    super::ask::note_opened();
     let text = wide(&tr(text));
     let style = if crate::i18n::arabic() {
         style | MB_RTLREADING | MB_RIGHT
@@ -1605,12 +1606,7 @@ fn worker(rx: Receiver<Job>) {
         let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
             let a = app::args(&ensured.url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
-            let confirmer: windolive_client_core::session::Confirmer = Box::new(|summary: &str| {
-                yes(
-                    &format!("Windolive wants to: {summary}\n\nAllow this step?"),
-                    MB_ICONWARNING,
-                )
-            });
+            let confirmer = confirmer();
             let progress: Box<dyn FnMut(String)> = Box::new(|line: String| progress(&line));
             crate::run_on_desktop(
                 &a,
@@ -1642,20 +1638,110 @@ fn worker(rx: Receiver<Job>) {
     }
 }
 
+/// Asks the person about a risky step, in plain words (win/ask.rs).
+fn confirmer() -> windolive_client_core::session::Confirmer {
+    Box::new(|r| {
+        let front = super::probe::front_title();
+        let (question, arabic) = match &r.question {
+            Some(q) => (q.clone(), q.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c))),
+            None => (
+                tr(&format!("Windolive wants to: {}\n\nAllow this step?", r.summary)),
+                i18n::arabic(),
+            ),
+        };
+        log("dialog: a step needs the person's yes");
+        // A moment longer than the brain waits, which then knows that nobody
+        // answered instead of hearing a no.
+        let most = Duration::from_secs_f64(r.countdown_s.clamp(5.0, 600.0)) + Duration::from_millis(500);
+        let stop = || super::monitor::closing() || LIVE_STOP.load(Ordering::SeqCst);
+        let yes = super::ask::ask(&question, &front, arabic, most, stop);
+        log(&format!("dialog: answered {}", if yes { "yes" } else { "no" }));
+        yes
+    })
+}
+
+/// The microphone and the speaker of a Live conversation, on the voice
+/// lane's own thread: no command and no dialog makes the voice wait.
+struct DeskAudio {
+    recorder: Recorder,
+    player: Option<super::audio::Player>,
+    cushion: app::Cushion,
+    gate: app::MicGate,
+}
+
+impl DeskAudio {
+    fn open() -> Result<DeskAudio, String> {
+        let player = super::audio::Player::open().map_err(|e| log(&e)).ok();
+        Ok(DeskAudio {
+            recorder: Recorder::start()?,
+            player,
+            cushion: app::Cushion::default(),
+            gate: app::MicGate::default(),
+        })
+    }
+}
+
+impl windolive_client_core::lane::LiveAudio for DeskAudio {
+    fn mic(&mut self) -> Vec<u8> {
+        let now = Instant::now();
+        // Silent was just turned on: what is still playing stops now.
+        if STOP_VOICE.swap(false, Ordering::SeqCst) {
+            self.flush();
+        }
+        let mut talking = false;
+        if let Some(p) = &mut self.player {
+            let playing = p.playing();
+            if let Some(pcm) = self.cushion.ready(playing, now) {
+                p.play(&pcm);
+            }
+            talking = playing || self.cushion.holds() || p.playing();
+        }
+        super::bar::talking(talking);
+        let pcm = self.recorder.drain();
+        if self.recorder.silent_too_long() {
+            show(app::MIC_SILENT, Phase::Problem);
+        }
+        if MUTED.load(Ordering::SeqCst) {
+            // Muted on the bar: the live model hears silence, not nothing,
+            // so its stream keeps its timing.
+            return vec![0u8; pcm.len()];
+        }
+        let deaf = super::ask::just_opened(Duration::from_millis(1500));
+        let heard = self.gate.chunk(pcm, talking, deaf, now);
+        if heard.barge_in {
+            self.flush();
+        }
+        heard.send
+    }
+
+    fn play(&mut self, pcm: &[u8]) {
+        // Silent: the answer is still on the bar, as text.
+        if SILENT.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(p) = &mut self.player {
+            let playing = p.playing();
+            if let Some(pcm) = self.cushion.push(pcm, playing, Instant::now()) {
+                p.play(&pcm);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        self.cushion.clear();
+        if let Some(p) = &mut self.player {
+            p.flush();
+        }
+    }
+}
+
 /// One Live conversation on the worker thread: the microphone streams to
 /// the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
 fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
-    use std::rc::Rc;
     let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
-    let confirmer: windolive_client_core::session::Confirmer = Box::new(|summary: &str| {
-        yes(
-            &format!("Windolive wants to: {summary}\n\nAllow this step?"),
-            MB_ICONWARNING,
-        )
-    });
     let hotkey = hotkey_label().to_string();
     let progress: Box<dyn FnMut(String)> = Box::new(move |line: String| {
         if line == "live: on" {
@@ -1665,67 +1751,17 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
             progress(&line);
         }
     });
-    let player = match super::audio::Player::open() {
-        Ok(p) => Some(Rc::new(RefCell::new(p))),
-        Err(e) => {
-            log(&e);
-            None
-        }
-    };
-    let mut recorder = Recorder::start()?;
-    let speaker = player.clone();
-    let voice: windolive_client_core::session::VoiceSink = Box::new(move |pcm: Option<&[u8]>| {
-        if let Some(p) = &speaker {
-            match pcm {
-                // Silent: the answer is still on the bar, as text.
-                Some(_) if SILENT.load(Ordering::SeqCst) => {}
-                Some(pcm) => p.borrow_mut().play(pcm),
-                None => p.borrow_mut().flush(),
-            }
-        }
-    });
-    let mut mic_gate = app::MicGate::default();
-    let mic = Box::new(move || {
-        let pcm = recorder.drain();
-        if recorder.silent_too_long() {
-            show(app::MIC_SILENT, Phase::Problem);
-        }
-        // Silent was just turned on: what is still playing stops now.
-        if STOP_VOICE.swap(false, Ordering::SeqCst)
-            && let Some(p) = &player
-        {
-            p.borrow_mut().flush();
-        }
-        let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
-        super::bar::talking(talking);
-        if MUTED.load(Ordering::SeqCst) {
-            // Muted on the bar: the live model hears silence, not nothing,
-            // so its stream keeps its timing.
-            return vec![0u8; pcm.len()];
-        }
-        match mic_gate.chunk(&pcm, talking, Instant::now()) {
-            app::Mic::Send => pcm,
-            app::Mic::BargeIn => {
-                if let Some(p) = &player {
-                    p.borrow_mut().flush();
-                }
-                pcm
-            }
-            app::Mic::Drop => Vec::new(),
-        }
-    });
     let live = windolive_client_core::runner::LiveHooks {
         provider,
         speak: true,
-        mic,
-        voice,
+        audio: Box::new(|| Ok(Box::new(DeskAudio::open()?) as _)),
         keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
     };
     crate::live_on_desktop(
         &a,
         ensured.owner_token.clone(),
         gate,
-        Some(confirmer),
+        Some(confirmer()),
         Some(progress),
         live,
         |line| log(&line),

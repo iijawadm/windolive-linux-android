@@ -16,11 +16,12 @@ use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
+use crate::lane::{Hush, Lane, OpenAudio};
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor, VoiceSink};
-use crate::transport::{Transport, WsTransport};
+use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor};
+use crate::transport::{Gone, Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -290,10 +291,8 @@ pub struct LiveHooks {
     pub provider: Option<String>,
     /// The agent answers out loud.
     pub speak: bool,
-    /// The microphone heard since the last call (PCM16 24 kHz mono).
-    pub mic: Box<dyn FnMut() -> Vec<u8>>,
-    /// Plays the agent's voice; `None` drops what is queued.
-    pub voice: VoiceSink,
+    /// Opens the microphone and the speaker, on the voice lane (lane.rs).
+    pub audio: OpenAudio,
     /// False: the person ended the conversation.
     pub keep_going: Box<dyn FnMut() -> bool>,
 }
@@ -322,7 +321,9 @@ pub fn run_live(
     let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
     let mut c = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, false)?
         .expect("a live run always shares the screen");
-    c.set_voice(live.voice);
+    // From here on the voice has a thread of its own: no command, screen grab
+    // or question on screen makes it stop.
+    let hush = to_lane(&mut c, live.audio)?;
     c.live_start(live.provider.as_deref(), live.speak)?;
     let mut progress = hooks.progress.take();
     let mut show = |line: String| {
@@ -343,11 +344,6 @@ pub fn run_live(
         }
         if !(live.keep_going)() {
             break Ok(());
-        }
-        // Heard before Live is on, or after it ended: dropped, never sent.
-        let pcm = (live.mic)();
-        if c.live && !pcm.is_empty() {
-            c.send_audio_chunk(&pcm)?;
         }
         let event = c.pump(Duration::from_millis(40))?;
         for line in live_lines(event.as_ref()) {
@@ -375,6 +371,7 @@ pub fn run_live(
             last_frame = Instant::now();
         }
     };
+    hush.now();
     if c.live {
         // Best effort: the brain also ends Live when the session closes.
         let _ = c.live_stop();
@@ -391,6 +388,19 @@ pub fn run_live(
         output(line);
     }
     outcome
+}
+
+/// The connection of a run: the socket, or in Live the voice lane over it.
+type Link = Box<dyn Transport + Send>;
+
+/// Put the voice lane between the session and its socket.
+fn to_lane(c: &mut Client<Link>, audio: OpenAudio) -> Result<Hush, String> {
+    let started = c.started();
+    let socket = std::mem::replace(c.transport(), Box::new(Gone));
+    let lane = Lane::start(socket, started, audio)?;
+    let hush = lane.hush();
+    *c.transport() = Box::new(lane);
+    Ok(hush)
 }
 
 /// What a Live event shows: the conversation as it goes.
@@ -453,8 +463,8 @@ fn open_session(
     hooks: &mut RunHooks,
     output: &mut impl FnMut(String),
     bare_ok: bool,
-) -> Result<Option<Client<WsTransport>>, String> {
-    let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
+) -> Result<Option<Client<Link>>, String> {
+    let t: Link = Box::new(WsTransport::connect(&a.brain, Duration::from_secs(5))?);
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(std::mem::replace(&mut hooks.user_events, Box::new(Vec::new)));
     if let Some(confirmer) = hooks.confirmer.take() {
@@ -792,6 +802,88 @@ mod tests {
         assert!(sent.is_empty(), "nothing went back to the brain: {sent:?}");
         assert!(h.posted.borrow().is_empty(), "no input was posted");
         assert!(h.ax_reads.borrow().is_empty(), "no element table was read");
+    }
+
+    /// "The voice cuts out when it runs a command, or when the question pops
+    /// up" (0.9.6): a whole Live run whose question blocks the session.
+    #[test]
+    fn the_agent_keeps_talking_while_a_question_is_on_screen() {
+        use crate::lane::LiveAudio;
+        use crate::media::{MediaKind, encode as media};
+        use crate::protocol::{encode, ev};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use tungstenite::Message;
+
+        struct Speaker(Arc<Mutex<Vec<u8>>>);
+        impl LiveAudio for Speaker {
+            fn mic(&mut self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn play(&mut self, pcm: &[u8]) {
+                self.0.lock().unwrap().push(pcm[0]);
+            }
+            fn flush(&mut self) {}
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
+        let brain = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let mut answer = None;
+            while let Ok(msg) = ws.read() {
+                let Message::Text(text) = msg else { continue };
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let mut say = |kind: &str, data| ws.send(Message::text(encode(kind, Some("s_1"), 0.0, 1, &data)));
+                match v["type"].as_str().unwrap_or_default() {
+                    ev::SESSION_CREATE => say(ev::SESSION_CREATED, json!({"session": "s_1", "brain": "t"})).unwrap(),
+                    ev::LIVE_START => {
+                        say(ev::LIVE_STATE, json!({"on": true, "provider": "fake"})).unwrap();
+                        let ask = json!({"confirm_id": "k", "summary": "click 1 1", "countdown_s": 60});
+                        say(ev::CONFIRM_REQUEST, ask).unwrap();
+                        for n in 1..=5u8 {
+                            let voice = media(MediaKind::VoiceOut, 1.0, u32::from(n), &[n, n]);
+                            ws.send(Message::binary(voice)).unwrap();
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    ev::CONFIRM_REPLY => {
+                        answer = v["data"]["approved"].as_bool();
+                        say(ev::LIVE_STATE, json!({"on": false, "provider": "fake"})).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            answer
+        });
+        let played: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let (speaker, heard) = (played.clone(), played.clone());
+        let mut hooks = RunHooks::fake();
+        hooks.confirmer = Some(Box::new(move |_| {
+            // The question is open: the session's thread waits right here.
+            let end = Instant::now() + Duration::from_secs(5);
+            while heard.lock().unwrap().len() < 5 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            heard.lock().unwrap().len() == 5
+        }));
+        let live = LiveHooks {
+            provider: None,
+            speak: true,
+            audio: Box::new(move || Ok(Box::new(Speaker(speaker)) as _)),
+            keep_going: Box::new(|| true),
+        };
+        let a = parse_args(&s(&["--fake", "--brain", &url])).unwrap();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        run_live("test", &a, backends, hooks, live, |_| {}).unwrap();
+        assert_eq!(*played.lock().unwrap(), [1, 2, 3, 4, 5]);
+        assert_eq!(
+            brain.join().unwrap(),
+            Some(true),
+            "all of it was heard before the answer"
+        );
     }
 
     #[test]

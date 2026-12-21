@@ -17,7 +17,8 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety import plain
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, presses_return
 from ..tasks.routines import Recording
 
 
@@ -118,6 +119,9 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+CONFIRM_S = 60  # how long a question waits for its answer; then it is a no
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -166,6 +170,21 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def question(self, cmd, verdict):
+        """What the line does, for the person who has to say yes or no."""
+        s = self.s
+        frame = s.ring.newest()
+        task = s.tasks.get(s.current) if s.current is not None else None
+        return plain.question(
+            cmd,
+            verdict.reason,
+            verdict.target,
+            app=s.target_app or "",
+            request=task.title if task is not None else "",
+            typed=self.typed_line if presses_return(cmd) else "",
+            size=(frame.width, frame.height) if frame is not None else None,
+        )
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -178,15 +197,17 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        with s.waiting_for_user():
+            approved = await s.request(
+                key,
+                "confirm.request",
+                CONFIRM_S,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=CONFIRM_S,
+                question=self.question(cmd, verdict),
+            )
         await s.label("Working")
         return approved is True
 
