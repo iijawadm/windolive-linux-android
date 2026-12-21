@@ -287,6 +287,12 @@ class Session:
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
+        # The planner with backups is kept for the session: a model that just
+        # failed (busy, out of quota) stays switched off for the next task too
+        # (providers/fallback.py RETRY_FIRST_AFTER_S), instead of every task
+        # waiting on it again (0.9.4 test log: a 60 s timeout, then a 429, on
+        # each request).
+        self._planners: dict[str, object] = {}
         self.consent = False
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
@@ -453,6 +459,18 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    def planner_provider(self, spec: str):
+        """The planner for `spec`; one with backups is built once per session."""
+        from ..providers.fallback import FallbackProvider
+
+        cached = self._planners.get(spec)
+        if cached is not None:
+            return cached
+        p = get_provider(spec, self.cfg)
+        if isinstance(p, FallbackProvider):
+            self._planners[spec] = p
+        return p
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -1015,7 +1033,7 @@ class Session:
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or self.planner_provider(provider or cfg.provider),
             decider=decision,
             ring=self.ring,
             executor=sink,

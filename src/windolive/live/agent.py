@@ -347,6 +347,24 @@ MODEL_BROKEN_S = 120.0  # how long a model the person must fix blocks new delega
 MODEL_BUSY_S = 30.0  # how long a busy or unreachable AI service blocks them
 
 
+PREVIEW_NOTE = (
+    " PREVIEW ONLY: real control is off, so nothing was clicked, pressed or typed on the computer. "
+    "Do not say it is done. Tell the user plainly that you only showed the steps, and that to let "
+    "Windolive really do it they turn on 'Let Windolive click and type for me' in Windolive Settings "
+    "(or 'Real control (mouse and keyboard)' in the menu of the icon next to the clock)."
+)
+
+
+def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
+    """What the voice model hears when a delegated job ends. In dry-run
+    (real control off) the planner's "done" only means the steps were shown:
+    without saying so, the voice model told a user "done, here is your
+    desktop" while nothing happened (0.9.4 test log)."""
+    head = f"[Windolive note] Delegated task #{task_id} ended ({state}): "
+    tail = PREVIEW_NOTE if mode == "dry-run" else ""
+    return head + note[: max(0, 600 - len(head))] + tail
+
+
 def model_trouble(note: str) -> str | None:
     """What to tell the user when the planner's model call failed, or None.
     Plain words for the HTTP codes users meet (a retired model, a bad key,
@@ -1122,7 +1140,7 @@ class LiveAgent:
             # again (ten tries in a row in one user's log). Say why instead.
             self.model_broken = (self.s.clock.now(), hint, trouble_block_s(note))
             note = f"{note[:200]} -> {hint}"
-        await self.backend.send_text(f"[Windolive note] Delegated task #{task_id} ended ({d['state']}): {note}"[:600])
+        await self.backend.send_text(delegate_note(task_id, d["state"], note, getattr(self.s, "mode", "dry-run")))
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:
