@@ -116,8 +116,9 @@ Write-Host "Start menu: Windolive -> $($Link.TargetPath) (icon $($Link.IconLocat
 # (PowerShell turns $null into "" for a string argument: [NullString]::Value
 # is the real null FindWindowW needs to match any title.)
 # A first start as a new user would see it: the app starts, writes its log,
-# stays up and opens Settings by itself. The check then fills Settings the
-# way a person does (picks Gemini, pastes a key, Save), and holds the talk
+# stays up and opens the welcome tour, then Settings, by itself. The check
+# then fills Settings the way a person does (picks Gemini, pastes a key,
+# Save), and holds the talk
 # shortcut: with no microphone on this machine the app must say so, not
 # crash. A start-up failure shows a dialog and logs "cannot start".
 $AppLog = Join-Path $env:LOCALAPPDATA "Windolive\app.log"
@@ -136,6 +137,14 @@ $env:WINDOLIVE_APP_TRACE = "1"
 $App = Start-Process -FilePath $Want -PassThru
 $env:WINDOLIVE_APP_TRACE = $null
 Start-Sleep -Seconds 8
+# A first start opens the short welcome tour; skipping it (as closing it
+# does) opens Settings, since there is no key yet.
+$Tour = [Wl.U]::FindWindowW("WindoliveTour", [NullString]::Value)
+$TourShown = $Tour -ne [IntPtr]::Zero -and [Wl.U]::IsWindowVisible($Tour)
+if ($TourShown) {
+  [void][Wl.U]::PostMessageW($Tour, 0x0010, [IntPtr]0, [IntPtr]0)  # WM_CLOSE
+  Start-Sleep -Seconds 2
+}
 $Settings = [Wl.U]::FindWindowW("WindoliveSettings", [NullString]::Value)
 $SettingsShown = $Settings -ne [IntPtr]::Zero -and [Wl.U]::IsWindowVisible($Settings)
 $FakeKey = "check-msi-key-0123456789abcdef"
@@ -183,7 +192,8 @@ if (-not $Alive) { throw "the app exited at start (code $($App.ExitCode)). Log:`
 if ($Started -notmatch "Windolive app ") { throw "the app wrote no log at $AppLog" }
 if ($Started -match "cannot start|panic") { throw "the app could not start:`n$Started" }
 if ($Started -notmatch "ready: hotkey") { throw "the app did not finish starting:`n$Started" }
-if (-not $SettingsShown) { throw "Settings did not open on the first start:`n$Started" }
+if (-not $TourShown) { throw "the welcome tour did not open on the first start:`n$Started" }
+if (-not $SettingsShown) { throw "Settings did not open after the welcome tour:`n$Started" }
 if (-not $SettingsHidden) { throw "Save did not close Settings:`n$Started" }
 if ($Started -notmatch "a Google Gemini key was saved") { throw "Save did not keep the key:`n$Started" }
 if (-not (Test-Path -LiteralPath $Keys)) { throw "no saved keys at $Keys" }

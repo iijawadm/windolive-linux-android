@@ -853,8 +853,9 @@ mod tests {
                 while i < b.len() && b[i] != '"' {
                     if b[i] == '\\' {
                         match b[i + 1] {
-                            '\n' => {
-                                i += 2;
+                            // A line continuation (CRLF in a Windows checkout).
+                            '\n' | '\r' => {
+                                i += 1;
                                 while b[i].is_whitespace() {
                                     i += 1;
                                 }
