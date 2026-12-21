@@ -50,3 +50,18 @@ def test_every_copy_gets_the_new_version(tree):
 def test_a_version_that_is_not_semver_is_refused(tree):
     with pytest.raises(SystemExit, match="not MAJOR.MINOR.PATCH"):
         set_version.set_version(tree, "1.0")
+
+
+def test_crlf_line_ends_are_kept(tree):
+    """A Windows checkout (core.autocrlf) has CRLF files; they stay CRLF."""
+    for f in FILES:
+        p = tree / f
+        p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    set_version.set_version(tree, "7.8.9")
+    for f in FILES:
+        data = (tree / f).read_bytes()
+        assert b"\n" not in data.replace(b"\r\n", b""), f
+    lock = tomllib.loads((tree / "clients/Cargo.lock").read_text())
+    assert {p["version"] for p in lock["package"] if p["name"].startswith("windolive-") and "source" not in p} == {
+        "7.8.9"
+    }

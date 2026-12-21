@@ -23,12 +23,20 @@ ROOT = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"\d+\.\d+\.\d+")
 
 
-def _sub_once(path: Path, pattern: str, repl: str, flags: int = 0) -> None:
-    text = path.read_text(encoding="utf-8")
-    new, n = re.subn(pattern, repl, text, count=1, flags=flags)
+def _read(path: Path) -> str:
+    # As stored: a Windows checkout may have CRLF line ends, and they stay.
+    return path.read_bytes().decode("utf-8")
+
+
+def _write(path: Path, text: str) -> None:
+    path.write_bytes(text.encode("utf-8"))
+
+
+def _sub_once(path: Path, pattern: str, repl: str) -> None:
+    new, n = re.subn(pattern, repl, _read(path), count=1)
     if n != 1:
         raise SystemExit(f"{path}: the version line was not found")
-    path.write_text(new, encoding="utf-8", newline="")
+    _write(path, new)
 
 
 def set_version(root: Path, version: str) -> None:
@@ -42,16 +50,16 @@ def set_version(root: Path, version: str) -> None:
         rf"\g<1>{version}\g<2>",
     )
     lock = root / "clients" / "Cargo.lock"
-    text = lock.read_text(encoding="utf-8")
+    text = _read(lock)
     # A workspace crate's entry has no `source` line (crates.io ones do).
     new, n = re.subn(
-        r'(?m)^(name = "windolive-[\w-]+"\nversion = ")[^"]+("\n(?!source))',
+        r'(?m)^(name = "windolive-[\w-]+"\r?\nversion = ")[^"]+("\r?\n(?!source))',
         rf"\g<1>{version}\g<2>",
         text,
     )
     if n == 0:
         raise SystemExit(f"{lock}: no workspace crates found")
-    lock.write_text(new, encoding="utf-8", newline="")
+    _write(lock, new)
 
 
 def main(argv: list[str]) -> int:
