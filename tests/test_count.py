@@ -92,7 +92,7 @@ class FakeGitHub:
                     self.wfile.write(b"1\n")
                 elif "/releases/download/count/" in self.path and "missing" not in self.path:
                     self.send_response(302)
-                    self.send_header("Location", "/files/" + self.path.rsplit("/", 1)[1])
+                    self.send_header("Location", "/files/count.txt")  # a fixed target, not built from the request
                     self.end_headers()
                 else:
                     self.send_response(404)
@@ -117,7 +117,7 @@ def test_the_real_request_on_the_wire(tmp_path):
         gh.close()
     (first, headers), (second, _) = gh.seen
     assert first == f"/{update.FEED_REPO}/releases/download/count/v-0.9.5.txt"
-    assert second == "/files/v-0.9.5.txt"
+    assert second == "/files/count.txt"
     assert set(headers) == {"host", "accept", "user-agent"}
     assert headers["user-agent"] == "Windolive-count"
 
