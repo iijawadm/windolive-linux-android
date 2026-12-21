@@ -4,7 +4,9 @@
 //! Drive mode: SendInput records tagged with EVENT_TAG in dwExtraInfo,
 //! refused while the user holds a modifier (keys the agent holds aside), kept
 //! on the target's window in Private mode; what the agent holds is tracked
-//! and released (`keys::drive`, `Input::release_all`).
+//! and released (`keys::drive`, `Input::release_all`). Only what Windows
+//! accepted counts as released: a blocked release stays tracked and is
+//! retried before the next input (`keys::let_go`).
 
 use std::time::Duration;
 
@@ -32,7 +34,7 @@ use crate::winlist;
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
 pub struct WinInput {
-    held: Held,
+    held: keys::Hands,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
 }
@@ -318,30 +320,26 @@ impl Input for WinInput {
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::release_records)
+        self.release(false)
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        self.release(true)
     }
 }
 
-type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
-
 impl WinInput {
-    fn release_with(&mut self, records_for: Records) -> Result<Vec<String>, String> {
+    /// `back`: a stop's let go (a held button returns to where it went down
+    /// first); else `release all`. What Windows refuses stays held and owed,
+    /// with the layout it went down with, so the next try maps it the same.
+    fn release(&mut self, back: bool) -> Result<Vec<String>, String> {
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
-        let names = self.held.names();
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_release(front_layout);
-        let records = records_for(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
-        if send(&records) < records.len() {
-            return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
-        }
-        Ok(names)
+        let released = keys::let_go(&mut self.held, back, &[], screen, &layout_fn(layout), &mut send);
+        self.held_layout.after_batch(&self.held, layout);
+        released
     }
 }

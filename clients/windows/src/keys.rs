@@ -405,22 +405,141 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// What the agent holds down in drive mode, and whether it still owes a
+/// release: a let go that Windows blocked (all or part of it) leaves what
+/// did not go up in `held` and sets `owed`, so the state matches what
+/// Windows was actually given. The next batch lets go of it first and sends
+/// nothing while that fails; the next stop tries again too.
+#[derive(Debug, Default)]
+pub struct Hands {
+    pub held: Held,
+    owed: bool,
+}
+
+impl Hands {
+    /// A release of what is held was blocked and has not gone through since.
+    pub fn owed(&self) -> bool {
+        self.owed
+    }
+}
+
+impl std::ops::Deref for Hands {
+    type Target = Held;
+    fn deref(&self) -> &Held {
+        &self.held
+    }
+}
+
+impl std::ops::DerefMut for Hands {
+    fn deref_mut(&mut self) -> &mut Held {
+        &mut self.held
+    }
+}
+
+/// The held key a cut-short key-up stands for: Return and Tab go out as
+/// plain keys when typed (`typed`), so a stuck one is tracked by name. A
+/// Unicode unit (VK_PACKET) has no key state of its own to track.
+fn named_for_raw(r: &Record) -> Option<&'static str> {
+    match *r {
+        Record::Key {
+            vk: VK_RETURN, flags, ..
+        } if flags & KEYEVENTF_UNICODE == 0 => Some("return"),
+        Record::Key { vk: VK_TAB, flags, .. } if flags & KEYEVENTF_UNICODE == 0 => Some("tab"),
+        _ => None,
+    }
+}
+
+/// Let go of everything `hands` holds, and of `first` (key-ups for keys a
+/// cut-short event left down, sent ahead in their own call). `back`: a
+/// stop's let go, where a held button goes back to where it went down first
+/// (`Held::let_go_events`); else `release all` (`Held::release_events`).
+///
+/// Only what Windows accepted counts as let go: `send` returns how many
+/// records it took, and every event whose records all went out is applied
+/// to `held`. What did not go up (blocked, or a key the layout can no
+/// longer map) stays in `held`, `owed` is set, and the error names it.
+/// Returns the names released.
+pub fn let_go(
+    hands: &mut Hands,
+    back: bool,
+    first: &[Record],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+) -> Result<Vec<String>, String> {
+    let before = hands.held.names();
+    let events = if back {
+        hands.held.let_go_events()
+    } else {
+        hands.held.release_events()
+    };
+    // An event the layout cannot map now is left out of the call (and stays
+    // held); the others still go.
+    let per_event: Vec<Option<Vec<Record>>> = events
+        .iter()
+        .map(|e| records_with(std::slice::from_ref(e), screen, layout).ok())
+        .collect();
+    // One call, `first` ahead: SendInput takes a prefix, so what it took of
+    // `first` and then of each event follows from the count.
+    let batch: Vec<Record> = first
+        .iter()
+        .chain(per_event.iter().flatten().flatten())
+        .cloned()
+        .collect();
+    let took = if batch.is_empty() {
+        0
+    } else {
+        send(&batch).min(batch.len())
+    };
+    let mut stuck_typed = 0;
+    for r in &first[took.min(first.len())..] {
+        match named_for_raw(r) {
+            Some(key) => hands.held.apply(&PlannedEvent::KeyDown { key: key.into() }),
+            None => stuck_typed += 1,
+        }
+    }
+    let mut left = took.saturating_sub(first.len());
+    for (e, recs) in events.iter().zip(&per_event) {
+        let Some(recs) = recs else { continue };
+        if left < recs.len() {
+            break; // Windows took nothing from here on
+        }
+        left -= recs.len();
+        hands.held.apply(e);
+    }
+    hands.owed = !hands.held.is_empty();
+    if !hands.owed && stuck_typed == 0 {
+        return Ok(before);
+    }
+    let mut still = hands.held.names();
+    if stuck_typed > 0 {
+        still.push("a typed character".into());
+    }
+    Err(format!(
+        "input: Windows blocked letting go of {}; it is let go again before the next input and at the next stop",
+        still.join(", ")
+    ))
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
 /// Windows accepted. `held` follows each event whose records all went out.
+/// When a release is still owed (`Hands::owed`), it is retried first and
+/// nothing is sent while Windows keeps blocking it.
 /// When Windows cuts a batch short (UIPI, a secure desktop), it lets go of
 /// everything the agent holds, including a key left down in the middle of
-/// an event (a Unicode character), and returns an error. Typed text goes one
-/// character per call (`pace_typing`, public #939). Each pause between typed
-/// characters goes through `pause`, which sleeps and then checks that typing
-/// may go on (`TypingWatch`); when it says no, everything held is let go and
-/// the error is returned, so a stop lands within one pause.
+/// an event (a Unicode character), and returns an error that says whether
+/// that let go went through (`let_go`). Typed text goes one character per
+/// call (`pace_typing`, public #939). Each pause between typed characters
+/// goes through `pause`, which sleeps and then checks that typing may go on
+/// (`TypingWatch`); when it says no, everything held is let go and the error
+/// is returned, so a stop lands within one pause.
 pub fn drive(
     events: &[PlannedEvent],
     screen: VirtualScreen,
     layout: &dyn Fn(char) -> Option<i16>,
-    held: &mut Held,
+    hands: &mut Hands,
     send: &mut dyn FnMut(&[Record]) -> usize,
     sleep: &mut dyn FnMut(u64),
     pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
@@ -431,18 +550,19 @@ pub fn drive(
         .iter()
         .map(|e| records_with(std::slice::from_ref(e), screen, layout))
         .collect::<Result<_, _>>()?;
+    if hands.owed {
+        let_go(hands, true, &[], screen, layout, send).map_err(|e| format!("{e}; nothing new was sent"))?;
+    }
     let mut i = 0;
     while i < events.len() {
         if let PlannedEvent::Sleep { ms } = events[i] {
             if !gaps[i] {
                 sleep(ms);
-            } else if let Err(e) = pause(ms, held) {
-                let release = release_records(held, screen, layout);
-                held.clear();
-                if !release.is_empty() {
-                    send(&release);
-                }
-                return Err(e);
+            } else if let Err(e) = pause(ms, &hands.held) {
+                return Err(match let_go(hands, false, &[], screen, layout, send) {
+                    Ok(_) => e,
+                    Err(release) => format!("{e}; {release}"),
+                });
             }
             i += 1;
             continue;
@@ -461,7 +581,7 @@ pub fn drive(
         for k in i..end {
             let n = per_event[k].len();
             if left >= n {
-                held.apply(&events[k]);
+                hands.held.apply(&events[k]);
                 left -= n;
             } else {
                 dangling = ups_for(&per_event[k][..left]);
@@ -469,13 +589,11 @@ pub fn drive(
             }
         }
         if sent < batch.len() {
-            let mut release = dangling;
-            release.extend(release_records(held, screen, layout));
-            held.clear();
-            if !release.is_empty() {
-                send(&release);
-            }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
+            const CUT: &str = "input: SendInput was blocked part way (UIPI or a secure desktop)";
+            return Err(match let_go(hands, false, &dangling, screen, layout, send) {
+                Ok(_) => format!("{CUT}; held keys released"),
+                Err(release) => format!("{CUT}; {release}"),
+            });
         }
         i = end;
     }
@@ -510,12 +628,6 @@ impl<L: Copy> HeldLayout<L> {
 /// Records that let go of everything in `held`.
 pub fn release_records(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
     records_each(&held.release_events(), screen, layout)
-}
-
-/// Records a stop lets go with: a held button moves back to where it went
-/// down first (`Held::let_go_events`).
-pub fn let_go_records(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
-    records_each(&held.let_go_events(), screen, layout)
 }
 
 fn records_each(events: &[PlannedEvent], screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
@@ -905,7 +1017,7 @@ mod tests {
     #[test]
     fn keys_the_agent_holds_are_left_out_of_the_guard() {
         // `hold control` went out: GetAsyncKeyState now reports left ctrl down.
-        let mut held = Held::default();
+        let mut held = Hands::default();
         held.apply(&PlannedEvent::KeyDown { key: "control".into() });
         let agent = held_vks(&held);
         assert_eq!(agent, vec![0xA2]);
@@ -933,7 +1045,7 @@ mod tests {
         let us = |c: char| (c == ';').then_some(0x00BA);
         let other = |c: char| (c == ';').then_some(0x005A);
         let shifted = |c: char| (c == ';').then_some(0x01BC);
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let mut down = Vec::new();
         drive(
             &[PlannedEvent::KeyDown { key: ";".into() }],
@@ -968,7 +1080,7 @@ mod tests {
     }
 
     /// One drive batch the way win/input.rs sends it, with `front` in front.
-    fn batch(events: &[PlannedEvent], front: u8, held: &mut Held, pin: &mut HeldLayout<u8>) -> Vec<Record> {
+    fn batch(events: &[PlannedEvent], front: u8, held: &mut Hands, pin: &mut HeldLayout<u8>) -> Vec<Record> {
         let layout = pin.for_batch(front);
         let mut sent = Vec::new();
         drive(
@@ -994,7 +1106,7 @@ mod tests {
             [Record::Key { vk, .. }] => Some(*vk),
             _ => None,
         };
-        let (mut held, mut pin) = (Held::default(), HeldLayout::default());
+        let (mut held, mut pin) = (Hands::default(), HeldLayout::default());
         let down = batch(&[PlannedEvent::KeyDown { key: ";".into() }], 1, &mut held, &mut pin);
         assert_eq!(vk(&down), Some(0xBA));
         // Another window, with layout 2, is now in front.
@@ -1014,7 +1126,7 @@ mod tests {
 
     #[test]
     fn drive_tracks_holds_and_sleeps_between_batches() {
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let mut sent: Vec<Vec<Record>> = Vec::new();
         let mut slept = Vec::new();
         let events = [
@@ -1097,7 +1209,7 @@ mod tests {
     fn drive_types_one_character_per_sendinput_call() {
         // Public #939: one SendInput burst of the whole text dropped and
         // repeated characters in Windows 11 Notepad.
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let mut sent: Vec<Vec<Record>> = Vec::new();
         let mut paused = Vec::new();
         drive(
@@ -1143,7 +1255,7 @@ mod tests {
     fn a_stop_mid_line_ends_typing_within_one_pause_and_releases_held_keys() {
         // #939 review: Esc twice, a takeover or the brain's stop must not
         // wait for the whole line.
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let mut sent: Vec<Vec<Record>> = Vec::new();
         let stop = std::cell::Cell::new(false);
         let mut pauses = 0;
@@ -1255,7 +1367,7 @@ mod tests {
         let front_now = || front.get();
         let on_target = |w: isize| w == 1;
         let mut watch = TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let mut typed = 0;
         let r = drive(
             &[PlannedEvent::Unicode { text: "hello".into() }],
@@ -1314,7 +1426,7 @@ mod tests {
         assert_eq!(max_pauses_ms, 999 * TYPE_GAP_MS);
         assert!(max_pauses_ms <= 15_000);
         // A stop mid-line still cuts a MAX_TYPE_CHARS line at the next pause.
-        let mut held = Held::default();
+        let mut held = Hands::default();
         let sent = std::cell::Cell::new(0usize);
         let err = drive(
             &[PlannedEvent::Unicode {
@@ -1344,7 +1456,7 @@ mod tests {
 
     #[test]
     fn a_cut_short_batch_releases_everything_held_and_the_half_typed_key() {
-        let mut held = Held::default();
+        let mut held = Hands::default();
         held.apply(&PlannedEvent::KeyDown { key: "shift".into() }); // from an earlier post
         let events = [
             PlannedEvent::KeyDown { key: "control".into() },
@@ -1520,5 +1632,309 @@ mod tests {
         ];
         let out = glide(&drag, (10.0, 10.0));
         assert_eq!(out, drag.to_vec());
+    }
+
+    // ---- Releases Windows blocks (Phase 1, input safety) ----
+
+    fn key_up(vk: u16) -> Record {
+        Record::Key {
+            vk,
+            scan: 0,
+            flags: KEYEVENTF_KEYUP,
+        }
+    }
+
+    /// A sender that takes at most `limits[n]` records on its n-th call (all
+    /// of them once the list runs out) and logs every call.
+    fn limited<'a>(limits: &'a [usize], log: &'a mut Vec<Vec<Record>>) -> impl FnMut(&[Record]) -> usize + 'a {
+        move |b: &[Record]| {
+            let n = limits.get(log.len()).copied().unwrap_or(usize::MAX).min(b.len());
+            log.push(b.to_vec());
+            n
+        }
+    }
+
+    fn holding(keys: &[&str]) -> Hands {
+        let mut h = Hands::default();
+        for k in keys {
+            h.apply(&PlannedEvent::KeyDown { key: (*k).into() });
+        }
+        h
+    }
+
+    #[test]
+    fn a_fully_blocked_release_keeps_the_keys_tracked_and_says_so() {
+        let mut hands = holding(&["shift", "control"]);
+        let mut log = Vec::new();
+        let err = let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[0], &mut log)).unwrap_err();
+        assert!(err.contains("blocked letting go of shift, control"), "{err}");
+        assert_eq!(
+            hands.names(),
+            ["shift", "control"],
+            "still down in Windows, so still tracked"
+        );
+        assert!(hands.owed());
+        assert_eq!(log, vec![vec![key_up(0xA2), key_up(0xA0)]]);
+
+        // Windows lets input through again: the next try lets go of both.
+        let mut log = Vec::new();
+        let names = let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[], &mut log)).unwrap();
+        assert_eq!(names, ["shift", "control"]);
+        assert!(hands.is_empty() && !hands.owed());
+    }
+
+    #[test]
+    fn a_partly_blocked_release_keeps_only_what_did_not_go_up() {
+        let mut hands = holding(&["shift", "control"]);
+        hands.apply(&PlannedEvent::MouseDown { button: Button::Left });
+        let mut log = Vec::new();
+        // Button up and ctrl up go out; shift up is refused.
+        let err = let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[2], &mut log)).unwrap_err();
+        assert!(err.contains("of shift;"), "{err}");
+        assert_eq!(hands.names(), ["shift"]);
+        assert!(hands.owed());
+        // Nothing went up: the same three stay.
+        let mut hands = holding(&["shift", "control"]);
+        hands.apply(&PlannedEvent::MouseDown { button: Button::Left });
+        let mut log = Vec::new();
+        assert!(let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[0], &mut log)).is_err());
+        assert_eq!(hands.names(), ["shift", "control", "mouse_left"]);
+    }
+
+    #[test]
+    fn a_key_the_layout_cannot_map_stays_held_and_the_rest_go_up() {
+        let mut hands = holding(&["shift"]);
+        hands.held.apply(&PlannedEvent::KeyDown { key: ";".into() }); // went down on a layout now gone
+        let mut log = Vec::new();
+        let err = let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[], &mut log)).unwrap_err();
+        assert_eq!(log, vec![vec![key_up(0xA0)]], "shift still goes up");
+        assert_eq!(hands.names(), [";"]);
+        assert!(hands.owed() && err.contains("of ;"), "{err}");
+    }
+
+    #[test]
+    fn a_stop_that_is_blocked_still_goes_back_to_where_the_drag_began() {
+        let mut hands = Hands::default();
+        hands.apply(&PlannedEvent::MouseMove { x: 10.0, y: 10.0 });
+        hands.apply(&PlannedEvent::MouseDown { button: Button::Left });
+        hands.apply(&PlannedEvent::MouseMove { x: 50.0, y: 50.0 });
+        let back = records_with(&[PlannedEvent::MouseMove { x: 10.0, y: 10.0 }], SCREEN, &no_layout).unwrap();
+        let up = Record::Mouse {
+            dx: 0,
+            dy: 0,
+            data: 0,
+            flags: 0x0004,
+        };
+        let mut log = Vec::new();
+        assert!(let_go(&mut hands, true, &[], SCREEN, &no_layout, &mut limited(&[0], &mut log)).is_err());
+        assert_eq!(log[0], [back.clone(), vec![up.clone()]].concat());
+        // Retried: the button still goes back to where it went down, not
+        // where the pointer is, before it goes up.
+        let mut log = Vec::new();
+        let names = let_go(&mut hands, true, &[], SCREEN, &no_layout, &mut limited(&[], &mut log)).unwrap();
+        assert_eq!(names, ["mouse_left"]);
+        assert_eq!(log[0], [back, vec![up]].concat());
+    }
+
+    #[test]
+    fn an_owed_release_goes_first_and_blocks_new_input_while_it_fails() {
+        let mut hands = holding(&["shift"]);
+        let mut log = Vec::new();
+        assert!(let_go(&mut hands, true, &[], SCREEN, &no_layout, &mut limited(&[0], &mut log)).is_err());
+        assert!(hands.owed());
+        let typing = [PlannedEvent::Unicode { text: "x".into() }];
+
+        // Still blocked: only the release is tried, 'x' never goes out (it
+        // would be typed with shift down).
+        let mut log = Vec::new();
+        let err = drive(
+            &typing,
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[0], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.ends_with("nothing new was sent"), "{err}");
+        assert_eq!(log, vec![vec![key_up(0xA0)]]);
+        assert_eq!(hands.names(), ["shift"]);
+
+        // Unblocked: shift goes up first, then 'x'.
+        let mut log = Vec::new();
+        drive(
+            &typing,
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0], vec![key_up(0xA0)]);
+        assert_eq!(
+            log[1][0].clone(),
+            Record::Key {
+                vk: 0,
+                scan: 'x' as u16,
+                flags: KEYEVENTF_UNICODE
+            }
+        );
+        assert!(hands.is_empty() && !hands.owed());
+    }
+
+    #[test]
+    fn a_planning_error_while_a_release_is_owed_sends_nothing() {
+        let mut hands = holding(&["shift"]);
+        let mut log = Vec::new();
+        assert!(let_go(&mut hands, false, &[], SCREEN, &no_layout, &mut limited(&[0], &mut log)).is_err());
+        let mut log = Vec::new();
+        assert!(
+            drive(
+                &[PlannedEvent::KeyDown { key: "hyper".into() }],
+                SCREEN,
+                &no_layout,
+                &mut hands,
+                &mut limited(&[], &mut log),
+                &mut |_| {},
+                &mut |_, _| Ok(()),
+            )
+            .is_err()
+        );
+        assert!(log.is_empty(), "refused before anything, the release included");
+        assert!(hands.owed());
+    }
+
+    #[test]
+    fn a_cut_short_batch_whose_release_is_blocked_does_not_claim_it_released() {
+        let mut hands = holding(&["shift"]);
+        let events = [
+            PlannedEvent::KeyDown { key: "control".into() },
+            PlannedEvent::Unicode { text: "\n".into() },
+        ];
+        let mut log = Vec::new();
+        // ctrl down and Return down go out, then Windows blocks; the release
+        // (Return up, ctrl up, shift up) is blocked after Return up.
+        let err = drive(
+            &events,
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[2, 1], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("input: SendInput was blocked part way"), "{err}");
+        assert!(!err.contains("held keys released"), "{err}");
+        assert!(err.contains("blocked letting go of shift, control"), "{err}");
+        assert_eq!(
+            log[1],
+            vec![
+                Record::Key {
+                    vk: VK_RETURN,
+                    scan: 0,
+                    flags: KEYEVENTF_KEYUP
+                },
+                key_up(0xA2),
+                key_up(0xA0)
+            ]
+        );
+        assert_eq!(
+            hands.names(),
+            ["shift", "control"],
+            "Return went up; ctrl and shift did not"
+        );
+        assert!(hands.owed());
+
+        // The half-typed Return itself blocked: tracked by name so it is
+        // let go later; a Unicode unit cannot be tracked and is named.
+        let mut hands = Hands::default();
+        let mut log = Vec::new();
+        let err = drive(
+            &[PlannedEvent::Unicode { text: "\n".into() }],
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[1, 0], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("of return;"), "{err}");
+        assert_eq!(hands.names(), ["return"]);
+        let mut hands = Hands::default();
+        let mut log = Vec::new();
+        let err = drive(
+            &[PlannedEvent::Unicode { text: "a".into() }],
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[1, 0], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("of a typed character;"), "{err}");
+        assert!(hands.is_empty() && !hands.owed());
+    }
+
+    #[test]
+    fn a_stop_mid_line_whose_release_is_blocked_reports_both() {
+        let mut hands = Hands::default();
+        let mut log = Vec::new();
+        let mut first = true;
+        let err = drive(
+            &[
+                PlannedEvent::KeyDown { key: "shift".into() },
+                PlannedEvent::Unicode { text: "ab".into() },
+            ],
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            // shift + a go out, then the release is refused.
+            &mut limited(&[usize::MAX, 0], &mut log),
+            &mut |_| {},
+            &mut |_, _| {
+                if std::mem::take(&mut first) {
+                    Err("interrupted: user input while typing".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("interrupted: user input while typing; "), "{err}");
+        assert!(err.contains("blocked letting go of shift"), "{err}");
+        assert_eq!(log.len(), 2, "shift + a, then the refused release; b never goes out");
+        assert_eq!(hands.names(), ["shift"]);
+        assert!(hands.owed());
+    }
+
+    #[test]
+    fn a_batch_sendinput_refuses_entirely_sends_nothing_more() {
+        // SendInput returns 0 (secure desktop): nothing went down, nothing
+        // to let go of, nothing tracked.
+        let mut hands = Hands::default();
+        let mut log = Vec::new();
+        let err = drive(
+            &[
+                PlannedEvent::KeyDown { key: "control".into() },
+                PlannedEvent::KeyDown { key: "a".into() },
+            ],
+            SCREEN,
+            &no_layout,
+            &mut hands,
+            &mut limited(&[0], &mut log),
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.ends_with("held keys released"), "{err}");
+        assert_eq!(log.len(), 1, "no release call: nothing was down");
+        assert!(hands.is_empty() && !hands.owed());
     }
 }

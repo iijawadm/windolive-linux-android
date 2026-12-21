@@ -410,6 +410,21 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(!lshift_down(), "shift is up again");
     assert!(b.input.held().is_empty());
 
+    // Several keys held: a stop's let go puts every one back up in Windows
+    // (checked against the real key state, not only what the agent tracks).
+    // SAFETY: reads key state only.
+    let lctrl_down = || unsafe { GetAsyncKeyState(0xA2) } < 0;
+    let hold_two = [
+        PlannedEvent::KeyDown { key: "shift".into() },
+        PlannedEvent::KeyDown { key: "control".into() },
+    ];
+    assert_eq!(b.input.post(&hold_two, Mode::Drive, None).unwrap(), "hid-events");
+    assert!(lshift_down() && lctrl_down());
+    assert_eq!(b.input.let_go().unwrap(), ["shift", "control"]);
+    assert!(!lshift_down() && !lctrl_down(), "both are up in Windows");
+    assert!(b.input.held().is_empty());
+    assert!(b.input.let_go().unwrap().is_empty(), "nothing is left to let go of");
+
     // Private mode drive: a point far outside the fixture's window is refused
     // before anything is sent (the fixture sits at 120,120, 440x200).
     let away = [
