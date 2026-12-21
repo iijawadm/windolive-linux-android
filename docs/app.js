@@ -62,11 +62,35 @@
     if (d.stargazers_count < 10) return;
     $$(".stars, .stars-n").forEach(el => { el.textContent = n; });
   }).catch(() => {});
-  fetch("https://api.github.com/repos/" + REPO + "/releases/latest").then(r => r.ok ? r.json() : null).then(d => {
+  fetch("https://api.github.com/repos/" + REPO + "/releases?per_page=100").then(r => r.ok ? r.json() : null).then(list => {
+    if (!Array.isArray(list)) return;
+    // Social proof: every installer download across all releases.
+    let total = 0;
+    list.forEach(r => (r.assets || []).forEach(a => {
+      if (/\.msi$/i.test(a.name) && typeof a.download_count === "number") total += a.download_count;
+    }));
+    // A tiny number reads worse than none, so the counter shows from 50.
+    if (total >= 50) {
+      $$(".dlc, .dl-rf").forEach(el => { el.hidden = false; });
+      const nums = $$(".dl-n");
+      const show = v => nums.forEach(el => { el.textContent = v.toLocaleString("en"); });
+      const still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (still) show(total);
+      else {
+        const t0 = performance.now(), dur = 1400;
+        const step = t => {
+          const p = Math.min(1, (t - t0) / dur);
+          show(Math.round(total * (1 - Math.pow(1 - p, 3))));
+          if (p < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
+    }
+    // Latest public release (pre-releases are test builds).
+    const d = list.find(r => !r.draft && !r.prerelease);
     if (!d || !d.tag_name) return;
     $$(".ver").forEach(el => { el.textContent = d.tag_name + " · MSI"; });
     $$(".vtag").forEach(el => { el.textContent = d.tag_name; });
-    // While a fresh release is still building its MSI, send people to the releases page.
     if (!(d.assets || []).some(a => a.name === MSI)) {
       $$("[data-dl]").forEach(a => { a.href = "https://github.com/" + REPO + "/releases"; });
     }
