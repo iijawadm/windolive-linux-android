@@ -93,6 +93,10 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static LIVE_ON: AtomicBool = AtomicBool::new(false);
 /// The person pressed the shortcut again: end the Live conversation.
 static LIVE_STOP: AtomicBool = AtomicBool::new(false);
+/// Windolive's voice is not played: answers are text on the bar only.
+static SILENT: AtomicBool = AtomicBool::new(false);
+/// Silent was turned on mid-answer: the live loop flushes the speaker.
+static STOP_VOICE: AtomicBool = AtomicBool::new(false);
 /// Quit was asked while a task ran: quit once it has stopped (WM_DONE).
 static QUIT_AFTER_TASK: AtomicBool = AtomicBool::new(false);
 /// A verified update with its rollback copy, waiting for "Update now".
@@ -427,6 +431,8 @@ fn start() -> Result<(), String> {
         let first = load_settings();
         super::bar::create(instance, main, first.bar_at).map_err(|e| format!("bar: {e}"))?;
         super::bar::ring_wanted(!first.plain_pointer);
+        SILENT.store(first.silent, Ordering::SeqCst);
+        super::bar::state(|s| s.silent = first.silent);
         let settings = look::create(instance, &version_label())?;
         super::cmdlog::create(instance)?;
         super::tour::create(instance)?;
@@ -857,6 +863,25 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
             });
         }
         Button::Mic => talk_pressed(hwnd),
+        Button::Voice => {
+            let silent = !SILENT.load(Ordering::SeqCst);
+            set_silent(silent);
+            if let Some(path) = settings_path() {
+                let mut s = Settings::load(&path);
+                s.silent = silent;
+                if let Err(e) = s.save(&path) {
+                    log(&e);
+                }
+            }
+            show(
+                if silent {
+                    "Working silently: answers appear here as text."
+                } else {
+                    "Answering out loud again."
+                },
+                super::bar::phase(),
+            );
+        }
         Button::Stop => {
             if recording() {
                 cancel_recording(hwnd);
@@ -894,6 +919,15 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
                 super::bar::hide();
             }
         }
+    }
+}
+
+/// Windolive's voice on or off, at once: what is already playing stops.
+fn set_silent(on: bool) {
+    SILENT.store(on, Ordering::SeqCst);
+    super::bar::state(|s| s.silent = on);
+    if on {
+        STOP_VOICE.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1641,6 +1675,8 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     let voice: windolive_client_core::session::VoiceSink = Box::new(move |pcm: Option<&[u8]>| {
         if let Some(p) = &speaker {
             match pcm {
+                // Silent: the answer is still on the bar, as text.
+                Some(_) if SILENT.load(Ordering::SeqCst) => {}
                 Some(pcm) => p.borrow_mut().play(pcm),
                 None => p.borrow_mut().flush(),
             }
@@ -1651,6 +1687,12 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
         let pcm = recorder.drain();
         if recorder.silent_too_long() {
             show(app::MIC_SILENT, Phase::Problem);
+        }
+        // Silent was just turned on: what is still playing stops now.
+        if STOP_VOICE.swap(false, Ordering::SeqCst)
+            && let Some(p) = &player
+        {
+            p.borrow_mut().flush();
         }
         let talking = player.as_ref().is_some_and(|p| p.borrow_mut().playing());
         super::bar::talking(talking);
@@ -2179,6 +2221,7 @@ fn show_settings() {
         select(s.speed, app::SPEEDS.iter().position(|(v, _)| *v == speed).unwrap_or(1));
         look::check(s.careful, settings.careful);
         look::check(s.pointer, !settings.plain_pointer);
+        look::check(s.silent, settings.silent);
         look::check(s.mic, !store::mic_blocked());
         let lang = settings.lang.as_deref().unwrap_or("auto");
         select(
@@ -2240,7 +2283,7 @@ fn save_settings() {
         )
     });
     // Windolive's voice: the voice and speed picked, and the pointer ring.
-    let (voice, speed, ring) = UI.with(|ui| {
+    let (voice, speed, ring, silent) = UI.with(|ui| {
         let ui = ui.borrow();
         let ui = ui.as_ref().expect("settings belong to the app");
         let s = &ui.settings;
@@ -2259,6 +2302,7 @@ fn save_settings() {
                 .and_then(|i| app::SPEEDS.get(i))
                 .map(|(id, _)| id.to_string()),
             checked(s.pointer),
+            checked(s.silent),
         )
     });
     let mut restart = false;
@@ -2269,6 +2313,8 @@ fn save_settings() {
     }
     settings.plain_pointer = !ring;
     super::bar::ring_wanted(ring);
+    settings.silent = silent;
+    set_silent(silent);
     if let Some(p) = provider {
         if !pasted.trim().is_empty() {
             let mut keys = store::load_keys();
@@ -2625,6 +2671,12 @@ fn take_shots(dir: &std::path::Path) {
             Phase::Idle,
         );
         shot(bar(), 16, "bar-muted");
+        super::bar::state(|s| {
+            s.muted = false;
+            s.silent = true;
+        });
+        show("Working silently: answers appear here as text.", Phase::Listening);
+        shot(bar(), 16, "bar-silent");
         super::bar::state(|s| *s = barlogic::State::default());
         show("كتبت مرحبا في المفكرة.", Phase::Done);
         shot(bar(), 16, "bar-done");

@@ -712,6 +712,10 @@ pub struct Settings {
     /// No colored ring around the pointer while Windolive works (on by default).
     #[serde(default)]
     pub plain_pointer: bool,
+    /// Windolive works silently: its answers are text on the bar, its voice
+    /// is not played (Settings, or the bar's speaker button).
+    #[serde(default)]
+    pub silent: bool,
     /// The welcome tour was seen (or skipped) once.
     #[serde(default)]
     pub toured: bool,
@@ -1176,6 +1180,7 @@ mod tests {
             voice: Some("Kore".into()),
             speed: Some("fast".into()),
             plain_pointer: true,
+            silent: true,
             toured: true,
             bar_at: Some((10, -20)),
         }
@@ -1187,7 +1192,7 @@ mod tests {
         assert!(back.welcomed);
         assert_eq!(back.voice.as_deref(), Some("Kore"));
         assert_eq!(back.bar_at, Some((10, -20)));
-        assert!(back.toured && back.plain_pointer);
+        assert!(back.toured && back.plain_pointer && back.silent);
         // A file from 0.4.0 (drive only) still loads.
         std::fs::write(&path, r#"{"drive":false}"#).unwrap();
         assert_eq!(

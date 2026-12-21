@@ -108,6 +108,9 @@ pub enum Button {
     /// Live: mute or unmute the microphone. Otherwise: start talking, or
     /// send what was said.
     Mic,
+    /// Answers out loud or silently (text on the bar only); the work is the
+    /// same either way.
+    Voice,
     /// Stop now, as Esc twice: lets go of every key and button at once.
     Stop,
     /// Switch to typing: ends the voice and opens the type box.
@@ -116,17 +119,19 @@ pub enum Button {
     End,
 }
 
-pub const BUTTONS: [Button; 4] = [Button::Mic, Button::Stop, Button::Type, Button::End];
+pub const BUTTONS: [Button; 5] = [Button::Mic, Button::Voice, Button::Stop, Button::Type, Button::End];
 
 impl Button {
     /// The glyph in Segoe MDL2 Assets / Segoe Fluent Icons.
-    pub fn glyph(self, muted: bool) -> char {
+    pub fn glyph(self, s: &State) -> char {
         match self {
-            Button::Mic if muted => '\u{EC54}', // MicOff
-            Button::Mic => '\u{E720}',          // Microphone
-            Button::Stop => '\u{E71A}',         // Stop
-            Button::Type => '\u{E765}',         // KeyboardClassic
-            Button::End => '\u{E711}',          // Cancel
+            Button::Mic if s.live && s.muted => '\u{EC54}', // MicOff
+            Button::Mic => '\u{E720}',                      // Microphone
+            Button::Voice if s.silent => '\u{E74F}',        // Mute
+            Button::Voice => '\u{E767}',                    // Volume
+            Button::Stop => '\u{E71A}',                     // Stop
+            Button::Type => '\u{E765}',                     // KeyboardClassic
+            Button::End => '\u{E711}',                      // Cancel
         }
     }
 
@@ -137,6 +142,8 @@ impl Button {
             Button::Mic if s.live => "Mute the microphone",
             Button::Mic if s.recording => "Send what I said",
             Button::Mic => "Talk",
+            Button::Voice if s.silent => "Answer out loud again",
+            Button::Voice => "Work silently (answers as text only)",
             Button::Stop => "Stop now (same as Esc twice)",
             Button::Type if s.live => "Switch to typing (ends the voice)",
             Button::Type => "Type a request",
@@ -158,12 +165,16 @@ pub struct State {
     pub busy: bool,
     /// Push to talk is recording.
     pub recording: bool,
+    /// Windolive answers as text only, without its voice (Settings, or the
+    /// bar's speaker button).
+    pub silent: bool,
 }
 
 /// Whether `b` does something now (a button that cannot is drawn dim).
 pub fn enabled(b: Button, s: &State) -> bool {
     match b {
         Button::Mic => s.live || s.recording || !s.busy,
+        Button::Voice => true,
         Button::Stop => s.busy || s.recording,
         Button::Type => s.live || !s.busy,
         Button::End => true,
@@ -205,11 +216,11 @@ pub struct Layout {
     /// The state dot and word.
     pub badge: Rect,
     pub text: Rect,
-    pub buttons: [(Button, Rect); 4],
+    pub buttons: [(Button, Rect); BUTTONS.len()],
 }
 
 /// The bar's size at 96 DPI (without its shadow margin).
-pub const WIDTH: i32 = 620;
+pub const WIDTH: i32 = 666;
 pub const HEIGHT: i32 = 60;
 
 /// The layout at `scale` (DPI / 96). `rtl`: Arabic, everything mirrored
@@ -235,7 +246,8 @@ pub fn layout(scale: f32, rtl: bool) -> Layout {
         w: k(118),
         h: ph,
     };
-    let first = margin + pw - pad - 4 * size - 3 * gap;
+    let n = BUTTONS.len() as i32;
+    let first = margin + pw - pad - n * size - (n - 1) * gap;
     let buttons = BUTTONS.map(|b| {
         let i = BUTTONS.iter().position(|x| *x == b).unwrap_or(0) as i32;
         (
@@ -377,7 +389,17 @@ mod tests {
         assert_eq!(Button::Mic.tip(&live), "Mute the microphone");
         let muted = State { muted: true, ..live };
         assert_eq!(Button::Mic.tip(&muted), "Unmute the microphone");
-        assert_ne!(Button::Mic.glyph(true), Button::Mic.glyph(false));
+        assert_ne!(Button::Mic.glyph(&live), Button::Mic.glyph(&muted));
+        let silent = State { silent: true, ..live };
+        assert_ne!(Button::Voice.glyph(&live), Button::Voice.glyph(&silent));
+        assert_eq!(Button::Voice.tip(&silent), "Answer out loud again");
+        assert!(enabled(
+            Button::Voice,
+            &State {
+                busy: true,
+                ..Default::default()
+            }
+        ));
         assert!(enabled(Button::End, &idle));
     }
 

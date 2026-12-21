@@ -351,6 +351,7 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
         let fill = match button {
             Button::Mic if m.state.live && m.state.muted => color::BAD.with_alpha(if hover { 150 } else { 110 }),
             Button::Mic if m.state.live || m.state.recording => color::CYAN.with_alpha(if hover { 90 } else { 55 }),
+            Button::Voice if m.state.silent => color::ACCENT.with_alpha(if hover { 120 } else { 80 }),
             Button::Stop if on => color::BAD.with_alpha(if hover { 120 } else { 70 }),
             Button::End if hover => color::BAD.with_alpha(110),
             _ if !on => Rgba(255, 255, 255, 8),
@@ -408,7 +409,7 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
     );
     for (button, r) in &l.buttons {
         let on = bar::enabled(*button, &m.state);
-        let glyph = button.glyph(m.state.live && m.state.muted).to_string();
+        let glyph = button.glyph(&m.state).to_string();
         let ink = if on {
             Rgba::rgb(240, 244, 250)
         } else {

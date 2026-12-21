@@ -46,6 +46,7 @@ pub const ID_S_LANG: i32 = 212;
 pub const ID_S_VOICE: i32 = 213;
 pub const ID_S_SPEED: i32 = 214;
 pub const ID_S_POINTER: i32 = 215;
+pub const ID_S_SILENT: i32 = 220;
 pub const ID_S_TOUR: i32 = 216;
 pub const ID_S_CMDLOG: i32 = 217;
 pub const ID_S_MODEL_NOTE: i32 = 218;
@@ -75,6 +76,7 @@ pub struct SettingsUi {
     pub speed: HWND,
     pub careful: HWND,
     pub pointer: HWND,
+    pub silent: HWND,
     pub login: HWND,
     pub mic: HWND,
     pub lang: HWND,
@@ -381,6 +383,11 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
             partners.borrow_mut().insert(n.0 as isize, s);
             (t, n, s)
         };
+        let (st, sn, silent) = toggle(
+            "Work silently",
+            "Windolive does the work without talking and writes its answers on the bar. The speaker button on the bar switches this too.",
+            ID_S_SILENT,
+        );
         let (mt, mn, mic) = toggle(
             "Allow the microphone",
             "Turns on Windows' microphone access for desktop apps.",
@@ -424,11 +431,18 @@ pub fn create(instance: HINSTANCE, version: &str) -> Result<SettingsUi, String> 
                     note: None,
                 },
             ],
-            vec![Row::Toggle {
-                title: mt,
-                note: mn,
-                switch: mic,
-            }],
+            vec![
+                Row::Toggle {
+                    title: st,
+                    note: sn,
+                    switch: silent,
+                },
+                Row::Toggle {
+                    title: mt,
+                    note: mn,
+                    switch: mic,
+                },
+            ],
         ];
         // ---- Control
         let (dt, dn, drive) = toggle(crate::app::DRIVE_TITLE, crate::app::DRIVE_NOTE, ID_S_DRIVE);
@@ -586,6 +600,7 @@ they belong to.",
             speed,
             careful,
             pointer,
+            silent,
             login,
             mic,
             lang,

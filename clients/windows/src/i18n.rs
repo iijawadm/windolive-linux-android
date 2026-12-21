@@ -670,6 +670,22 @@ const TABLE: &[(&str, &str)] = &[
     ("Type a request", "اكتب طلب"),
     ("End the conversation", "أنهِ المحادثة"),
     ("Stop the task and hide the bar", "وقّف المهمة وأخفِ الشريط"),
+    ("Work silently", "اشتغل بصمت"),
+    (
+        "Windolive does the work without talking and writes its answers on the bar.",
+        "Windolive ينفذ الشغل بدون ما يتكلم ويكتب ردوده في الشريط.",
+    ),
+    (
+        "The speaker button on the bar switches this too.",
+        "وزر السماعة في الشريط يبدّلها بعد.",
+    ),
+    (
+        "Working silently: answers appear here as text.",
+        "أشتغل بصمت: الردود تطلع هنا كتابة.",
+    ),
+    ("Answering out loud again.", "رجعت أرد بالصوت."),
+    ("Answer out loud again", "رجّع الرد بالصوت"),
+    ("Work silently (answers as text only)", "اشتغل بصمت (الرد كتابة بس)"),
     ("Hide the bar", "أخفِ الشريط"),
     ("Command log…", "سجل الأوامر…"),
     ("Welcome tour", "الجولة التعريفية"),
@@ -910,6 +926,7 @@ mod tests {
             muted,
             busy,
             recording,
+            silent: busy,
         };
         for s in [
             state(false, false, false, false),
