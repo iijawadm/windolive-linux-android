@@ -581,3 +581,38 @@ fn hooks_that_windows_drops_silently_are_noticed_and_put_back() {
         "{again:?}"
     );
 }
+
+/// The fixture's password field is painted over in Private-mode frames
+/// before they are encoded, and its Name field is not.
+#[test]
+fn the_password_field_is_painted_over_in_frames() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("windolive-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let mut cap = win::capture::WinCapture::new(Some(target)).unwrap();
+    let bounds = cap.display_bounds(1).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "windolive-fixture".into(),
+    };
+    let plan = privacy::plan_capture(&scope, bounds, &cap.windows()).unwrap();
+    let f = cap.grab(1, &plan).unwrap();
+    assert_eq!(f.owner, Some(target));
+    let found = cap.last_secrets().clone();
+    assert!(!found.incomplete, "the fixture answered UI Automation in time");
+    assert_eq!(found.rects.len(), 1, "only the password field: {found:?}");
+    let [_, _, w, h] = found.rects[0];
+    assert!(w > 0.0 && h > 0.0, "{found:?}");
+}

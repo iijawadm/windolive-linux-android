@@ -463,6 +463,49 @@ const TABLE: &[(&str, &str)] = &[
         "كلك يمين على الأيقونة واختر حدّث الحين.",
     ),
     ("The update could not start: {}", "التحديث ما بدأ: {}"),
+    ("Check for updates now", "افحص عن تحديث الحين"),
+    ("Checking for updates.", "أفحص عن تحديثات."),
+    (
+        "A new version is downloaded and checked before it is offered, which can take a few minutes.",
+        "النسخة الجديدة تتنزّل وتتفحص قبل ما أعرضها عليك، وهذا ممكن ياخذ كم دقيقة.",
+    ),
+    ("Windolive is up to date ({}).", "عندك آخر نسخة من Windolive ({})."),
+    ("Could not check for updates: {}", "ما قدرت أفحص عن تحديثات: {}"),
+    (
+        "Update checks are off on this PC (WINDOLIVE_NO_UPDATE=1).",
+        "فحص التحديثات مطفّى على هالجهاز (WINDOLIVE_NO_UPDATE=1).",
+    ),
+    (
+        "This copy of Windolive cannot check for updates.",
+        "هالنسخة من Windolive ما تقدر تفحص عن تحديثات.",
+    ),
+    (
+        "Download new versions from the releases page.",
+        "نزّل النسخ الجديدة من صفحة الإصدارات.",
+    ),
+    (
+        "Windolive {} did not start on this PC before, so it is not offered again.",
+        "Windolive {} ما اشتغل على هالجهاز قبل، فما راح أعرضه مرة ثانية.",
+    ),
+    ("Wait for the next version.", "انتظر النسخة اللي بعدها."),
+    (
+        "The downloaded update to {} changed after it was checked, so it was not installed and will be downloaded again. You are still on {}.",
+        "ملف التحديث إلى {} تغيّر بعد ما انفحص، فما ثبّته وراح يتنزّل من جديد. أنت للحين على {}.",
+    ),
+    (
+        "The update to {} did not install (code {}); you are still on {}.",
+        "التحديث إلى {} ما تثبّت (رمز {})؛ أنت للحين على {}.",
+    ),
+    (
+        "Windolive {} did not start, so it went back to {} on its own.",
+        "Windolive {} ما اشتغل، فرجع لحاله إلى {}.",
+    ),
+    ("It will not be offered again.", "وما راح ينعرض مرة ثانية."),
+    (
+        "Windolive {} did not start and going back to {} failed (code {}).",
+        "Windolive {} ما اشتغل، والرجوع إلى {} فشل (رمز {}).",
+    ),
+    ("Reinstall it from the releases page.", "ثبّته من جديد من صفحة الإصدارات."),
     ("Windolive cannot start: {}", "Windolive ما يقدر يشتغل: {}"),
 ];
 
@@ -487,6 +530,46 @@ mod tests {
             to_arabic("Brand new words. Voice is ready."),
             "Brand new words. الصوت جاهز."
         );
+    }
+
+    #[test]
+    fn update_messages_in_arabic() {
+        // Every message the update thread and the updater can show.
+        let cases = [
+            ("Check for updates now", "افحص عن تحديث الحين"),
+            (
+                "Windolive 1.0.0 is ready. Right-click the icon and choose Update now.",
+                "Windolive 1.0.0 جاهز. كلك يمين على الأيقونة واختر حدّث الحين.",
+            ),
+            (
+                "Windolive is up to date (0.9.3).",
+                "عندك آخر نسخة من Windolive (0.9.3).",
+            ),
+            (
+                "Could not check for updates: GitHub did not answer within 10 seconds.",
+                "ما قدرت أفحص عن تحديثات: GitHub did not answer within 10 seconds.",
+            ),
+            (
+                "Windolive 1.0.0 did not start, so it went back to 0.9.3 on its own. It will not be offered again.",
+                "Windolive 1.0.0 ما اشتغل، فرجع لحاله إلى 0.9.3. وما راح ينعرض مرة ثانية.",
+            ),
+            (
+                "The update to 1.0.0 did not install (code 1603); you are still on 0.9.3.",
+                "التحديث إلى 1.0.0 ما تثبّت (رمز 1603)؛ أنت للحين على 0.9.3.",
+            ),
+            (
+                "Windolive 1.0.0 did not start and going back to 0.9.3 failed (code -2). Reinstall it from the releases page.",
+                "Windolive 1.0.0 ما اشتغل، والرجوع إلى 0.9.3 فشل (رمز -2). ثبّته من جديد من صفحة الإصدارات.",
+            ),
+            (
+                "The downloaded update to 1.0.0 changed after it was checked, so it was not installed and will be downloaded again. You are still on 0.9.3.",
+                "ملف التحديث إلى 1.0.0 تغيّر بعد ما انفحص، فما ثبّته وراح يتنزّل من جديد. أنت للحين على 0.9.3.",
+            ),
+            ("Updated to Windolive 1.0.0.", "تحدّث إلى Windolive 1.0.0."),
+        ];
+        for (en, ar) in cases {
+            assert_eq!(to_arabic(en), ar, "{en}");
+        }
     }
 
     #[test]

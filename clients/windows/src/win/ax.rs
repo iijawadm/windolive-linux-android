@@ -132,6 +132,10 @@ impl WinAx {
                 ],
                 ..Default::default()
             };
+            // A field that names itself a secret counts as one even when its
+            // app leaves IsPassword unset: never read, never listed.
+            out.is_password = uia::is_secret(&out);
+            let is_password = out.is_password;
             self.store.push(e.clone());
             if uia::reads_value(control_type, is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)

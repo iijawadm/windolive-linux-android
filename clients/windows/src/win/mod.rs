@@ -10,6 +10,7 @@ pub mod jpeg;
 pub mod launch;
 pub mod monitor;
 pub mod probe;
+pub mod secrets;
 pub mod store;
 pub mod teach;
 pub mod update;
