@@ -326,6 +326,24 @@ pub fn right_to_left(text: &str) -> bool {
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// `s` with a line break where the next word would pass `width`, between
+/// words only. The space before a break stays, so breaking it again for
+/// another width starts from the same words.
+pub fn break_lines(s: &str, width: i32, width_of: impl Fn(&str) -> i32) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in s.split_whitespace() {
+        let fits = lines
+            .last()
+            .map(|line| format!("{line} {word}"))
+            .filter(|line| width_of(line) <= width);
+        match (fits, lines.last_mut()) {
+            (Some(line), Some(last)) => *last = line,
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join(" \r\n")
+}
+
 /// Whether `text` is drawn right to left: Arabic first, or any Arabic in it
 /// while the app speaks Arabic ("Windolive هلا فيك" is an Arabic line).
 pub fn reads_right_to_left(text: &str, arabic_ui: bool) -> bool {
@@ -1719,6 +1737,18 @@ mod tests {
         assert!(!digital_silence(&[0, 0, 1, 0]));
         assert!(!digital_silence(&[]));
     }
+    #[test]
+    fn a_long_note_breaks_between_words_and_can_be_broken_again() {
+        let count = |t: &str| t.chars().count() as i32;
+        let note = "ويكتب ردوده في الشريط";
+        let once = break_lines(note, 15, count);
+        assert_eq!(once, "ويكتب ردوده في \r\nالشريط");
+        assert_eq!(break_lines(&once, 10, count), "ويكتب \r\nردوده في \r\nالشريط");
+        assert_eq!(break_lines(&once, 99, count), note);
+        assert_eq!(break_lines("a verylongword b", 4, count), "a \r\nverylongword \r\nb");
+        assert_eq!(break_lines("", 4, count), "");
+    }
+
     #[test]
     fn the_split_brain_upgrade_moves_only_the_old_default() {
         let mut old = Settings {

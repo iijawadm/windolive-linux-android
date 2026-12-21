@@ -55,6 +55,13 @@ on one side and not here fails the tests.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
+- Full screen: `ax.result` holds the controls of the app in front and the id
+  of that table (`table`). An element line (`press #N`) carries the id back;
+  the client refuses it with `stale_target` once another app is in front or
+  the element moved, changed or went away.
+- `input.text.append.wrong` says the request before was done wrong: the brain
+  stops what runs and does not run that phrase the same way again. With an
+  empty text nothing else starts.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.

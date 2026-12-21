@@ -1613,6 +1613,8 @@ class Session(FastSession):
                     raise instant.InstantError("No screen frame yet: Windolive needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
+                if run is not None:
+                    b.gate.asked_for = frozenset(lines)
                 await b.raw(lines)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and len(b.timings) >= len(lines)

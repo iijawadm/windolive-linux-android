@@ -39,6 +39,11 @@ The only exception is an anonymous version count, off until you say yes
   `WINDOLIVE_NO_COUNT=1` turns it off for the whole PC. Code:
   `src/windolive/count.py`, `.github/workflows/count.yml`.
 - **Local files.** Timing logs and task history stay on your computer.
+- **"It got me wrong" list.** Pressing that button on the control bar keeps
+  the request and the steps it ran, as text, in
+  `%LOCALAPPDATA%\Windolive\missed.txt` (the last 50). What was typed into
+  other apps is replaced by its length, and no picture is kept. It is never
+  sent: the icon's menu copies it for you to share if you want, or deletes it.
 - **Provider policies.** Data you send to a model provider is handled under
   that provider's own privacy policy.
 - **Uninstall.** Remove WINDOLIVE from Settings > Apps > Installed apps. Your

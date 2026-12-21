@@ -167,6 +167,16 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 
 **Fast commands.** The jobs most people ask for (show the desktop, volume up or down, mute, a screenshot, open YouTube, WhatsApp, Settings or Downloads, search Google or YouTube, close or switch a window, copy and paste...) run at once, with no model call: the brain recognizes them on your PC in Arabic (Saudi, Gulf, Egyptian, Levantine, standard) and English, from a built-in phrase set (`src/windolive/fast`). A request that is not clearly one of them (two jobs, a question, a "don't", an app it does not know, a phrase two commands fit) goes to the planner as before. They run through the same safety gate and mode as any other step. With Memory on, a request the planner did with only open-and-shortcut steps becomes fast next time, and saying "لا، غلط" / "no, that's wrong" right after a fast command sends that request to the planner from then on. Check a phrase with `windolive fast test "ورني سطح المكتب"`; `windolive fast list` and `windolive fast forget` show and clear what it learned.
 
+**It does what you said, by name.**
+
+- **Anything installed opens by its name**, also what is pinned to the taskbar or Start ("افتح كلاود كود اللي في الشريط"), and any window is minimized, maximized, closed, snapped or brought back by its name. Windows does these itself; no icon is hunted on the screen. Each one is checked, and a job that did not happen is never called done.
+- **Several jobs in one sentence** ("ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ") run in order, and **"صغّرها" / "minimize it"** is about the window of the last command, also in your next request.
+- **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
+- **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
+- **"تراجع" / "undo"** right after a command takes it back where Windows can.
+- **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy the list or delete it.
+- **How accurate?** `python tests/command_accuracy.py` runs about 600 everyday phrases (Saudi, Egyptian, Levantine, standard Arabic, English) and prints how many ran the right command and how many ran a wrong one. CI runs it on every change.
+
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
 
 ## Use any model
@@ -195,6 +205,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 press #N            type #N "text"      focus #N             (UI Automation element N)
 open "Notepad"      say "short reply"   done "summary"
+window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop
 point X Y ["label"] circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H   (Guide mode)
 ```
 
@@ -267,6 +278,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Memory of your preferences and of what worked before, in a file you can read and edit (0.8.0)
 - [x] Learn a task by watching you do it once (0.8.0)
 - [x] Speech-to-text on your own PC for push to talk (Whisper, when your key has no speech of its own)
+- [x] Commands by name: installed apps, windows, follow-ups, several jobs at once, asking when several things fit, and an accuracy figure for every version (0.9.7)
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
@@ -285,6 +297,11 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **يحدّث نفسه بأمان:** ما ينزّل نسخة جديدة إلا إذا كانت موقّعة بمفتاح WINDOLIVE، ويحتفظ بنسخة موقّعة من نسختك الحالية، ويثبّت بضغطة وحدة. وإذا النسخة الجديدة ما اشتغلت يرجع للقديمة لحاله.
 - **أوامر سريعة:** الأشياء اللي يطلبها أغلب الناس ("ورّيني سطح المكتب"، "ارفع الصوت"، "اكتم الصوت"، "خذ سكرين شوت"، "افتح اليوتيوب"، "افتح الواتس"، "ابحث عن ... في يوتيوب"، "سكّر النافذة"...) تنفذ فوراً بدون ما ينتظر النموذج، ويفهمها باللهجة السعودية والخليجية والمصرية والشامية والفصحى والإنجليزي. إذا الطلب مو واضح أنه أمر واحد (مهمتين، سؤال، "لا تسوي"، برنامج ما يعرفه) يعطيه للنموذج مثل قبل.
 - **يتعلّم من استخدامك:** الطلب اللي ينفذه النموذج صح بخطوات بسيطة (فتح برنامج أو رابط أو اختصار) يصير سريع المرة الجاية. وإذا نفّذ أمر سريع غلط قل له "لا غلط" على طول، وما يعيده بنفس الطريقة أبداً.
+- **ينفذ اللي قلته بالاسم:** يفتح أي برنامج مثبت أو في الشريط باسمه ("افتح كلاود كود اللي في الشريط")، ويصغّر ويكبّر ويسكّر أي نافذة باسمها، ويتأكد إن الأمر صار فعلاً.
+- **يفهم الكلام المتتابع:** "افتح التنزيلات" وبعدها "صغّرها"، أو كل شي في جملة وحدة: "ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ".
+- **يسألك إذا فيه أكثر من خيار:** لو عندك أكثر من بروفايل في كروم يسألك أي واحد. قل "دايم الشغل" وما يسألك مرة ثانية.
+- **تعلّمه بجملة:** "إذا قلت الشغل افتح كروم وجيميل".
+- **"تراجع"** ترجّع آخر أمر، وزر **"ما فهمني"** في الشريط يحفظ الأمر اللي غلط فيه على جهازك بس، وتقدر تنسخه أو تحذفه.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.

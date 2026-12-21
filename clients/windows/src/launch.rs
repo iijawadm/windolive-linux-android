@@ -1054,8 +1054,8 @@ mod tests {
             assert_eq!(file_search(no), None, "{no}");
         }
         assert_eq!(
-            search_link(r"C:\Users\a b", "cv&crumb=location:x"),
-            "search-ms:query=cv%26crumb%3Dlocation%3Ax&crumb=location:C%3A%5CUsers%5Ca%20b"
+            search_link(r"D:\My files", "cv&crumb=location:x"),
+            "search-ms:query=cv%26crumb%3Dlocation%3Ax&crumb=location:D%3A%5CMy%20files"
         );
     }
 

@@ -2365,7 +2365,9 @@ fn show_settings() {
         // SAFETY: windows of this thread.
         unsafe {
             let _ = ShowWindow(s.window, SW_SHOW);
-            let _ = SetForegroundWindow(s.window);
+            // Started from the Start menu, Windows may leave it behind the
+            // window that was in front.
+            let _ = super::window::switch_to(s.window);
             if look::current_page() == 0 {
                 let _ = SetFocus(Some(s.key));
             }

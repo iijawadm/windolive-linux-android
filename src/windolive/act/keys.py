@@ -224,8 +224,9 @@ def normalize_key(name: str, *, spellings: bool = True) -> str | None:
         return "forwarddelete"
     k = ALIASES.get(k, k)
     if spellings and k not in KEY_CODES and k not in MEDIA_KEYS:
-        k = "".join(c for c in k if c not in " _-")
-        k = SPELLINGS.get(k) or ALIASES.get(k, k)
+        joined = "".join(c for c in k if c not in " _-")
+        if len(joined) > 1:  # "-;" is a slip, not the semicolon key
+            k = SPELLINGS.get(joined) or ALIASES.get(joined, joined)
     return k if k in KEY_CODES or k in MEDIA_KEYS else None
 
 

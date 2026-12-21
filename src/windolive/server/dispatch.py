@@ -18,7 +18,7 @@ from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety import plain
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, presses_return
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, presses_return, window_closes
 from ..tasks.routines import Recording
 
 
@@ -145,6 +145,8 @@ class WireGate(SafetyGate):
         )
 
         self.unanswered = False  # the last question ran out of time
+        # The lines a fast command runs: the request itself said them.
+        self.asked_for: frozenset[str] = frozenset()
         self.held = session.held
         self.line = session.typed_line
 
@@ -212,6 +214,14 @@ class WireGate(SafetyGate):
         self.unanswered = approved is None
         await s.label("Working")
         return approved is True
+
+    def _ordered_verdict(self, cmd, v):
+        v = super()._ordered_verdict(cmd, v)
+        if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.asked_for:
+            # "Close Chrome" is the yes. The window is asked to close as its X
+            # does (never killed), so an app with unsaved work still asks.
+            return Verdict("allow", "the user asked to close it", v.risk, v.decision_ms, v.backend)
+        return v
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
