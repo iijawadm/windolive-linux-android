@@ -1386,6 +1386,7 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
+            super::monitor::stop_used_up();
             super::bar::state(|s| {
                 s.busy = false;
                 s.live = false;

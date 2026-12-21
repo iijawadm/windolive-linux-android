@@ -62,11 +62,16 @@ pub fn close() {
 /// Counted as the user's input too, so typing in progress stops at once.
 static STOP_ONCE: AtomicBool = AtomicBool::new(false);
 
-/// Stop the running task as Esc twice does. Safe from any thread. A stop
-/// asked while no task runs is dropped when the next one starts.
+/// Stop the running task as Esc twice does. Safe from any thread; kept
+/// until the task's monitor sees it, even one that has not started yet.
 pub fn stop_task() {
     STOP_ONCE.store(true, Ordering::SeqCst);
     USER_INPUT.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The task ended: a stop it never used must not stop the next one.
+pub fn stop_used_up() {
+    STOP_ONCE.store(false, Ordering::SeqCst);
 }
 
 pub fn closing() -> bool {
@@ -257,7 +262,6 @@ impl Monitor {
             *w = hooks::HookWatch::default();
         }
         MISSED.store(false, Ordering::SeqCst);
-        STOP_ONCE.store(false, Ordering::SeqCst);
         Ok(Monitor { rx, thread })
     }
 
