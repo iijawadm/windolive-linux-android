@@ -234,7 +234,7 @@ Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
 WINDOLIVE has no account and no tracking. Your screen, your text and your keys go only to the AI company you picked (or nowhere, with a local model). Full policy: [PRIVACY.md](PRIVACY.md).
 
-**Anonymous version count (optional, off until you say yes).** So the project can see how many people run each version and whether updates reach them, Settings has a box *"Count me anonymously"* (people who set WINDOLIVE up before it existed are asked once). With it ticked, once a day the app downloads one tiny file from this repository's public [`count` release](https://github.com/mustafabushra/WINDOLIVE/releases/tag/count), named after its version:
+**Anonymous version count (optional, off until you say yes).** So the project can see how many people run each version and whether updates reach them, Settings has a box *"Count me anonymously"*, off by default and never asked about in a pop-up. With it ticked, once a day the app downloads one tiny file from this repository's public [`count` release](https://github.com/mustafabushra/WINDOLIVE/releases/tag/count), named after its version:
 
 ```
 https://github.com/mustafabushra/WINDOLIVE/releases/download/count/v-1.0.0.txt
