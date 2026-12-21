@@ -410,8 +410,11 @@ class LiveAgent:
         speak: bool = False,
         memory: Memory | None = None,
         smart: bool = False,
+        pace: str = "",
     ):
         self.s = session
+        # Said at the end of the prompt: how fast to talk (the app's Settings).
+        self.pace = pace
         self.smart = smart
         self.memory = memory
         # Act lines that ran, as written (@"targets", no coordinates): what
@@ -475,6 +478,7 @@ class LiveAgent:
                 prompt += self.memory.prompt_block()
             except Exception as exc:  # a broken memory file never stops Live
                 print(f"live memory: not read ({type(exc).__name__})", file=sys.stderr, flush=True)
+        prompt += self.pace
         await self.backend.connect(prompt, SMART_TOOLS if self.smart else TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [

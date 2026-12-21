@@ -38,6 +38,12 @@ pub fn tr(en: &str) -> String {
     if arabic() { to_arabic(en) } else { en.to_string() }
 }
 
+/// `en` in Arabic when `arabic`, else as it is (for code that is told the
+/// language instead of reading the app's).
+pub fn tr_if(arabic: bool, en: &str) -> String {
+    if arabic { to_arabic(en) } else { en.to_string() }
+}
+
 /// `en` in Arabic, as far as the table goes.
 pub fn to_arabic(en: &str) -> String {
     if let Some(ar) = lookup(en.trim()) {

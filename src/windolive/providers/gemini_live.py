@@ -83,6 +83,8 @@ class LiveSessionConfig:
     media_resolution: str | None = None
     thinking_level: str | None = None
     proactive_video: bool = False
+    # A prebuilt voice ("Kore", "Puck", ...); None = the model's default.
+    voice_name: str | None = None
     max_reconnects: int = 3
     recv_timeout_s: float = DEFAULT_RECV_TIMEOUT_S
 
@@ -111,6 +113,8 @@ def build_setup_message(
         gen_cfg["mediaResolution"] = cfg.media_resolution
     if cfg.thinking_level:
         gen_cfg["thinkingConfig"] = {"thinkingLevel": cfg.thinking_level}
+    if cfg.voice_name:
+        gen_cfg["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": cfg.voice_name}}}
 
     setup: dict[str, Any] = {
         "model": model_resource,

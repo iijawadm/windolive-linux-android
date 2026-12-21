@@ -84,15 +84,9 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: true,
         url: "https://aistudio.google.com/apikey",
         models: &[
-            (
-                "gemini:gemini-4-carbon",
-                "Gemini 4 Carbon (recommended: plans the big jobs; Live does the quick ones)",
-            ),
-            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash (faster, less careful)"),
-            (
-                "gemini:gemini-3.5-flash-lite",
-                "Gemini 3.5 Flash-Lite (fastest, cheapest, makes more mistakes)",
-            ),
+            ("gemini:gemini-4-carbon", "Gemini 4 Carbon (recommended)"),
+            ("gemini:gemini-3.8-flash", "Gemini 3.8 Flash"),
+            ("gemini:gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
         ],
     },
     Provider {
@@ -108,14 +102,8 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: false,
         url: "https://openrouter.ai/keys",
         models: &[
-            (
-                "openrouter:anthropic/claude-sonnet-5.5",
-                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
-            ),
-            (
-                "openrouter:anthropic/claude-haiku-5.5",
-                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
-            ),
+            ("openrouter:anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 (recommended)"),
+            ("openrouter:anthropic/claude-haiku-5.5", "Claude Haiku 5.5"),
             ("openrouter:google/gemini-3.8-flash", "Gemini 3.8 Flash"),
         ],
     },
@@ -125,14 +113,8 @@ pub const PROVIDERS: [Provider; 5] = [
         voice: false,
         url: "https://console.anthropic.com/settings/keys",
         models: &[
-            (
-                "anthropic:claude-sonnet-5-5",
-                "Claude Sonnet 5.5 (recommended: sees the screen best, fewest mistakes)",
-            ),
-            (
-                "anthropic:claude-haiku-5-5",
-                "Claude Haiku 5.5 (faster and cheaper, guesses more)",
-            ),
+            ("anthropic:claude-sonnet-5-5", "Claude Sonnet 5.5 (recommended)"),
+            ("anthropic:claude-haiku-5-5", "Claude Haiku 5.5"),
         ],
     },
     Provider {
@@ -143,6 +125,78 @@ pub const PROVIDERS: [Provider; 5] = [
         models: &[("deepseek:deepseek-flash", "DeepSeek Flash (recommended)")],
     },
 ];
+
+/// Settings' line under the model box: what the chosen model is good at.
+/// The box itself holds only the model's name, so it is never cut off.
+pub fn model_note(spec: &str) -> &'static str {
+    match spec {
+        "gemini:gemini-4-carbon" => "Plans the big jobs carefully; Live does the quick ones.",
+        "gemini:gemini-3.8-flash" => "Faster, less careful.",
+        "gemini:gemini-3.5-flash-lite" => "Fastest and cheapest, makes more mistakes.",
+        "openai:gpt-6-luna" => "OpenAI's model for seeing the screen and acting.",
+        "openrouter:anthropic/claude-sonnet-5.5" | "anthropic:claude-sonnet-5-5" => {
+            "Sees the screen best, fewest mistakes."
+        }
+        "openrouter:anthropic/claude-haiku-5.5" | "anthropic:claude-haiku-5-5" => "Faster and cheaper, guesses more.",
+        "openrouter:google/gemini-3.8-flash" => "Google's fast model, through OpenRouter.",
+        "deepseek:deepseek-flash" => "DeepSeek's fast model.",
+        _ => "",
+    }
+}
+
+/// The voices Windolive can answer in, for the live model a key allows
+/// (`live_provider`): (saved value, label). Empty: no live model.
+pub fn voices(env: &dyn Fn(&str) -> Option<String>) -> &'static [(&'static str, &'static str)] {
+    match live_provider(env) {
+        Some(None) => &GEMINI_VOICES,
+        Some(Some(_)) => &OPENAI_VOICES,
+        None => &[],
+    }
+}
+
+/// Gemini Live's prebuilt voices (the first entry: the model's own default).
+pub const GEMINI_VOICES: [(&str, &str); 9] = [
+    ("", "Default voice"),
+    ("Kore", "Kore (firm, clear)"),
+    ("Puck", "Puck (upbeat)"),
+    ("Charon", "Charon (calm, informative)"),
+    ("Aoede", "Aoede (light, breezy)"),
+    ("Fenrir", "Fenrir (lively)"),
+    ("Leda", "Leda (young)"),
+    ("Orus", "Orus (firm, deep)"),
+    ("Zephyr", "Zephyr (bright)"),
+];
+
+/// OpenAI Realtime's voices.
+pub const OPENAI_VOICES: [(&str, &str); 7] = [
+    ("", "Default voice"),
+    ("marin", "Marin (natural)"),
+    ("cedar", "Cedar (warm, deep)"),
+    ("coral", "Coral (friendly)"),
+    ("sage", "Sage (calm)"),
+    ("verse", "Verse (expressive)"),
+    ("ash", "Ash (clear)"),
+];
+
+/// How fast Windolive talks: (saved value, label).
+pub const SPEEDS: [(&str, &str); 3] = [("slow", "Slower"), ("normal", "Normal"), ("fast", "Faster")];
+
+/// The brain's settings for Windolive's voice: the voice chosen in Settings
+/// when it belongs to the live model the keys allow, and the speaking speed.
+pub fn live_style(settings: &Settings, env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(v) = settings.voice.as_deref().filter(|v| !v.is_empty())
+        && voices(env).iter().any(|(id, _)| *id == v)
+    {
+        out.push(("WINDOLIVE_LIVE_VOICE".to_string(), v.to_string()));
+    }
+    if let Some(s) = settings.speed.as_deref().filter(|s| *s != "normal")
+        && SPEEDS.iter().any(|(id, _)| *id == s)
+    {
+        out.push(("WINDOLIVE_LIVE_SPEED".to_string(), s.to_string()));
+    }
+    out
+}
 
 /// The models tried after `spec` when it is gone, rate-limited or busy: the
 /// other models of its company, strongest first (`WINDOLIVE_PROVIDER_FALLBACKS`).
@@ -608,6 +662,21 @@ pub struct Settings {
     /// The app's language ([`crate::i18n::LANGUAGES`]); None: as Windows.
     #[serde(default)]
     pub lang: Option<String>,
+    /// Windolive's voice in Live ([`voices`]); None or "": the model's own.
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// How fast it talks ([`SPEEDS`]); None: normal.
+    #[serde(default)]
+    pub speed: Option<String>,
+    /// No colored ring around the pointer while Windolive works (on by default).
+    #[serde(default)]
+    pub plain_pointer: bool,
+    /// The welcome tour was seen (or skipped) once.
+    #[serde(default)]
+    pub toured: bool,
+    /// Where the person dragged the control bar (screen pixels).
+    #[serde(default)]
+    pub bar_at: Option<(i32, i32)>,
 }
 
 /// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
@@ -1054,6 +1123,11 @@ mod tests {
             careful: true,
             split_brain: true,
             lang: Some("ar".into()),
+            voice: Some("Kore".into()),
+            speed: Some("fast".into()),
+            plain_pointer: true,
+            toured: true,
+            bar_at: Some((10, -20)),
         }
         .save(&path)
         .unwrap();
@@ -1061,6 +1135,9 @@ mod tests {
         assert_eq!(back.drive, Some(true));
         assert_eq!(back.hotkey.as_deref(), Some("F9"));
         assert!(back.welcomed);
+        assert_eq!(back.voice.as_deref(), Some("Kore"));
+        assert_eq!(back.bar_at, Some((10, -20)));
+        assert!(back.toured && back.plain_pointer);
         // A file from 0.4.0 (drive only) still loads.
         std::fs::write(&path, r#"{"drive":false}"#).unwrap();
         assert_eq!(
@@ -1184,6 +1261,45 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn model_names_are_short_and_every_model_has_a_note() {
+        for p in PROVIDERS {
+            for (spec, name) in p.models {
+                assert!(name.len() <= 34, "{name} is too long for the model box");
+                assert!(!model_note(spec).is_empty(), "{spec} has no note");
+            }
+        }
+    }
+
+    #[test]
+    fn voice_and_speed_go_to_the_brain() {
+        let gemini = env(&[("GEMINI_API_KEY", "AIza-x")]);
+        let openai = env(&[("OPENAI_API_KEY", "sk-x")]);
+        let claude = env(&[("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        assert_eq!(voices(&gemini)[1].0, "Kore");
+        assert_eq!(voices(&openai)[1].0, "marin");
+        assert!(voices(&claude).is_empty(), "no live model, no voice to pick");
+        let s = Settings {
+            voice: Some("Kore".into()),
+            speed: Some("fast".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            live_style(&s, &gemini),
+            vec![
+                ("WINDOLIVE_LIVE_VOICE".to_string(), "Kore".to_string()),
+                ("WINDOLIVE_LIVE_SPEED".to_string(), "fast".to_string())
+            ]
+        );
+        // A Gemini voice saved, then only an OpenAI key: the voice is left out.
+        assert_eq!(live_style(&s, &openai).len(), 1);
+        let normal = Settings {
+            speed: Some("normal".into()),
+            ..Default::default()
+        };
+        assert!(live_style(&normal, &gemini).is_empty());
     }
 
     #[test]
