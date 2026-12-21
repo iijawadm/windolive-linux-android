@@ -116,7 +116,7 @@ def _reported_name(name: str) -> str:
     k = name.strip().lower()
     if k.startswith("mouse"):
         return "mouse"
-    return _unside(normalize_key(k) or k)
+    return _unside(normalize_key(k, spellings=False) or k)
 
 
 CONFIRM_S = 60  # how long a question waits for its answer; then it is a no

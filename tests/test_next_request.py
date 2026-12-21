@@ -2,7 +2,6 @@
 "undo", a correction and the answer to a question still reach the last one."""
 
 import asyncio
-import json
 
 from brain_host import as_brain_host
 from test_fast_flow import PROFILES, PC

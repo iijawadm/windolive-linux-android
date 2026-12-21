@@ -264,6 +264,39 @@ const CONTROLS: [&str; 13] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
+/// The windows of one app, front one first, without the controls another of
+/// its windows covers: a folder behind a folder has the same buttons, and a
+/// press must land on the one the user sees. A window with nothing to press
+/// (a shadow, an invisible helper) covers nothing.
+pub fn uncovered(windows: Vec<AxNode>) -> Vec<AxNode> {
+    fn has_control(n: &AxNode) -> bool {
+        CONTROLS.contains(&n.role.as_str()) || n.children.iter().any(has_control)
+    }
+    fn prune(n: &mut AxNode, above: &[[i64; 4]]) {
+        n.children.retain(|c| {
+            let (cx, cy) = (c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2);
+            let covered = above
+                .iter()
+                .any(|r| cx >= r[0] && cy >= r[1] && cx < r[0] + r[2] && cy < r[1] + r[3]);
+            // A group whose middle is covered may still show at its edges.
+            !covered || !c.children.is_empty()
+        });
+        for c in &mut n.children {
+            prune(c, above);
+        }
+    }
+    let mut above: Vec<[i64; 4]> = Vec::new();
+    let mut out = Vec::new();
+    for mut w in windows {
+        prune(&mut w, &above);
+        if has_control(&w) {
+            above.push(w.rect);
+        }
+        out.push(w);
+    }
+    out
+}
+
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and

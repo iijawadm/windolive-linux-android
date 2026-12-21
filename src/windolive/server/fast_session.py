@@ -64,13 +64,16 @@ class FastSession:
         only, and only while it is still about the last request."""
         if not self.fast_windows():
             return None
-        marks = {k: getattr(self, k) for k in ("last_fast", "fast_done", "fast_target", "open_question")}
+        marks = {k: getattr(self, k) for k in ("last_fast", "fast_done", "fast_target", "open_question", "switch_told")}
         phrases = self._fast_phrases
         return {
             "t0": self.clock.t0_mono,
             "mode": self.mode,
             "marks": {k: v for k, v in marks.items() if v is not None},
             "choice": self.fast_choice,
+            # A model that is over its limit is not asked again by each new
+            # request: the one that took over goes on (providers/fallback.py).
+            "planners": dict(self._planners),
             # Memory is off: what was taught lives as long as the app runs.
             "phrases": phrases if phrases is not None and phrases.path is None else None,
         }
@@ -79,6 +82,7 @@ class FastSession:
         """`short`: hand_over() of the app's last session."""
         if not short or not self.fast_windows():
             return
+        self._planners.update(short["planners"])
         if short["phrases"] is not None and self.fast_phrases().path is None:
             self._fast_phrases = short["phrases"]
         if short["mode"] != self.mode or self.clock.now() + self.clock.t0_mono < short["t0"]:
@@ -195,7 +199,12 @@ class FastSession:
         if not fast.undo.asked(text, self.clock.now() - t) or (back := fast.undo.reverse(lines)) is None:
             return None
         return fast.Plan(
-            back, "تراجع" if arabic(text) else "undo", kind="undo", id="undo", key=fast.key_of(text), clears_target=False
+            back,
+            "تراجع" if arabic(text) else "undo",
+            kind="undo",
+            id="undo",
+            key=fast.key_of(text),
+            clears_target=False,
         )
 
     # ----------------------------------------------------------- the choice

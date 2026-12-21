@@ -151,8 +151,13 @@ ALIASES: dict[str, str] = {
     "backtick": "`",
     "grave": "`",
     "plus": "+",
-    # What models write for the same keys. An unknown key drops its line and
-    # the rest of the turn, so every usual spelling is known here.
+}
+
+# What models write for the same keys. An unknown key drops its line and the
+# rest of the turn, so every usual spelling is known. Apart from ALIASES: the
+# names a client reports for held keys (server/dispatch.py) go through those
+# alone, as they do in the Rust gate.
+SPELLINGS: dict[str, str] = {
     "windows": "cmd",
     "winkey": "cmd",
     "windowskey": "cmd",
@@ -205,8 +210,9 @@ MODIFIER_FLAGS: dict[str, int] = {
 MODIFIERS = frozenset(MODIFIER_FLAGS)
 
 
-def normalize_key(name: str) -> str | None:
-    """Return the canonical key name, or None if unknown."""
+def normalize_key(name: str, *, spellings: bool = True) -> str | None:
+    """Return the canonical key name, or None if unknown. `spellings`: also
+    what a model may write for the key (volume_up, Print Screen, ArrowUp)."""
     k = name.strip().lower()
     if not k:
         return None
@@ -217,10 +223,9 @@ def normalize_key(name: str) -> str | None:
     if sys.platform == "win32" and k == "delete":
         return "forwarddelete"
     k = ALIASES.get(k, k)
-    if k not in KEY_CODES and k not in MEDIA_KEYS:
-        # volume_up, Print Screen, page-down, ArrowUp: one key, many spellings.
+    if spellings and k not in KEY_CODES and k not in MEDIA_KEYS:
         k = "".join(c for c in k if c not in " _-")
-        k = ALIASES.get(k, k)
+        k = SPELLINGS.get(k) or ALIASES.get(k, k)
     return k if k in KEY_CODES or k in MEDIA_KEYS else None
 
 

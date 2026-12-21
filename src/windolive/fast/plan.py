@@ -564,9 +564,7 @@ _JOIN = re.compile(
     re.I,
 )
 _GLUED = re.compile(r"(?:^|\s+)و(?=[^\W\d_]{2,})")
-_JOB_VERBS = (
-    frozenset(_VERBS) | catalog.OPEN_VERBS | _PUT | _SORT | catalog.SEARCH_VERBS | _f("خذ خد خود اخذ صور take")
-)
+_JOB_VERBS = frozenset(_VERBS) | catalog.OPEN_VERBS | _PUT | _SORT | catalog.SEARCH_VERBS | _f("خذ خد خود اخذ صور take")
 
 
 def parts(text: str) -> list[str]:

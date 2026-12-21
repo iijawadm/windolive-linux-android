@@ -52,6 +52,8 @@ def _reverse(line: str) -> str | None:
         return f"press {back}" if back else None
     if verb == "window":
         name, action = str(p.args["text"]), p.args["action"]
+        if action == "desktop":
+            return "window restore_all"
         if action == "close":
             return f"open {quote(name)}" if name else None
         back = _WINDOW.get(action)

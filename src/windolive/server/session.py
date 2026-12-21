@@ -40,9 +40,9 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
-from ..elements import ElementStore
+from ..elements import ElementStore, FrontElements
 from ..types import Frame
-from .fast_session import FastRun, FastSession
+from .fast_session import FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -272,6 +272,23 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+SWITCH_AGAIN_S = 30 * 60.0  # a second word about the same switched model waits this long
+
+
+def switch_text(failed: str, now: str, why: str, in_arabic: bool) -> str:
+    """What the user reads when another model took over their job."""
+    failed, now = failed.rpartition(":")[2], now.rpartition(":")[2]
+    if in_arabic:
+        what = {
+            "gone": f"الموديل {failed} ما عاد موجود عند شركته",
+            "limit": f"الموديل {failed} وصل حد الاستخدام",
+        }.get(why, f"الموديل {failed} مشغول الحين")
+        return f"{what}، فكمّلت بموديل {now}. ممكن تكون الدقة أقل. تقدر تغيّر الموديل من الإعدادات."
+    what = {
+        "gone": f"{failed} no longer exists at its company",
+        "limit": f"{failed} reached its usage limit",
+    }.get(why, f"{failed} is busy right now")
+    return f"{what}, so I went on with {now}. It may be less accurate. You can change the model in Settings."
 
 
 class Session(FastSession):
@@ -422,6 +439,7 @@ class Session(FastSession):
         self.fast_runs: dict[int, FastRun] = {}
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
+        self.switch_told = None  # (brain clock,): when the user was told another model took over
         self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
         self.fast_target = None  # (brain clock, Target): what "it" is in the next request
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -507,13 +525,24 @@ class Session(FastSession):
         """The planner for `spec`; one with backups is built once per session."""
         from ..providers.fallback import FallbackProvider
 
-        cached = self._planners.get(spec)
-        if cached is not None:
-            return cached
-        p = get_provider(spec, self.cfg)
-        if isinstance(p, FallbackProvider):
+        p = self._planners.get(spec)
+        if p is None:
+            p = get_provider(spec, self.cfg)
+            if not isinstance(p, FallbackProvider):
+                return p
             self._planners[spec] = p
+        p.on_switch = self.tell_switch
         return p
+
+    async def tell_switch(self, failed, now, why):
+        """The chosen model stopped answering and another took over: say so
+        on screen, once in a while, in the language of the request."""
+        t = self.clock.now()
+        if self.switch_told is not None and 0 <= t - self.switch_told[0] < SWITCH_AGAIN_S:
+            return
+        self.switch_told = (t,)
+        brain = self.planning
+        await self.emit("say", text=switch_text(failed, now, why, arabic(getattr(brain, "task", "") or "")))
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -1071,6 +1100,19 @@ class Session(FastSession):
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def planner_elements(self, planning):
+        """Where the planner reads the app's controls: the tables a client
+        bound to one app pushes, or, with the whole screen shared, the app in
+        front, asked for when a turn starts. A fast command or a Live batch
+        names what it does itself, so it never waits for one."""
+        if self.local:
+            return None
+        if self.target_app:
+            return self.elements
+        if planning and "ax.query" in self.capabilities:
+            return FrontElements(self.ax_reply)
+        return None
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -1095,7 +1137,7 @@ class Session(FastSession):
             gate=WireGate(self, decision),
             printer=planner_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.planner_elements(planning),
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1814,11 +1856,17 @@ class Session(FastSession):
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
+    async def ax_reply(self, timeout=2.0):
+        """The client's `ax.result`: the elements of the target app, or of the
+        app in front without one. None when it did not answer in time."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", timeout, query_id=key)
+        return reply if isinstance(reply, dict) else None
+
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
-        key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.ax_reply()
         if not reply:
             return None
         wins = reply.get("windows")

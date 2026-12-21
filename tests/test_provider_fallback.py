@@ -124,7 +124,7 @@ def test_the_session_keeps_its_planner_so_a_failed_model_stays_switched_off(monk
         return FallbackProvider(spec, ["b", "c"], stubs.__getitem__)
 
     monkeypatch.setattr(sess, "get_provider", fake_get_provider)
-    me = SimpleNamespace(_planners={}, cfg=None)
+    me = SimpleNamespace(_planners={}, cfg=None, tell_switch=None)
     first = sess.Session.planner_provider(me, "a")
     assert run(first) == ["from c"]
     again = sess.Session.planner_provider(me, "a")
@@ -142,7 +142,7 @@ def test_a_planner_without_backups_is_built_per_task(monkeypatch):
 
     built = []
     monkeypatch.setattr(sess, "get_provider", lambda spec, cfg: built.append(spec) or Stub(spec))
-    me = SimpleNamespace(_planners={}, cfg=None)
+    me = SimpleNamespace(_planners={}, cfg=None, tell_switch=None)
     sess.Session.planner_provider(me, "x")
     sess.Session.planner_provider(me, "x")
     assert built == ["x", "x"] and me._planners == {}

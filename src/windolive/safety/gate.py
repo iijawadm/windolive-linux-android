@@ -2076,6 +2076,15 @@ class SafetyGate:
         return element_describe(el) + (f" in dialog {quote(dialog[:200])}" if dialog else "")
 
     @staticmethod
+    def _names_its_job(cmd: Command, targets: Sequence[dict]) -> bool:
+        """Does what the line lands on say what it does? Not a control with no
+        name of any kind, and not the document or picture around a point."""
+        els = SafetyGate._elements(cmd, targets)
+        if not els:
+            return True  # only `under`: a name is all it holds
+        return bool(element_names(els[0])) and els[0].get("role") not in ("document", "image")
+
+    @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
@@ -2173,7 +2182,10 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        # So does an element that names nothing: a bare icon button may be Send,
+        # and the page around a control the app did not list says only its title.
+        known = bool(what) and self._names_its_job(cmd, targets)
+        answers = await self.fallback.decide([question], text=text if not known or is_focus_key(cmd) else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)

@@ -181,7 +181,8 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     assert_eq!(r[2]["observed"]["via"], json!("noop"));
     assert_eq!(r[3]["error"], json!("no_frame_mapping"));
     assert!(r[4]["error"].as_str().unwrap().starts_with("bad_command: mode drive"));
-    assert_eq!(r[5]["error"], json!("no_target_app"));
+    // No table was asked for, so its name means nothing (and nothing is read).
+    assert_eq!(r[5]["error"], json!("stale_target"));
     assert!(h.posted.borrow().is_empty(), "dry-run never posts");
     assert!(h.ax_reads.borrow().is_empty(), "no app is read without a target");
 }
@@ -1230,6 +1231,67 @@ fn full_screen_reads_the_buttons_of_the_app_in_front() {
     c.pump(T).unwrap();
     assert_eq!(brain.expect("ax.result")["elements"], json!([]));
     assert_eq!(h.ax_reads.borrow().len(), 1);
+}
+
+#[test]
+fn full_screen_presses_an_element_of_the_app_in_front_by_its_number() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    *h.front.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    let window = |title: &str, rect: [i64; 4], children: Vec<_>| {
+        let mut w = button(title, rect, true);
+        w.role = "window".into();
+        w.children = children;
+        w
+    };
+    // Two windows of the same app: the second is behind, its button covered.
+    *h.tree.borrow_mut() = vec![
+        window(
+            "Front",
+            [100, 100, 400, 300],
+            vec![button("Sort", [200, 200, 80, 30], true)],
+        ),
+        window(
+            "Behind",
+            [100, 100, 900, 500],
+            vec![
+                button("Covered", [210, 260, 80, 30], true),
+                button("Beside", [700, 200, 80, 30], true),
+            ],
+        ),
+    ];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let seq = brain.expect("media.frame.meta")["seq"].clone();
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let r = brain.expect("ax.result");
+    let titles: Vec<_> = r["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].clone())
+        .collect();
+    assert_eq!(titles, [json!("Sort"), json!("Beside")]);
+    let press = |id: &str| json!([{"cmd_id": id, "line": "press #1", "frame_seq": seq, "element": {"table": r["table"], "n": 1}}]);
+    let done = command(&mut brain, &mut c, press("c1"));
+    assert_eq!(done[0]["ok"], json!(true), "{done:?}");
+    assert_eq!(h.acted.borrow().len(), 1);
+    assert_eq!(h.acted.borrow()[0].0, "Sort");
+    // Another app came to the front: the number means nothing any more.
+    *h.front.borrow_mut() = Some(TargetBinding {
+        pid: APP.pid + 1,
+        ..APP
+    });
+    let done = command(&mut brain, &mut c, press("c2"));
+    assert_eq!(done[0]["error"], "stale_target");
+    // Same app, the button is gone.
+    *h.front.borrow_mut() = Some(APP);
+    h.tree.borrow_mut()[0].children.clear();
+    let done = command(&mut brain, &mut c, press("c3"));
+    assert_eq!(done[0]["error"], "stale_target");
+    assert_eq!(h.acted.borrow().len(), 1);
 }
 
 #[test]

@@ -132,7 +132,8 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
+    /// Tables sent, newest last: id, elements and the app they were read from.
+    tables: VecDeque<(String, Vec<AxElement>, TargetBinding)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
@@ -433,11 +434,23 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
+    /// Remember a table that is about to be sent, so a line may name its
+    /// elements. Returns the table's id.
+    fn keep_table(&mut self, elements: &[AxElement], owner: TargetBinding) -> String {
+        self.table_serial += 1;
+        let table = format!("t{}", self.table_serial);
+        self.tables.push_back((table.clone(), elements.to_vec(), owner));
+        while self.tables.len() > KEEP_TABLES {
+            self.tables.pop_front();
+        }
+        table
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+            && let Some((table, _, _)) = self.tables.back()
         {
             let table = table.clone();
             return self.send(
@@ -452,12 +465,7 @@ impl<T: Transport> Client<T> {
                 },
             );
         }
-        self.table_serial += 1;
-        let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
-        while self.tables.len() > KEEP_TABLES {
-            self.tables.pop_front();
-        }
+        let table = self.keep_table(&elements, target);
         self.last_table = Some((elements.clone(), size));
         self.send(
             ev::AX_ELEMENTS,
@@ -555,8 +563,16 @@ impl<T: Transport> Client<T> {
                     CaptureScope::Private { .. } => (self.binding(), false),
                     CaptureScope::FullScreen { .. } => (self.b.ax.front(), true),
                 };
+                let mut table = None;
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) if full => {
+                            let tree = privacy::uncovered(tree);
+                            let elements = privacy::element_table(&tree, target, m.frame).0;
+                            // Named, so `press #N` can act on one of them.
+                            table = Some(self.keep_table(&elements, target));
+                            (elements, Some(m.frame))
+                        }
                         Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
                         // The app in front closed or will not answer: no table.
                         Err(e) if full => {
@@ -578,6 +594,7 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        table,
                     },
                 )?;
             }
@@ -819,7 +836,10 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        let full = matches!(self.cfg.scope, CaptureScope::FullScreen { .. });
+        if !full && self.binding().is_none() {
+            return Err("no_target_app".into());
+        }
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -828,11 +848,28 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let (_, table, owner) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        // Full screen has no bound app: the table's own app is the target, and
+        // only while it is still the one in front.
+        let target = if full {
+            *owner
+        } else {
+            self.binding().ok_or("no_target_app")?
+        };
+        if full && self.b.ax.front() != Some(target) {
+            return Err("stale_target".into());
+        }
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let mut tree = self.b.ax.tree(target, m.region, m.frame)?;
+        if full {
+            tree = privacy::uncovered(tree);
+        }
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
