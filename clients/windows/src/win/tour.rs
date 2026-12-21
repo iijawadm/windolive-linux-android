@@ -433,23 +433,25 @@ fn paint(h: HWND) {
                     }
                 }
             }
-            if let Some(mut dib) = Dib::new(w, hh) {
-                dib.load(&c);
-                let _ = BitBlt(dc, 0, 0, w, hh, Some(dib.dc()), 0, 0, SRCCOPY);
-            }
+            // Everything, text too, is drawn on a plain (unmirrored) memory
+            // DC, laid out right to left by hand, and copied unflipped: GDI
+            // text drawn on the window's mirrored DC came out as a mirror
+            // image (seen on Windows). The bar draws the same way.
+            let layout = GetLayout(dc);
+            let mirror = layout & LAYOUT_RTL.0 != 0;
+            let c = if mirror { c.mirrored() } else { c };
+            let Some(mut dib) = Dib::new(w, hh) else {
+                let _ = EndPaint(h, &ps);
+                return;
+            };
+            dib.load(&c);
+            let mdc = dib.dc();
             if t.page == 0 {
-                // The logo, never mirrored.
-                let layout = GetLayout(dc);
-                if layout & LAYOUT_RTL.0 != 0 {
-                    SetLayout(
-                        dc,
-                        windows::Win32::Graphics::Gdi::DC_LAYOUT(layout | LAYOUT_BITMAPORIENTATIONPRESERVED.0),
-                    );
-                }
+                // The logo, centered: the same either way.
                 let s = px(72.0);
                 let icon = super::app::app_icon(s);
                 let _ = DrawIconEx(
-                    dc,
+                    mdc,
                     (w - s) / 2,
                     (px(ART as f32) - s) / 2,
                     icon,
@@ -459,14 +461,6 @@ fn paint(h: HWND) {
                     None,
                     DI_NORMAL,
                 );
-                SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(layout));
-            }
-            // Text is drawn on an unmirrored DC at mirrored places: GDI text
-            // on a mirrored DC came out as a mirror image (seen on Windows).
-            let layout = GetLayout(dc);
-            let mirror = layout & LAYOUT_RTL.0 != 0;
-            if mirror {
-                SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(0));
             }
             let at = |r: RECT| {
                 if mirror {
@@ -479,17 +473,17 @@ fn paint(h: HWND) {
                     r
                 }
             };
-            let start = if mirror { DT_RIGHT } else { DT_LEFT };
             for (text, r, font, ink) in texts {
-                ui::text(dc, font, &text, at(r), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui::text(mdc, font, &text, at(r), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
+            let start = if mirror { DT_RIGHT } else { DT_LEFT };
             let (title, body) = words(t.page, &t.hotkey, t.setup);
             let left = px(44.0);
             let right = w - px(44.0);
             let ty = px(ART as f32) + px(30.0);
             let th = ui::measure(t.title, &title, right - left);
             ui::text(
-                dc,
+                mdc,
                 t.title,
                 &title,
                 at(RECT {
@@ -503,7 +497,7 @@ fn paint(h: HWND) {
             );
             let by = ty + th + px(12.0);
             ui::text(
-                dc,
+                mdc,
                 t.body,
                 &body,
                 at(RECT {
@@ -525,8 +519,22 @@ fn paint(h: HWND) {
                     Spot::Next => (tr("Next"), Rgba::rgb(255, 255, 255)),
                     Spot::Skip => (tr("Skip"), color::MUTED),
                 };
-                ui::text(dc, t.button, &label, at(r), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui::text(
+                    mdc,
+                    t.button,
+                    &label,
+                    at(r),
+                    ink,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
             }
+            if mirror {
+                SetLayout(
+                    dc,
+                    windows::Win32::Graphics::Gdi::DC_LAYOUT(layout | LAYOUT_BITMAPORIENTATIONPRESERVED.0),
+                );
+            }
+            let _ = BitBlt(dc, 0, 0, w, hh, Some(mdc), 0, 0, SRCCOPY);
             SetLayout(dc, windows::Win32::Graphics::Gdi::DC_LAYOUT(layout));
             let _ = EndPaint(h, &ps);
         }
