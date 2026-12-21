@@ -184,3 +184,19 @@ def test_a_broken_planner_model_is_explained_and_not_retried():
     a.model_broken = (5.0, "the AI model chosen in Settings no longer exists")
     r = asyncio.run(a.tool_task("delegate", "open my mail"))
     assert not r["ok"] and "no longer exists" in r["error"]
+
+
+def test_a_preview_job_is_never_reported_as_done():
+    """Real control off (dry-run): the voice model is told nothing happened
+    and how to turn it on, so it never says "done" for a job it only showed."""
+    from windolive.live.agent import delegate_note
+
+    shown = delegate_note(3, "done", 'done "showed the desktop"', "dry-run")
+    assert shown.startswith("[Windolive note] Delegated task #3 ended (done): ")
+    assert "PREVIEW ONLY" in shown and "nothing was clicked" in shown
+    assert "Let Windolive click and type for me" in shown and "Do not say it is done" in shown
+    real = delegate_note(3, "done", 'done "showed the desktop"', "drive")
+    assert "PREVIEW" not in real and real.endswith('done "showed the desktop"')
+    # A long note is cut, the preview warning never is.
+    long = delegate_note(3, "done", "x" * 2000, "dry-run")
+    assert long.endswith("(or 'Real control (mouse and keyboard)' in the menu of the icon next to the clock).")

@@ -496,6 +496,11 @@ fn start() -> Result<(), String> {
         });
         tray(NIM_ADD, true);
         log(&format!("ready: hotkey {:?}", hotkey.map(|h| h.label)));
+        log(if drive_allowed() {
+            "real control: on (clicks and types)"
+        } else {
+            "real control: off (preview: only shows the steps)"
+        });
         if let (Some(chosen), Some(used)) = (chosen.as_deref(), hotkey)
             && chosen != used.label
         {
@@ -1579,7 +1584,7 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
     let progress: Box<dyn FnMut(String)> = Box::new(move |line: String| {
         log(&line);
         if line == "live: on" {
-            show(&app::live_bar(&hotkey), Tone::Listening);
+            show(&app::live_bar(&hotkey, drive), Tone::Listening);
         } else if let Some(text) = app::overlay_line(&line) {
             let tone = if line.starts_with("error:") {
                 Tone::Problem

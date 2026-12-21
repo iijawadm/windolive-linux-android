@@ -543,9 +543,21 @@ pub fn ask_unknown_focus(settings: &Settings) -> (&'static str, &'static str) {
 }
 
 /// The bar while Live is on.
-pub fn live_bar(hotkey: &str) -> String {
-    format!("Live: I'm listening. Talk to me. ({hotkey} or Esc twice to end)")
+/// `drive`: real control is on. Off, every step is only shown, so the bar
+/// says so from the start instead of the person waiting for clicks that
+/// never come (0.9.4 test: "it does not respond at all").
+pub fn live_bar(hotkey: &str, drive: bool) -> String {
+    let listening = format!("Live: I'm listening. Talk to me. ({hotkey} or Esc twice to end)");
+    if drive {
+        listening
+    } else {
+        format!("{listening} {PREVIEW_ONLY}")
+    }
 }
+
+/// Real control is off: what the bar adds, with how to turn it on.
+pub const PREVIEW_ONLY: &str = "Preview only: real control is off, so I only show the steps. \
+Right-click the icon by the clock and choose Real control to let me click and type.";
 
 /// Keys the brain's planner can use. None set (and no planner named):
 /// nothing can plan, so the app says how to add one before the first task.
@@ -871,6 +883,15 @@ pub const ICON: &[u8] = include_bytes!("../packaging/windolive.ico");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_bar_says_when_real_control_is_off() {
+        let on = live_bar("Ctrl+Space", true);
+        assert!(!on.contains("Preview"), "{on}");
+        let off = live_bar("Ctrl+Space", false);
+        assert!(off.starts_with(&on) && off.contains("real control is off"), "{off}");
+        assert!(off.contains("Real control"), "says how to turn it on: {off}");
+    }
     use std::collections::HashMap;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
