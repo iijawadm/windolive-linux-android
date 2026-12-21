@@ -25,7 +25,7 @@ app input goes to.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from urllib.parse import quote, quote_plus
 
@@ -51,6 +51,7 @@ class Match:
     scroll: int = 0  # notches (instant scroll), when lines is empty
     score: float = 1.0
     key: str = ""  # the request's phrase key (learned.py)
+    site_named: bool = True  # search: the request named the website ("في يوتيوب", "google ...")
 
 
 @dataclass
@@ -506,9 +507,11 @@ def match_search(w: Words) -> tuple[Match | None, str]:
         return None, "a search in the user's own files or mail"
     if len(query) > MAX_QUERY_CHARS:
         return None, "query too long"
+    named = site is not None
     site = site or catalog.DEFAULT_SITE
     q = quote(query, safe="") if site.url.endswith("/") else quote_plus(query)
-    return Match("search", site.label, f"بحث {site.label}: {query}", (f'open "{site.url}{q}"',)), "ok"
+    found = Match("search", site.label, f"بحث {site.label}: {query}", (f'open "{site.url}{q}"',))
+    return (found if named else replace(found, site_named=False)), "ok"
 
 
 # "افتح يوتيوب وابحث عن قطط" / "open YouTube and search cats": one search.
@@ -544,9 +547,11 @@ def _compound(w: Words) -> Words | None:
 # ------------------------------------------------------------------- main
 
 
-def match(text: str, *, app_is_browser: bool = False) -> tuple[Match | None, str]:
+def match(text: str, *, app_is_browser: bool = False, web_search: bool = True) -> tuple[Match | None, str]:
     """The fast command `text` asks for, and why; (None, reason) sends it to
-    the planner."""
+    the planner. web_search False: a search that names no website ("ابحث
+    عن ...") goes to the planner, because the app in front (Spotify, Outlook,
+    a game) may be where the user means to search."""
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHARS or "\n" in text.strip():
         return None, "not one line"
     if any(q in text for q in '"“”«»'):
@@ -565,6 +570,8 @@ def match(text: str, *, app_is_browser: bool = False) -> tuple[Match | None, str
     if m is not None:
         return _keyed(m, text), why_open
     m, why_search = match_search(w)
+    if m is not None and not web_search and not m.site_named:
+        return None, "a search with no website named, while an app is in front"
     if m is not None:
         return _keyed(m, text), why_search
     return None, why if why != "no action" else why_open
@@ -573,4 +580,13 @@ def match(text: str, *, app_is_browser: bool = False) -> tuple[Match | None, str
 def _keyed(m: Match | None, text: str) -> Match | None:
     if m is None:
         return None
-    return Match(m.kind, m.id, m.label, m.lines, m.scroll, m.score, key_of(text))
+    return replace(m, key=key_of(text))
+
+
+def warm() -> None:
+    """Build the catalogue tables now (at import), so the first request is
+    as fast as the rest: tens of ms on a slow PC, before any screen frame."""
+    _polite_phrases()
+    _prepared()
+    _app_names()
+    _site_names()

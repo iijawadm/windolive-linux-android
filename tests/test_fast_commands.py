@@ -395,3 +395,47 @@ def test_live_task_wrong_blocks_the_fast_command_that_just_ran(monkeypatch, tmp_
             assert s.fast_phrases().blocked(key_of("افتح الحاسبة"))
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("front", ["Spotify", "OUTLOOK.EXE", "Discord", "WINWORD.EXE"])
+def test_a_search_naming_no_site_stays_in_the_app_in_front(front):
+    """ "ابحث عن عمرو دياب" in Spotify means Spotify's own search: the planner
+    takes it. Naming the site, or being in a browser or on the desktop, is a
+    web search."""
+    assert fast.match("ابحث عن عمرو دياب", platform="windows", front_app=front)[0] is None
+    assert fast.match("search for lofi", platform="windows", front_app=front)[0] is None
+    m, _ = fast.match("ابحث عن عمرو دياب في يوتيوب", platform="windows", front_app=front)
+    assert m is not None and m.id == "يوتيوب"
+    for here in ("chrome.exe", "Microsoft Edge", "explorer.exe", None):
+        assert fast.match("ابحث عن عمرو دياب", platform="windows", front_app=here)[0] is not None, here
+
+
+def test_browser_keys_follow_the_app_in_front():
+    assert fast.match("حدث الصفحة", platform="windows", front_app="chrome.exe")[0].id == "refresh"
+    assert fast.match("حدث الصفحة", platform="windows", front_app="Notepad")[0] is None
+
+
+def test_first_request_is_as_fast_as_the_rest():
+    """The tables are built at import: no first-request pause (a pause there
+    let an extra screen frame in before the first planner turn)."""
+    t0 = time.perf_counter()
+    fast.match("وريني الاعدادات السريعه", platform="windows")
+    assert time.perf_counter() - t0 < 0.005
+
+
+def test_no_fast_commands_in_a_session_bound_to_one_app(monkeypatch):
+    """Private capture: "search for Jev" is about the target app."""
+    from windolive.server.session import MissingKey
+
+    as_brain_host(monkeypatch, "windows")
+    NoNetwork(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def go():
+        async with client("dry-run") as (ws, s):
+            s.target_app = "FixtureApp"
+            with pytest.raises(MissingKey):  # it needs the planner, and no key is set here
+                await s.start("ابحث عن قطط في يوتيوب", user=True)
+            assert s.job is None or s.job.done()
+
+    asyncio.run(go())

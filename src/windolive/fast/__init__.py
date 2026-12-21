@@ -18,9 +18,38 @@ from __future__ import annotations
 
 from ..platforms import resolve_platform
 from .learned import Phrases, steady_lines
-from .matcher import Match, key_of
+from .matcher import Match, key_of, warm
 from .matcher import match as match_builtin
 from .text import fold, words
+
+warm()
+
+# The Windows shell in front (the desktop, the taskbar, Start): a search with
+# no website named is a web search there. In any other app it may mean that
+# app's own search, so it goes to the planner.
+_SHELL = frozenset(
+    {
+        "explorer",
+        "file explorer",
+        "windows explorer",
+        "progman",
+        "desktop",
+        "searchhost",
+        "searchapp",
+        "startmenuexperiencehost",
+        "shellexperiencehost",
+        "windolive",
+        "windolive-app",
+    }
+)
+
+
+def _web_search_here(app: str | None) -> bool:
+    if app is None:
+        return True  # nothing reported in front
+    name = app.strip().lower().removesuffix(".exe").strip()
+    return not name or name in _SHELL or _is_browser(app)
+
 
 __all__ = ["Match", "Phrases", "key_of", "match", "is_correction", "steady_lines"]
 
@@ -31,8 +60,12 @@ def match(
     platform: str | None,
     app_is_browser: bool = False,
     phrases: Phrases | None = None,
+    front_app: str | None = None,
 ) -> tuple[Match | None, str]:
-    """The fast command for `text`, or (None, why) for the planner."""
+    """The fast command for `text`, or (None, why) for the planner.
+    front_app: the app input goes to (None: unknown); browser keys need a
+    browser there, and a search that names no website needs a browser, the
+    desktop, or nothing reported."""
     try:
         if resolve_platform(platform) != "windows":
             return None, "not Windows"
@@ -45,7 +78,15 @@ def match(
         learned = phrases.lookup(key)
         if learned:
             return Match("learned", key, text.strip()[:80], learned, key=key), "ok"
-    return match_builtin(text, app_is_browser=app_is_browser)
+    if front_app is not None:
+        app_is_browser = app_is_browser or _is_browser(front_app)
+    return match_builtin(text, app_is_browser=app_is_browser, web_search=_web_search_here(front_app))
+
+
+def _is_browser(app: str) -> bool:
+    from ..instant import is_browser
+
+    return is_browser(app)
 
 
 # The first words of a correction right after a fast command.
