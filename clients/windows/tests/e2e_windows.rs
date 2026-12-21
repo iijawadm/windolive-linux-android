@@ -503,6 +503,85 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
     assert!(b.input.held().is_empty(), "nothing stays held");
 }
 
+/// Windows can take the low-level hooks off without a word. Input they miss
+/// is noticed, reported as the user's, and the hooks come back.
+#[test]
+fn hooks_that_windows_drops_silently_are_noticed_and_put_back() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::safety::UserEventKind;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_F24,
+    };
+    let key = || {
+        let rec = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_F24,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0, // untagged: the user's
+                },
+            },
+        };
+        let inputs = [rec(KEYBD_EVENT_FLAGS(0)), rec(KEYEVENTF_KEYUP)];
+        // SAFETY: two initialized keyboard records.
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    };
+    let monitor = win::monitor::Monitor::start().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = monitor.drain();
+
+    // The hooks see a key while they are on.
+    key();
+    std::thread::sleep(Duration::from_millis(200));
+    let mut seen = monitor.drain();
+    // With live hooks nothing is reported as missed, however long we wait
+    // (the hooks' tick and GetLastInputInfo's are one clock).
+    std::thread::sleep(Duration::from_millis(1300));
+    seen.extend(monitor.drain());
+    std::thread::sleep(Duration::from_millis(300));
+    seen.extend(monitor.drain());
+    let kinds: Vec<UserEventKind> = seen.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [UserEventKind::KeyDown { escape: false }, UserEventKind::KeyUp],
+        "the key down and up, nothing missed"
+    );
+
+    // Windows drops them silently; the next key goes unseen by the hooks.
+    monitor.drop_hooks_silently();
+    std::thread::sleep(Duration::from_millis(200));
+    let count = win::monitor::user_input_count();
+    key();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut reported = Vec::new();
+    while Instant::now() < deadline && reported.is_empty() {
+        std::thread::sleep(Duration::from_millis(200));
+        reported = monitor.drain();
+    }
+    assert_eq!(reported.len(), 1, "one missed-input event: {reported:?}");
+    assert_eq!(reported[0].kind, UserEventKind::KeyDown { escape: false });
+    assert_eq!(reported[0].tag, 0, "it counts as the user's");
+    assert!(win::monitor::user_input_count() > count, "a typed line stops too");
+    assert_ne!(win::monitor::user_input_count(), u64::MAX, "the hooks came back");
+
+    // Put back: the next key is seen by the hooks again.
+    std::thread::sleep(Duration::from_millis(200));
+    key();
+    std::thread::sleep(Duration::from_millis(300));
+    let again = monitor.drain();
+    assert!(
+        again
+            .iter()
+            .any(|e| matches!(e.kind, UserEventKind::KeyDown { escape: false })),
+        "{again:?}"
+    );
+}
+
 /// The fixture's password field is painted over in Private-mode frames
 /// before they are encoded, and its Name field is not.
 #[test]

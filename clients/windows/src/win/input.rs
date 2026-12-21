@@ -296,10 +296,17 @@ impl WinInput {
         // under each press is still the one there when the command began.
         let root_at: &dyn Fn(f64, f64) -> isize = &root_at;
         let mut presses = keys::PressGuard::new(planned, cursor, root_at);
-        let mut check = |batch: &[PlannedEvent], at: Option<(f64, f64)>| match target {
-            Some(t) => keys::require_on_target(batch, at.unwrap_or(cursor), &on_target_at(t), owned_by(front_now(), t)),
-            None if cursor_ok => presses.check(batch, at.unwrap_or(cursor)),
-            None => Ok(()),
+        let input_at_start = user_input();
+        let mut check = |batch: &[PlannedEvent], at: Option<(f64, f64)>| {
+            // The user stepped in (a glide's steps included) or the hooks are gone.
+            keys::user_interrupted(user_input(), input_at_start)?;
+            match target {
+                Some(t) => {
+                    keys::require_on_target(batch, at.unwrap_or(cursor), &on_target_at(t), owned_by(front_now(), t))
+                }
+                None if cursor_ok => presses.check(batch, at.unwrap_or(cursor)),
+                None => Ok(()),
+            }
         };
         let driven = keys::drive_checked(
             events,

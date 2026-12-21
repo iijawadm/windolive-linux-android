@@ -259,13 +259,13 @@ impl<'a> TypingWatch<'a> {
     /// check, after the line's first character, so a click earlier in the
     /// same batch may still bring a window forward.
     pub fn check(&mut self, held: &Held) -> Result<(), String> {
-        let input = (self.user_input)();
-        if input == u64::MAX {
-            return Err("interrupted: the input hooks are lost".into());
-        }
-        if input != self.input_at_start {
-            return Err("interrupted: user input while typing".into());
-        }
+        user_interrupted((self.user_input)(), self.input_at_start).map_err(|e| {
+            if e.ends_with("user input") {
+                format!("{e} while typing")
+            } else {
+                e
+            }
+        })?;
         (self.modifiers)(held)?;
         let now = (self.front)();
         if !(self.on_target)(now) {
@@ -280,6 +280,20 @@ impl<'a> TypingWatch<'a> {
         }
         Ok(())
     }
+}
+
+/// Whether the user stepped in since a command began: `now` and `at_start`
+/// are the hooks' user-input counts (`u64::MAX` once the hooks are lost).
+/// Checked before every SendInput call of a drive command, a glide's steps
+/// included, so a click never lands after the user took the mouse.
+pub fn user_interrupted(now: u64, at_start: u64) -> Result<(), String> {
+    if now == u64::MAX {
+        return Err("interrupted: the input hooks are lost".into());
+    }
+    if now != at_start {
+        return Err("interrupted: user input".into());
+    }
+    Ok(())
 }
 
 /// Steps of a visible pointer glide, and the pause after each (0.1 s in all).
@@ -2156,5 +2170,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seen, [(1, None), (1, Some((3.0, 4.0)))]);
+    }
+
+    // ---- The user steps in during a glide (Phase 4) ----
+
+    #[test]
+    fn the_user_taking_the_mouse_during_the_glide_stops_the_click() {
+        use std::cell::Cell;
+        let input = Cell::new(3u64);
+        let planned = [
+            PlannedEvent::MouseMove { x: 900.0, y: 500.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let glided = glide(&planned, (10.0, 10.0));
+        let at_start = input.get();
+        let mut sent: Vec<Vec<Record>> = Vec::new();
+        let err = drive_checked(
+            &glided,
+            SCREEN,
+            &no_layout,
+            &mut Hands::default(),
+            &mut |b| {
+                sent.push(b.to_vec());
+                if sent.len() == 3 {
+                    input.set(4); // the user clicks while the pointer glides
+                }
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |_, _| user_interrupted(input.get(), at_start),
+        )
+        .unwrap_err();
+        assert_eq!(err, "interrupted: user input");
+        assert_eq!(sent.len(), 3, "the glide stops at the next step");
+        assert!(
+            !sent
+                .iter()
+                .flatten()
+                .any(|r| matches!(r, Record::Mouse { flags, .. } if flags & 0x0002 != 0)),
+            "the button never goes down"
+        );
+        // Lost hooks stop it as well.
+        assert_eq!(
+            user_interrupted(u64::MAX, 3).unwrap_err(),
+            "interrupted: the input hooks are lost"
+        );
+        assert!(user_interrupted(3, 3).is_ok());
     }
 }
