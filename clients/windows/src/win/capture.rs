@@ -4,6 +4,11 @@
 //! and a failed window capture means no frame (never a fallback to the
 //! monitor). D3D11 staging readback, then JPEG through WIC.
 //!
+//! Before a frame is encoded, the secret fields on it (password fields, and
+//! text fields that name themselves a password, PIN or one-time code) are
+//! painted flat gray (`secrets`, `frame::blank`): in Private mode those of
+//! the target's windows, in full screen those of the window in front.
+//!
 //! Capture sessions stay open between frames, so Windows keeps its yellow
 //! capture border around what is being shared for the whole run: the
 //! system's own live indicator, next to the client's disclosure line.
@@ -36,6 +41,7 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use super::secrets::{Found, Secrets};
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -253,6 +259,9 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    secrets: Secrets,
+    /// The secret fields painted over in the last frame.
+    last_secrets: Found,
 }
 
 impl WinCapture {
@@ -277,7 +286,23 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            secrets: Secrets::new()?,
+            last_secrets: Found::default(),
         })
+    }
+
+    /// The secret fields painted over in the last frame (screen pixels).
+    pub fn last_secrets(&self) -> &Found {
+        &self.last_secrets
+    }
+
+    /// Paint over the secret fields of `windows` in `img`, an image of
+    /// `region` before it is scaled.
+    fn hide_secrets(&mut self, img: &mut Bgra, region: [f64; 4], windows: &[isize]) {
+        let hwnds: Vec<_> = windows.iter().map(|h| probe::hwnd(*h)).collect();
+        let found = self.secrets.find(&hwnds);
+        frame::blank(img, region, &found.rects);
+        self.last_secrets = found;
     }
 
     fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
@@ -390,7 +415,15 @@ impl Capture for WinCapture {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            // The window in front, unless it is Windolive's own.
+            // SAFETY: a plain read of the foreground window.
+            let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            let front: Vec<isize> = (!front.0.is_null() && probe::pid_of(front) != std::process::id())
+                .then_some(front.0 as isize)
+                .into_iter()
+                .collect();
+            self.hide_secrets(&mut img, plan.region, &front);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -441,7 +474,8 @@ impl Capture for WinCapture {
                 keep: *part,
             })
             .collect();
-        let img = frame::composite(plan.region, &layers);
+        let mut img = frame::composite(plan.region, &layers);
+        self.hide_secrets(&mut img, plan.region, &live);
         self.encode(img, Some(target))
     }
 }
