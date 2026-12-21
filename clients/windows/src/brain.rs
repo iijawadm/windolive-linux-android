@@ -66,6 +66,18 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     cmd
 }
 
+/// [`command`] with `env` added (Settings' keys and safety settings).
+/// The owner token and exit-with-app stay as `command` sets them.
+pub fn command_with(python: &Path, addr: SocketAddr, token: &str, env: &[(String, String)]) -> Command {
+    let mut cmd = command(python, addr, token);
+    cmd.envs(
+        env.iter()
+            .filter(|(k, _)| k != "WINDOLIVE_EXIT_WITH_APP" && k != owner::TOKEN_ENV)
+            .map(|(k, v)| (k, v)),
+    );
+    cmd
+}
+
 /// Whether something accepts connections at `addr`.
 pub fn listening(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -258,8 +270,11 @@ const PROBE_WAIT: Duration = Duration::from_secs(1);
 /// nothing listens at `url`, or on the next free port when another program
 /// (not a Windolive brain) holds it. A Windolive brain someone else runs is
 /// used as it is, unverified. Outside an install nothing is started.
-pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> {
-    ensure_with(url, exe, wait, owner::from_env(url))
+/// `env` is added to a brain it starts: the command line passes what the
+/// app passes (`win::app::brain_env`), so both run on the same keys and
+/// safety settings.
+pub fn ensure(url: &str, exe: &Path, wait: Duration, env: &[(String, String)]) -> Result<Ensured, String> {
+    ensure_inner(url, exe, wait, owner::from_env(url), env)
 }
 
 /// [`ensure`] with the launcher's token for `url` (None: no launcher).
@@ -308,8 +323,7 @@ fn ensure_inner(
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let mut cmd = command(&python, addr, &token);
-            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            let cmd = command_with(&python, addr, &token, env);
             let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
@@ -376,21 +390,40 @@ mod tests {
     }
 
     #[test]
+    fn settings_go_to_the_brain_but_never_replace_its_token() {
+        let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
+        let token = "a".repeat(64);
+        let env = [
+            ("WINDOLIVE_ASK_UNKNOWN_FOCUS".to_string(), "true".to_string()),
+            ("GEMINI_API_KEY".to_string(), "k".to_string()),
+            (owner::TOKEN_ENV.to_string(), "b".repeat(64)),
+            ("WINDOLIVE_EXIT_WITH_APP".to_string(), "0".to_string()),
+        ];
+        let cmd = command_with(Path::new("python.exe"), addr, &token, &env);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        let has = |k: &str, v: &str| envs.contains(&(k.as_ref(), Some(v.as_ref())));
+        assert!(has("WINDOLIVE_ASK_UNKNOWN_FOCUS", "true"));
+        assert!(has("GEMINI_API_KEY", "k"));
+        assert!(has(owner::TOKEN_ENV, &token), "{envs:?}");
+        assert!(has("WINDOLIVE_EXIT_WITH_APP", "1"), "{envs:?}");
+    }
+
+    #[test]
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
         let exe = Path::new("windolive-windows.exe");
         let addr = free_addr();
         assert!(
-            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT)
+            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT, &[])
                 .unwrap()
                 .started
                 .is_none()
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
-        let ensured = ensure(&url, exe, START_WAIT).unwrap();
+        let ensured = ensure(&url, exe, START_WAIT, &[]).unwrap();
         assert!(ensured.started.is_none() && ensured.owner_token.is_none());
         assert_eq!(ensured.url, url);
-        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT).is_err());
+        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT, &[]).is_err());
     }
 
     #[test]

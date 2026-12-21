@@ -283,12 +283,13 @@ impl<'a> TypingWatch<'a> {
 }
 
 /// Whether the user stepped in since a command began: `now` and `at_start`
-/// are the hooks' user-input counts (`u64::MAX` once the hooks are lost).
+/// are the hooks' user-input counts (`u64::MAX` once the hooks are lost or
+/// the process is closing).
 /// Checked before every SendInput call of a drive command, a glide's steps
 /// included, so a click never lands after the user took the mouse.
 pub fn user_interrupted(now: u64, at_start: u64) -> Result<(), String> {
     if now == u64::MAX {
-        return Err("interrupted: the input hooks are lost".into());
+        return Err("interrupted: the input hooks are lost or Windolive is closing".into());
     }
     if now != at_start {
         return Err("interrupted: user input".into());
@@ -2215,7 +2216,7 @@ mod tests {
         // Lost hooks stop it as well.
         assert_eq!(
             user_interrupted(u64::MAX, 3).unwrap_err(),
-            "interrupted: the input hooks are lost"
+            "interrupted: the input hooks are lost or Windolive is closing"
         );
         assert!(user_interrupted(3, 3).is_ok());
     }

@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod keys;
 pub mod launch;
+pub mod stop;
 pub mod teach;
 pub mod uia;
 pub mod winlist;
@@ -88,7 +89,16 @@ pub fn main() -> i32 {
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
-    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    // The keys and safety settings saved in Settings, as the app uses them,
+    // for the bundled brain this run may start.
+    #[cfg(windows)]
+    let env = match brain::bundled_python(&exe) {
+        Some(_) => win::app::brain_env(&|line| eprintln!("brain: {line}")),
+        None => Vec::new(),
+    };
+    #[cfg(not(windows))]
+    let env = Vec::new();
+    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT, &env)?;
     let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {
@@ -134,9 +144,57 @@ pub fn explain(error: String) -> String {
     }
 }
 
+/// A run on the desktop is under way (`run_on_desktop`, `live_on_desktop`):
+/// a closing console waits for it to let go before the process ends.
+#[cfg(windows)]
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+struct Running;
+
+#[cfg(windows)]
+impl Running {
+    fn start() -> Running {
+        RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Running
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Ctrl+C, Ctrl+Break and a closing console window stop the task as Esc
+/// twice does (`stop::on_console`), so held keys are let go and the run
+/// prints "stopped"; a second Ctrl+C ends the process at once.
+#[cfg(windows)]
+unsafe extern "system" fn on_console(event: u32) -> windows::core::BOOL {
+    use std::sync::atomic::Ordering;
+    let answer = stop::on_console(event, win::monitor::closing());
+    win::monitor::close();
+    match answer {
+        stop::Console::StopTask => true.into(),
+        stop::Console::EndNow => false.into(),
+        stop::Console::StopAndWait => {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(stop::CLOSE_WAIT_MS);
+            while RUNNING.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            true.into()
+        }
+    }
+}
+
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
+    // SAFETY: a handler with the signature Windows expects; it touches only atomics.
+    unsafe {
+        let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_console), true);
+    }
     let gate = Gate::terminal(a.yes).sharing(disclosure(a));
     run_on_desktop(a, owner_token, gate, None, None, output)
 }
@@ -155,6 +213,7 @@ pub fn run_on_desktop(
     progress: Option<Box<dyn FnMut(String)>>,
     output: impl FnMut(String),
 ) -> Result<(), String> {
+    let _running = Running::start();
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == windolive_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -183,6 +242,7 @@ pub fn live_on_desktop(
     live: runner::LiveHooks,
     output: impl FnMut(String),
 ) -> Result<(), String> {
+    let _running = Running::start();
     let backends = win::backends(None, false)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
