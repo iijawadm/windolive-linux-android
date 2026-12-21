@@ -1418,9 +1418,9 @@ class Session(FastSession):
                     )
                 self.remember(t, outcome)
                 self.fast_done = None  # only a fast command is taken back
-                if self.fast_windows():
-                    self.note_target_lines(b.confirmed)
                 try:
+                    if self.fast_windows():
+                        self.note_target_lines(b.confirmed)
                     await self.fast_learned(t, b, result)
                 except Exception as exc:  # noqa: BLE001 - learning never fails a task that worked
                     log(f"fast command not learned: {error_text(exc)}")

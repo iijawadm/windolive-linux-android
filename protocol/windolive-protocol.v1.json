@@ -459,7 +459,7 @@
         "countdown_s": {"type": "number"},
         "question": {"type": "string", "description": "What to show the person: the action in plain words, in the language of their request. `summary` is the line itself, for logs."}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60, "question": "Send “hello”?\nYou asked: “say hello to Sam”"}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60, "question": "Send \u201chello\u201d?\nYou asked: \u201csay hello to Sam\u201d"}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",

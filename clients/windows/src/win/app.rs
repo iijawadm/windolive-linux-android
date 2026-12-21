@@ -1828,6 +1828,9 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
 /// the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
 fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
+    // No microphone, or one Windows blocks: said at once, before the person
+    // is asked to share the screen for a talk that cannot start.
+    drop(Recorder::start()?);
     let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
