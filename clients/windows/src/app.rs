@@ -842,8 +842,8 @@ pub struct Settings {
     /// Where the person dragged the control bar (screen pixels).
     #[serde(default)]
     pub bar_at: Option<(i32, i32)>,
-    /// The anonymous version count ([`COUNT_CHECK`]): None until the person
-    /// answered, so nothing is sent before a yes.
+    /// The anonymous version count ([`COUNT_CHECK`]): on only when ticked
+    /// in Settings; None (never saved) is off.
     #[serde(default)]
     pub count: Option<bool>,
 }
@@ -853,17 +853,10 @@ pub struct Settings {
 pub const COUNT_CHECK: &str = "Count me anonymously: once a day, download a tiny file from GitHub named after this \
 version, so the project can count versions. Nothing about you or this PC is sent.";
 
-/// The one-time question for a person who set Windolive up before the count
-/// existed (Settings asks everyone else).
-pub const COUNT_QUESTION: &str = "Help count how many people use each Windolive version?\n\n\
-Once a day Windolive would download a tiny file from GitHub named after its version (for example v-1.0.0.txt). \
-GitHub's download count is the whole count. No ID, no name, no keys, nothing from the screen or your files. You \
-can turn it off any time in Settings.";
-
-/// Whether to ask [`COUNT_QUESTION`] now: an existing setup that never
-/// answered. A first start answers with Settings' check box instead.
-pub fn ask_count(settings: &Settings) -> bool {
-    settings.welcomed && settings.count.is_none()
+/// Whether the count runs: only when the person ticked [`COUNT_CHECK`] in
+/// Settings. Never asked in a dialog; unanswered is off.
+pub fn count_on(settings: &Settings) -> bool {
+    settings.count == Some(true)
 }
 
 /// Once, on the first start of 0.7.0: the old default planner (Gemini 3.8
@@ -1360,25 +1353,19 @@ mod tests {
     }
 
     #[test]
-    fn the_count_is_off_until_answered_and_asked_once() {
-        // A first start: Settings' check box answers, no extra question.
-        assert!(!ask_count(&Settings::default()));
-        // An upgrade from before the count: asked once.
-        let old = Settings {
-            welcomed: true,
-            ..Default::default()
-        };
-        assert!(ask_count(&old));
-        for answer in [true, false] {
+    fn the_count_is_on_only_when_ticked() {
+        assert!(!count_on(&Settings::default()), "a first start: off");
+        // A file from before the count: off, and nothing asks.
+        let old: Settings = serde_json::from_str(r#"{"drive":true,"welcomed":true}"#).unwrap();
+        assert_eq!(old.count, None);
+        assert!(!count_on(&old));
+        for (answer, on) in [(true, true), (false, false)] {
             let s = Settings {
                 count: Some(answer),
                 ..old.clone()
             };
-            assert!(!ask_count(&s), "answered: never asked again");
+            assert_eq!(count_on(&s), on);
         }
-        // A file from before the count loads with it unanswered (off).
-        let s: Settings = serde_json::from_str(r#"{"drive":true,"welcomed":true}"#).unwrap();
-        assert_eq!(s.count, None);
     }
 
     #[test]

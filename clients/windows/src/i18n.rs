@@ -212,10 +212,6 @@ const TABLE: &[(&str, &str)] = &[
         "احسبني بدون ما تعرفني: مرة في اليوم ينزّل ملف صغير من GitHub اسمه رقم النسخة، عشان نعرف عدد كل نسخة. ما ينرسل أي شي عنك أو عن جهازك.",
     ),
     (
-        "Help count how many people use each Windolive version?\n\nOnce a day Windolive would download a tiny file from GitHub named after its version (for example v-1.0.0.txt). GitHub's download count is the whole count. No ID, no name, no keys, nothing from the screen or your files. You can turn it off any time in Settings.",
-        "تساعدنا نعرف كم شخص يستخدم كل نسخة من Windolive؟\n\nمرة في اليوم ينزّل Windolive ملف صغير من GitHub اسمه رقم النسخة (مثل v-1.0.0.txt). عدد مرات التنزيل في GitHub هو العدّ كله. لا رقم تعريف ولا اسم ولا مفاتيح ولا شي من الشاشة أو ملفاتك. تقدر تقفله أي وقت من الإعدادات.",
-    ),
-    (
         "Keys are kept encrypted for your Windows account on this PC, and are only sent to the company they belong to.",
         "المفاتيح محفوظة مشفّرة لحسابك في ويندوز على هذا الجهاز، وما تنرسل إلا للشركة صاحبة المفتاح.",
     ),
@@ -871,12 +867,11 @@ mod tests {
 
     #[test]
     fn the_count_consent_is_in_arabic_whole() {
-        for en in [crate::app::COUNT_CHECK, crate::app::COUNT_QUESTION] {
-            let ar = to_arabic(en);
-            assert!(lookup(en).is_some(), "a whole entry, not pieces: {en}");
-            assert!(!ar.contains("named after"), "{ar}");
-            assert!(ar.contains("رقم النسخة"), "says what is sent: {ar}");
-        }
+        let en = crate::app::COUNT_CHECK;
+        let ar = to_arabic(en);
+        assert!(lookup(en).is_some(), "a whole entry, not pieces: {en}");
+        assert!(!ar.contains("named after"), "{ar}");
+        assert!(ar.contains("رقم النسخة"), "says what is sent: {ar}");
     }
 
     #[test]
