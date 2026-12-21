@@ -1167,11 +1167,14 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
-            if self.fast_correction(text) is None:
+            # Not in a session bound to one app (private capture): its words
+            # are about that app ("search for Jev" searches there), and a
+            # fast command would act outside it.
+            if not self.target_app and self.fast_correction(text) is None:
                 hit, why = fast.match(
                     text,
                     platform=self.platform,
-                    app_is_browser=instant.is_browser(app),
+                    front_app=app,
                     phrases=self.fast_phrases(),
                 )
                 if hit is not None:
@@ -1451,7 +1454,7 @@ class Session:
         text = self.fast_learn.pop(t.id, None)
         if text is None or result.status != "done" or b.cfg.dry_run or b.cfg.guide or self.mode != "drive":
             return
-        if resolve_platform(self.platform) != "windows":
+        if resolve_platform(self.platform) != "windows" or self.target_app:
             return
         ran = []
         for entry in b.confirmed:
