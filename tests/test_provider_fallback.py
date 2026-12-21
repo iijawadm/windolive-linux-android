@@ -105,3 +105,44 @@ def test_backups_never_switch_company():
     assert fallbacks_for("gemini:gemini-4-carbon", "gemini:gemini-3.8-flash,openai:gpt-6-luna") == [
         "gemini:gemini-3.8-flash"
     ]
+
+
+def test_the_session_keeps_its_planner_so_a_failed_model_stays_switched_off(monkeypatch):
+    """0.9.4 test log: every request waited 60 s on the busy model again and
+    hit the out-of-quota backup again, because each task built a new planner.
+    The session now keeps a planner with backups, so the next task starts on
+    the model that worked."""
+    from types import SimpleNamespace
+
+    from windolive.server import session as sess
+
+    built = []
+    stubs = {"a": Stub("a", ["HTTP 503 from x: busy"]), "b": Stub("b", ["HTTP 429 from x: quota"]), "c": Stub("c")}
+
+    def fake_get_provider(spec, cfg):
+        built.append(spec)
+        return FallbackProvider(spec, ["b", "c"], stubs.__getitem__)
+
+    monkeypatch.setattr(sess, "get_provider", fake_get_provider)
+    me = SimpleNamespace(_planners={}, cfg=None)
+    first = sess.Session.planner_provider(me, "a")
+    assert run(first) == ["from c"]
+    again = sess.Session.planner_provider(me, "a")
+    assert again is first and built == ["a"]
+    # The next task goes straight to the model that worked: a and b are not asked again.
+    stubs["a"].errors, stubs["b"].errors = ["HTTP 503 from x: busy"], ["HTTP 429 from x: quota"]
+    assert run(again) == ["from c"]
+    assert stubs["a"].errors and stubs["b"].errors, "neither failed model was called again"
+
+
+def test_a_planner_without_backups_is_built_per_task(monkeypatch):
+    from types import SimpleNamespace
+
+    from windolive.server import session as sess
+
+    built = []
+    monkeypatch.setattr(sess, "get_provider", lambda spec, cfg: built.append(spec) or Stub(spec))
+    me = SimpleNamespace(_planners={}, cfg=None)
+    sess.Session.planner_provider(me, "x")
+    sess.Session.planner_provider(me, "x")
+    assert built == ["x", "x"] and me._planners == {}

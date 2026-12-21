@@ -351,6 +351,14 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Connecting the live conversation…", "أوصّل المحادثة المباشرة…"),
     ("Live: I'm listening.", "مباشر: أسمعك."),
+    (
+        "Preview only: real control is off, so I only show the steps.",
+        "معاينة فقط: التحكم الحقيقي مقفل، فأنا بس أوريك الخطوات.",
+    ),
+    (
+        "Right-click the icon by the clock and choose Real control to let me click and type.",
+        "اضغط بالزر الأيمن على الأيقونة جنب الساعة واختر Real control عشان أضغط وأكتب بنفسي.",
+    ),
     ("Talk to me.", "كلمني."),
     ("({} or Esc twice to end)", "({} أو Esc مرتين للإنهاء)"),
     ("Ending the conversation…", "أنهي المحادثة…"),
