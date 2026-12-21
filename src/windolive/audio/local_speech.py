@@ -186,7 +186,8 @@ def models_root() -> Path:
 
 def bundled_models() -> Path | None:
     """The MSI's brain\\models, next to the bundled brain\\python, when it
-    holds models: the Windows installer ships Whisper small there."""
+    holds models. Installers up to 0.9.4 shipped Whisper small there; newer
+    ones ship none and the app downloads it on demand."""
     if sys.platform != "win32":
         return None
     folder = Path(sys.executable).resolve().parent.parent / "models"

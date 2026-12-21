@@ -198,10 +198,19 @@ Write-Host "app: started, Settings saved an encrypted key, the talk shortcut ans
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import windolive.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
-# Voice for any key: the installed Whisper model loads from Program Files
-# (read only) and transcribes, without downloading anything.
-$env:WINDOLIVE_MODELS_DIR = ""
-& $Python -I -B -c "from windolive.audio import local_speech as l; d = l.model_dir('whisper:small'); assert 'Program Files' in str(d) or 'Windolive' in str(d), d; assert l.installed('whisper:small'); m = l.Model('whisper:small'); print('installed speech ok:', repr(m.transcribe(bytes(32000), 16000)), d)"
+# Voice for any key: no speech model ships (the MSI stays small); the app
+# downloads it on demand. The installed brain says so, then loads the model
+# build-msi.ps1 downloaded and transcribes with it.
+if (Test-Path -LiteralPath (Join-Path $InstallDir "brain\models")) { throw "a speech model was installed with the MSI" }
+$env:WINDOLIVE_MODELS_DIR = Join-Path $PSScriptRoot "out\speech-check-empty"
+$Fresh = & $Python -I -B -m windolive.cli speech-model status whisper:small
+Write-Host "a new PC: $Fresh"
+if ("$Fresh" -match "whisper:small ready") { throw "a new PC should have to download the speech model: $Fresh" }
+$Cached = Join-Path $PSScriptRoot "out\speech-check"
+if (-not (Test-Path -LiteralPath $Cached)) { $Cached = Join-Path $env:TEMP "windolive-speech-check" }
+$env:WINDOLIVE_MODELS_DIR = $Cached
+& $Python -I -B -m windolive.cli speech-model install whisper:small | Out-Null
+& $Python -I -B -c "from windolive.audio import local_speech as l; assert l.installed('whisper:small'); m = l.Model('whisper:small'); print('installed speech ok:', repr(m.transcribe(bytes(32000), 16000)), l.model_dir('whisper:small'))"
 $SpeechOk = $LASTEXITCODE
 Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR -ErrorAction SilentlyContinue
 if ($SpeechOk -ne 0) { throw "the installed on-device speech does not work" }

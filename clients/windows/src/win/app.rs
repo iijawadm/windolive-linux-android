@@ -2409,7 +2409,9 @@ numbers, no spaces) and paste it again.",
             let _ = PostMessageW(Some(main), WM_REBUILD_SETTINGS, WPARAM(0), LPARAM(0));
         }
     }
-    prepare_speech(true);
+    // In the background and silently: a bar line only if the person talks
+    // before it is ready.
+    prepare_speech(false);
     hide_later(9000);
 }
 

@@ -237,18 +237,22 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# On-device speech ships inside the MSI: a Claude or OpenRouter key alone can
-# talk (Whisper small, Arabic included). The brain downloads the pinned files
-# from Hugging Face and checks each SHA-256 (audio\local_speech.py) into
-# brain\models, where the bundled brain looks first.
-$Models = Join-Path $Stage "brain\models"
-$env:WINDOLIVE_MODELS_DIR = $Models
+# On-device speech (Whisper small, Arabic included) is NOT shipped: the MSI
+# stays small. The app downloads it on demand, in the background, only for a
+# key without its own speech-to-text (Claude, DeepSeek, OpenRouter); Gemini
+# and OpenAI keys never need it. The brain downloads the pinned files from
+# Hugging Face and checks each SHA-256 (audio\local_speech.py). Here it is
+# downloaded outside the MSI, to out\speech-check, only to prove that the
+# bundled runtime loads it and transcribes; check-msi.ps1 reuses that copy.
+if (Test-Path -LiteralPath (Join-Path $Stage "brain\models")) { throw "brain\models must not be in the MSI" }
+$SpeechCheck = Join-Path $Out "speech-check"
+$env:WINDOLIVE_MODELS_DIR = $SpeechCheck
 & $Python -I -B -m windolive.cli speech-model install whisper:small
 $Got = $LASTEXITCODE
-Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR
-if ($Got -ne 0) { throw "the speech model did not download" }
+if ($Got -ne 0) { Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR; throw "the speech model did not download" }
 $Status = & $Python -I -B -c "import sys; from windolive.audio import local_speech as l; print(l.installed('whisper:small'), l.runtime_available())"
-if ("$Status".Trim() -ne "True True") { throw "the bundled speech model or its runtime is not usable: $Status" }
+Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR
+if ("$Status".Trim() -ne "True True") { throw "the speech model or its runtime is not usable: $Status" }
 # onnxruntime's native module links the Visual C++ runtime (msvcp140*.dll),
 # which the embeddable Python does not carry and a clean PC may lack. Ship
 # Microsoft's own signed copies next to it (they are redistributable), taken
@@ -264,9 +268,12 @@ foreach ($Dll in @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")) {
   if ($sig.Status -ne "Valid" -or -not $cn.StartsWith("Microsoft")) { throw "$Dll is not signed by Microsoft ($($sig.Status), '$cn')" }
   Copy-Item -LiteralPath $From -Destination $OrtCapi
 }
-# Load it for real: the runtime and the bundled model, not only their metadata.
+# Load it for real: the runtime and the downloaded model, not only their metadata.
+$env:WINDOLIVE_MODELS_DIR = $SpeechCheck
 & $Python -I -B -c "from windolive.audio import local_speech as l; m = l.Model('whisper:small'); print('speech runtime ok:', repr(m.transcribe(bytes(32000), 16000)), l.model_dir('whisper:small'))"
-if ($LASTEXITCODE -ne 0) { throw "the on-device speech runtime does not load" }
+$Got = $LASTEXITCODE
+Remove-Item -LiteralPath env:WINDOLIVE_MODELS_DIR
+if ($Got -ne 0) { throw "the on-device speech runtime does not load" }
 # The launchers: windolive.cmd (the Start menu entry) starts the brain through
 # windolive-brain.cmd and asks for tasks; bin\windolive-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
