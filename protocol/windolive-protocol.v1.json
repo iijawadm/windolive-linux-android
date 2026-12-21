@@ -410,7 +410,7 @@
       "x-swift": "WireCommand", "x-direction": "brain-to-client",
       "type": "object", "required": ["cmd_id", "line"], "additionalProperties": false,
       "properties": {
-        "cmd_id": {"type": "string"},
+        "cmd_id": {"type": "string", "description": "Unique within a session: the brain never reuses one. A client runs each cmd_id at most once and answers a repeated one with a bad_command result, never running it again."},
         "line": {"type": "string"},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},

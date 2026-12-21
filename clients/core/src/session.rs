@@ -155,6 +155,10 @@ pub struct Client<T: Transport> {
     /// Each command's line as the brain sent it, by cmd_id, so a run can
     /// print what was planned in words (local only).
     pub lines: Vec<(String, String)>,
+    /// Every cmd_id received in this session. A command id runs at most
+    /// once: the same id again (a resend, a replay) is refused, never run
+    /// twice. The brain numbers its commands and never reuses one.
+    seen_cmds: std::collections::HashSet<String>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
     /// Asks the person about a `confirm.request` (the Windows app's dialog).
@@ -205,6 +209,7 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             lines: Vec::new(),
+            seen_cmds: std::collections::HashSet::new(),
             refusals: Vec::new(),
             confirmer: None,
             audio_seq: 0,
@@ -518,9 +523,24 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
-                self.lines
-                    .extend(c.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone())));
-                self.queue.extend(c.cmds.iter().cloned());
+                for w in &c.cmds {
+                    if self.seen_cmds.insert(w.cmd_id.clone()) {
+                        self.lines.push((w.cmd_id.clone(), w.line.clone()));
+                        self.queue.push_back(w.clone());
+                    } else {
+                        // Already received: it ran, or runs, once. A second
+                        // click or a second line of text would be a real one.
+                        self.log.push(format!("duplicate command {} refused", w.cmd_id));
+                        let at = self.now();
+                        self.finished.push(CommandResult {
+                            cmd_id: w.cmd_id.clone(),
+                            ok: false,
+                            at,
+                            error: Some("bad_command: this cmd_id was already received; it never runs twice".into()),
+                            observed: None,
+                        });
+                    }
+                }
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
