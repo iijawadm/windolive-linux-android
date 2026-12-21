@@ -92,14 +92,20 @@ def test_same_app_matching():
     assert not same_app("Google Chrome", "Safari")
 
 
-def test_done_after_open_is_refused_while_another_app_is_in_front():
+def test_done_after_open_is_refused_while_another_app_is_in_front(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
     scripts = [
         'open "Google Chrome"\ndone "Opened Google Chrome."\n',
         'open "Google Chrome"\ndone "Opened Google Chrome."\n',
     ]
     decider = FakeDecider({"risk": 0, "step_done": 0.95})  # the pixel judge alone would pass it
     brain, provider, backend, _ = make(
-        scripts, decider=decider, max_turns=2, app_response_timeout_s=0.05, early_done_threshold=None
+        scripts,
+        decider=decider,
+        platform="macos",
+        max_turns=2,
+        app_response_timeout_s=0.05,
+        early_done_threshold=None,
     )
     brain.cfg.dry_run = False
     brain.frontmost_app = lambda: "Safari"
@@ -107,6 +113,22 @@ def test_done_after_open_is_refused_while_another_app_is_in_front():
     assert result.status == "unverified" and result.verified_p == 0.0
     ctx2 = provider.calls[1]["messages"][1].content
     assert '"Google Chrome" is not in front (the frontmost app is "Safari")' in ctx2
+
+
+def test_on_windows_the_client_has_already_checked_what_open_brought_forward(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    # "كلاود كود" is the Claude app: its window never shows the name that was
+    # asked for. The Windows client confirms the window itself or fails the line.
+    brain, provider, _, _ = make(
+        ['open "كلاود كود"\ndone "Opened."\n'],
+        platform="windows",
+        app_response_timeout_s=0.05,
+        early_done_threshold=None,
+    )
+    brain.cfg.dry_run = False
+    brain.frontmost_app = lambda: "Claude"
+    result = asyncio.run(brain.run("افتح كلاود كود"))
+    assert result.status == "done" and len(provider.calls) == 1
 
 
 def test_background_done_after_open_is_not_checked_against_the_front_app(monkeypatch):

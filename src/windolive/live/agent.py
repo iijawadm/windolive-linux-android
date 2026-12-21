@@ -1147,6 +1147,11 @@ class LiveAgent:
             # again (ten tries in a row in one user's log). Say why instead.
             self.model_broken = (self.s.clock.now(), hint, trouble_block_s(note))
             note = f"{note[:200]} -> {hint}"
+        if task_id in self.s.asked:
+            note = (
+                f"{note[:400]} [Nothing more happened yet: ask the user exactly this now, then delegate their "
+                "answer in their own words, as they say it.]"
+            )
         await self.backend.send_text(delegate_note(task_id, d["state"], note, getattr(self.s, "mode", "dry-run")))
 
     # ----------------------------------------------------------------- report

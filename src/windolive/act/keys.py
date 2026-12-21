@@ -103,6 +103,10 @@ KEY_CODES: dict[str, int] = {
     "rightcontrol": 62,
 }
 
+# Keys only the Windows client knows (clients/windows/src/keys.rs): what the
+# media keys of a keyboard do, whichever app is playing.
+MEDIA_KEYS = frozenset({"playpause", "nexttrack", "prevtrack"})
+
 ALIASES: dict[str, str] = {
     "command": "cmd",
     "meta": "cmd",
@@ -169,7 +173,7 @@ def normalize_key(name: str) -> str | None:
     k = name.strip().lower()
     if not k:
         return None
-    if len(k) == 1 and k in KEY_CODES:
+    if (len(k) == 1 and k in KEY_CODES) or k in MEDIA_KEYS:
         return k
     # Keep the internal Quartz names stable across platforms. On Windows
     # the literal Delete key is forward delete, while Backspace remains 0x08.

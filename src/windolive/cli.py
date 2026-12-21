@@ -1630,12 +1630,18 @@ def cmd_fast(args) -> int:
     store = fast.Phrases.in_data_dir(_config_from_args(args).data_dir)
     match args.fast_cmd or "list":
         case "test":
-            hit, why = fast.match(args.text, platform="windows", app_is_browser=args.browser, phrases=store)
-            if hit is None:
+            text = store.meaning(fast.key_of(args.text)) or args.text
+            front = "chrome" if args.browser else None
+            hit, why = fast.plan(text, platform="windows", phrases=store, front_app=front)
+            tried = fast.attempt(text, platform="windows", phrases=store) if hit is None else None
+            if hit is None and tried is None:
                 print(f"planner ({why})")
                 return 1
+            if tried is not None:
+                print("a name the catalogue does not know: looked up on the PC, else the planner")
+            hit = hit or tried
             print(f"fast: {hit.label} [{hit.kind} {hit.id}]")
-            for line in hit.lines or (f"scroll {hit.scroll} notches",):
+            for line in fast.choices.with_saved(hit.lines, store.profiles()) or (f"scroll {hit.scroll} notches",):
                 print(f"  {line}")
         case "forget":
             print(f"forgot {store.forget(args.text)}")
@@ -1643,8 +1649,12 @@ def cmd_fast(args) -> int:
             print(store.path)
         case _:
             data = store.items()
-            if not data["learned"] and not data["blocked"]:
+            if not any(data.values()):
                 print("no learned or corrected phrases yet")
+            for e in data["taught"]:
+                print(f"= {e['text']}: means {e['means']}  (you taught it)")
+            for browser, profile in data["profiles"].items():
+                print(f"= {browser}: always opens the profile {profile}")
             for e in data["learned"]:
                 print(f"+ {e['text']}: " + " | ".join(e["lines"]) + f"  (used {e['uses']}x)")
             for e in data["blocked"]:

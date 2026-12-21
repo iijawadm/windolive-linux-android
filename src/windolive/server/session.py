@@ -42,6 +42,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
+from .fast_session import FastRun, FastSession
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -273,7 +274,7 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
-class Session:
+class Session(FastSession):
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
@@ -416,6 +417,9 @@ class Session:
         self._fast_phrases = None
         self.last_fast = None
         self.fast_learn: dict[int, str] = {}
+        self.fast_runs: dict[int, FastRun] = {}
+        self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.fast_target = None  # (brain clock, Target): what "it" is in the next request
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -1147,6 +1151,9 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if key is None and provider is None and self.fast_windows():
+            # "الشغل" -> "افتح كروم بروفايل العمل", when the user taught it.
+            text = self.fast_phrases().meaning(fast.key_of(text)) or text
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1162,24 +1169,14 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
+            learnable = user if learn is None else learn
+            if (started := self.fast_start(text, app, mode, decider, user, learnable)) is not None:
+                return started
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
-            # Not in a session bound to one app (private capture): its words
-            # are about that app ("search for Jev" searches there), and a
-            # fast command would act outside it.
-            if not self.target_app and self.fast_correction(text) is None:
-                hit, why = fast.match(
-                    text,
-                    platform=self.platform,
-                    front_app=app,
-                    phrases=self.fast_phrases(),
-                )
-                if hit is not None:
-                    return self.start_fast(text, hit, mode, decider, user=user)
-                log(f"fast command: none ({why})")
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1332,6 +1329,8 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+                if self.fast_windows():
+                    self.note_target_lines(b.confirmed)
                 try:
                     await self.fast_learned(t, b, result)
                 except Exception as exc:  # noqa: BLE001 - learning never fails a task that worked
@@ -1442,7 +1441,7 @@ class Session:
         except RuntimeError:  # no loop (a direct call in a test)
             fn(*args)
 
-    def start_fast(self, text, hit, mode=None, decider=None, user=False):
+    def start_fast(self, text, hit, mode=None, decider=None, user=False, learn=False):
         """Run a fast command (src/windolive/fast) as an instant task."""
         if hit.scroll:
             intent = instant.Intent("scroll", dy=hit.scroll * instant.NOTCH_PX, label=hit.label)
@@ -1452,7 +1451,7 @@ class Session:
         if hit.kind == "learned":
             self._fast_write(self.fast_phrases().used, hit.key)
         log(f"fast command: {hit.kind} {hit.id!r} score={hit.score}")
-        return self.start_instant(text, intent, mode, decider, user=user)
+        return self.start_instant(text, intent, mode, decider, user=user, run=FastRun(hit, text, learn))
 
     async def fast_learned(self, t, b, result):
         """After a planner task: keep its request as a fast phrase when it
@@ -1477,7 +1476,7 @@ class Session:
                 if await asyncio.to_thread(self.fast_phrases().learn, key, text, ran):
                     log(f"fast command learned from task {t.id} ({len(fast.steady_lines(ran))} lines)")
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, run=None):
         """Run an instant command as a task of its own (src/windolive/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -1488,6 +1487,8 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
+        if run is not None:
+            self.fast_runs[t.id] = run
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
@@ -1502,6 +1503,8 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        run = self.fast_runs.pop(t.id, None)
+        takeover = None
         status = "stopped"
         limit = self.cfg.max_seconds
         if intent.kind == "fast" or intent.label:
@@ -1521,6 +1524,12 @@ class Session:
                 await b.raw(lines)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and len(b.timings) >= len(lines)
+                other = None
+                if run is not None and failed and (why := failed[0].extra.get("error")):
+                    other = await self.fast_failed(t, b, run, lines, why)
+                    if other == "planner":
+                        takeover = why
+                    ran = ran or other == "ran"
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
                 # ignores the event): it is done only when the screen shows it.
@@ -1528,8 +1537,11 @@ class Session:
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
             done_as = f"fast command ({intent.label})" if intent.label else "instant"
-            self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed), t.id)
-            if ran and moved is not True:
+            if other is None or other == "ran":
+                self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed), t.id)
+            if other in ("asked", "planner"):
+                status = other
+            elif ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
                 why = self.SCROLL_NOT_SEEN[status]
@@ -1552,6 +1564,10 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                if run is not None:
+                    if run.plan.target is not None or run.plan.clears_target:
+                        self.note_target(run.plan.target)
+                    self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -1575,6 +1591,9 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if takeover is not None:
+            await self.fast_takeover(t, b, run, takeover)
+            return
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

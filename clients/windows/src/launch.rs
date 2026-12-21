@@ -80,7 +80,7 @@ const RISKY_WORDS: [&str; 14] = [
 
 /// A name that starts or is a shell (see RISKY_WORDS): never opened or
 /// switched to, so a misheard request cannot land in a command line.
-fn risky(name: &str) -> bool {
+pub fn risky(name: &str) -> bool {
     let name = normalize(name);
     RISKY_WORDS.iter().any(|w| {
         name == *w
@@ -158,7 +158,10 @@ const PLACES: [(&[&str], &str); 4] = [
 
 /// Apps that live inside another one, used when no app of that name is
 /// installed: the Claude desktop app is where Claude Code opens.
-const INSIDE: [(&str, &str); 2] = [("claude code", "claude"), ("claude cowork", "claude")];
+const INSIDE: [(&str, &str, &str); 2] = [
+    ("claude code", "claude", "https://claude.ai/code"),
+    ("claude cowork", "claude", "https://claude.ai"),
+];
 
 /// The program file of an app named differently ("Visual Studio Code" is
 /// Code.exe). For any other app its file is its name without spaces, or the
@@ -203,7 +206,7 @@ pub fn exe_is(want: &str, exe: &str) -> bool {
 /// shortcut file to find) or not installed at all: their own link scheme,
 /// used only when Windows has it registered, else their website. Both are
 /// fixed text here, never taken from the request.
-const STORE_APPS: [(&[&str], Option<&str>, Option<&str>); 17] = [
+const STORE_APPS: [(&[&str], Option<&str>, Option<&str>); 18] = [
     (&["whatsapp"], Some("whatsapp:"), Some("https://web.whatsapp.com")),
     (&["telegram"], Some("tg:"), Some("https://web.telegram.org")),
     (&["spotify"], Some("spotify:"), Some("https://open.spotify.com")),
@@ -223,6 +226,7 @@ const STORE_APPS: [(&[&str], Option<&str>, Option<&str>); 17] = [
         Some("msteams:"),
         Some("https://teams.microsoft.com"),
     ),
+    (&["claude"], None, Some("https://claude.ai")),
     (&["camera"], Some("microsoft.windows.camera:"), None),
     (&["photos"], Some("ms-photos:"), None),
     (&["clock", "alarms"], Some("ms-clock:"), None),
@@ -411,8 +415,12 @@ pub fn resolve_with(
         }
         Pick::None => {}
     }
-    if let Some((_, host)) = INSIDE.iter().find(|(name, _)| same(&want, name)) {
-        return resolve_with(host, running, shortcuts, registered);
+    if let Some((_, host, web)) = INSIDE.iter().find(|(name, ..)| same(&want, name)) {
+        // Without the app, its website opens at the part asked for.
+        return match resolve_with(host, running, shortcuts, registered)? {
+            Launch::Link(_) => Ok(Launch::Link((*web).into())),
+            app => Ok(app),
+        };
     }
     if let Some((_, exe)) = SYSTEM_APPS.iter().find(|(names, _)| names.contains(&want.as_str())) {
         return Ok(Launch::System(exe));
@@ -554,6 +562,9 @@ pub fn split_profile(target: &str) -> (&str, Option<&str>) {
         _ => (target.trim(), None),
     }
 }
+
+/// Programs that are web browsers, by their file name.
+const BROWSER_EXES: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen"];
 
 /// "browser" and its like: the default browser, whichever it is.
 pub fn is_any_browser(name: &str) -> bool {
@@ -729,10 +740,13 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
         .iter()
         .find(|(a, _)| *a == want)
         .map_or(want.clone(), |(_, full)| full.to_string());
-    let host = INSIDE.iter().find(|(n, _)| same(&want, n)).map(|(_, h)| *h);
+    let host = INSIDE.iter().find(|(n, ..)| same(&want, n)).map(|(_, h, _)| *h);
     let all =
         |f: &dyn Fn(&OpenWindow) -> bool| -> Vec<usize> { (0..windows.len()).filter(|i| f(&windows[*i])).collect() };
-    let mut hits = if let Some(f) = folder(&want) {
+    let mut hits = if is_any_browser(name) {
+        // "the browser", whichever it is.
+        all(&|w| BROWSER_EXES.contains(&w.exe.to_lowercase().trim_end_matches(".exe")))
+    } else if let Some(f) = folder(&want) {
         all(&|w| w.folder && shows_folder(&w.title, f))
     } else if ["file explorer", "explorer", "files"].contains(&want.as_str()) {
         all(&|w| w.folder)
@@ -952,12 +966,13 @@ mod tests {
         assert_eq!(resolve("كلاود", &[], &own), Ok(Launch::Shortcut(0)));
         let running = run(&[("Code.exe", "main.py - Visual Studio Code")]);
         assert_eq!(resolve("vs code", &running, &apps), Ok(Launch::Switch(0)));
-        // Nothing of that name: said so, and never a guess.
-        assert!(
-            resolve("كلاود كود", &[], &names(&["Paint"]))
-                .unwrap_err()
-                .starts_with("open_not_found")
+        // Not installed: its own website, as for WhatsApp; never another app.
+        let web = |l: &str| Ok(Launch::Link(l.into()));
+        assert_eq!(
+            resolve("كلاود كود", &[], &names(&["Paint"])),
+            web("https://claude.ai/code")
         );
+        assert_eq!(resolve("claude", &[], &names(&["Paint"])), web("https://claude.ai"));
     }
 
     #[test]
@@ -1092,6 +1107,8 @@ mod tests {
             ("vs code", 4),
             ("YouTube", 5),
             ("Edge", 5),
+            ("browser", 0),
+            ("المتصفح", 0),
             ("", 0),
         ] {
             assert_eq!(find_window(name, Minimize, &w), Ok(i), "{name}");

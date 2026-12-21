@@ -9,6 +9,10 @@ When the user corrects a fast command right after it ran ("لا، غلط",
 "no, not that"), that request is blocked: it goes to the planner from then
 on, and any lines learned for it are dropped.
 
+Two more things the user says once: `taught`, a phrase and the words it
+stands for (teach.py), and `prefs`, the browser profile to open without
+asking (choices.py).
+
 One small JSON file in the data folder (~/.windolive/fast-phrases.json),
 kept only while Memory is on; readable and editable by hand, and a broken
 file is read as empty. Learned lines are ordinary command lines: they run
@@ -34,6 +38,8 @@ MAX_BLOCKED = 200
 MAX_LINES = 3
 MAX_KEY_CHARS = 120
 MAX_LINE_CHARS = 300
+MAX_TAUGHT = 200
+MAX_PREFS = 20
 
 # A learned job replays without looking at the screen, so only lines that
 # do the same thing wherever the pointer is and whatever is on screen:
@@ -65,6 +71,10 @@ def steady_lines(lines: list[str]) -> tuple[str, ...] | None:
             text = p.args.get("text", "")
             if not isinstance(text, str) or not text.strip() or link_error(text):
                 return None
+        elif verb == "window":
+            # Never a close: that one is asked about every time.
+            if p.args.get("action") == "close":
+                return None
         elif verb == "press":
             keys = set(p.args.get("keys") or ())
             if not keys or not (keys & _STEADY_KEYS or keys <= _MEDIA_KEYS):
@@ -87,6 +97,8 @@ class Phrases:
         self._lock = threading.Lock()
         self._learned: dict[str, dict] = {}
         self._blocked: dict[str, float] = {}
+        self._taught: dict[str, dict] = {}
+        self._prefs: dict[str, str] = {}
         self._mtime: float | None = None
 
     @classmethod
@@ -104,11 +116,14 @@ class Phrases:
         except OSError:
             if self._mtime is not None:  # deleted by hand: forget it all
                 self._learned, self._blocked, self._mtime = {}, {}, None
+                self._taught, self._prefs = {}, {}
             return
         if mtime == self._mtime:
             return
         learned: dict[str, dict] = {}
         blocked: dict[str, float] = {}
+        taught: dict[str, dict] = {}
+        prefs: dict[str, str] = {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -129,7 +144,17 @@ class Phrases:
             for e in raw.get("blocked", []) if isinstance(raw.get("blocked"), list) else []:
                 if isinstance(e, dict) and isinstance(e.get("key"), str) and e["key"].strip():
                     blocked[e["key"].strip()] = _num(e.get("t"))
+            for e in raw.get("taught", []) if isinstance(raw.get("taught"), list) else []:
+                if not isinstance(e, dict) or not all(isinstance(e.get(k), str) for k in ("key", "means")):
+                    continue
+                key, means = e["key"].strip(), " ".join(e["means"].split())
+                if key and means and len(key) <= MAX_KEY_CHARS and len(means) <= MAX_LINE_CHARS:
+                    taught[key] = {"text": str(e.get("text", key))[:300], "means": means, "t": _num(e.get("t"))}
+            for k, v in raw["profiles"].items() if isinstance(raw.get("profiles"), dict) else ():
+                if isinstance(v, str) and v.strip() and v.isprintable() and len(v) <= 80 and len(prefs) < MAX_PREFS:
+                    prefs[str(k).strip().lower()[:40]] = v.strip()
         self._learned, self._blocked, self._mtime = learned, blocked, mtime
+        self._taught, self._prefs = taught, prefs
 
     def lookup(self, key: str) -> tuple[str, ...] | None:
         with self._lock:
@@ -148,7 +173,22 @@ class Phrases:
             return {
                 "learned": [{"key": k, **v} for k, v in self._learned.items()],
                 "blocked": [{"key": k, "t": t} for k, t in self._blocked.items()],
+                "taught": [{"key": k, **v} for k, v in self._taught.items()],
+                "profiles": dict(self._prefs),
             }
+
+    def meaning(self, key: str) -> str | None:
+        """What a phrase the user taught stands for, in their words."""
+        with self._lock:
+            self._refresh()
+            e = self._taught.get(key)
+            return e["means"] if e else None
+
+    def profiles(self) -> dict[str, str]:
+        """The browser profile to open without asking, per browser."""
+        with self._lock:
+            self._refresh()
+            return dict(self._prefs)
 
     # ----------------------------------------------------------------- write
     def learn(self, key: str, text: str, lines: list[str]) -> bool:
@@ -173,6 +213,41 @@ class Phrases:
             self._save()
         return True
 
+    def teach(self, key: str, text: str, means: str) -> bool:
+        """Keep `means` for the phrase `key`; it replaces what was learned or
+        blocked for it: the user said so now."""
+        means = " ".join(means.split())
+        if not key or len(key) > MAX_KEY_CHARS or not means or len(means) > MAX_LINE_CHARS:
+            return False
+        with self._lock:
+            self._refresh()
+            self._learned.pop(key, None)
+            self._blocked.pop(key, None)
+            self._taught.pop(key, None)
+            self._taught[key] = {"text": " ".join(text.split())[:300], "means": means, "t": time.time()}
+            while len(self._taught) > MAX_TAUGHT:
+                del self._taught[next(iter(self._taught))]
+            self._save()
+        return True
+
+    def prefer(self, browser: str, profile: str) -> None:
+        with self._lock:
+            self._refresh()
+            self._prefs[browser] = profile
+            while len(self._prefs) > MAX_PREFS:
+                del self._prefs[next(iter(self._prefs))]
+            self._save()
+
+    def ask_profiles(self) -> bool:
+        """Ask again which profile; False when none was saved."""
+        with self._lock:
+            self._refresh()
+            had = bool(self._prefs)
+            self._prefs = {}
+            if had:
+                self._save()
+        return had
+
     def used(self, key: str) -> None:
         with self._lock:
             self._refresh()
@@ -187,6 +262,7 @@ class Phrases:
         with self._lock:
             self._refresh()
             self._learned.pop(key, None)
+            self._taught.pop(key, None)
             self._blocked.pop(key, None)
             self._blocked[key] = time.time()
             while len(self._blocked) > MAX_BLOCKED:
@@ -201,12 +277,16 @@ class Phrases:
         want = key_of(text) if text.strip() else ""
         with self._lock:
             self._refresh()
-            before = len(self._learned) + len(self._blocked)
+            before = len(self._learned) + len(self._blocked) + len(self._taught)
             self._learned = {
                 k: v for k, v in self._learned.items() if want and want not in k and want not in key_of(v["text"])
             }
             self._blocked = {k: t for k, t in self._blocked.items() if want and want not in k}
-            gone = before - len(self._learned) - len(self._blocked)
+            self._taught = {k: v for k, v in self._taught.items() if want and want not in k}
+            gone = before - len(self._learned) - len(self._blocked) - len(self._taught)
+            if not want and self._prefs:
+                gone += len(self._prefs)
+                self._prefs = {}
             if gone:
                 self._save()
         return gone
@@ -220,6 +300,8 @@ class Phrases:
             "version": 1,
             "learned": [{"key": k, **v} for k, v in self._learned.items()],
             "blocked": [{"key": k, "t": t} for k, t in self._blocked.items()],
+            "taught": [{"key": k, **v} for k, v in self._taught.items()],
+            "profiles": self._prefs,
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

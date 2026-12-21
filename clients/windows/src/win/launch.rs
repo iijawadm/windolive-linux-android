@@ -101,7 +101,7 @@ fn store_and_desktop_apps() -> windows::core::Result<Vec<(String, HSTRING)>> {
             ) else {
                 continue;
             };
-            if launch::is_app_name(&shown) && launch::is_app_id(&id) {
+            if launch::is_app_name(&shown) && !launch::risky(&shown) && launch::is_app_id(&id) {
                 out.push((shown, HSTRING::from(format!(r"shell:AppsFolder\{id}"))));
             }
         }

@@ -1,0 +1,294 @@
+"""The session's side of fast commands (src/windolive/fast): what a request
+means before any model is asked, and what happens when a line of it could
+not run.
+
+    taught phrase -> its meaning -> teaching / an answer to our question
+    -> fast plan -> instant command -> a name to try -> the planner
+
+A name the client does not find, or a window that is not open, is not the
+end: the planner takes the same task over and is told what already ran. A
+name that fits several things is asked about, once, with the real choices.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, replace
+
+from .. import fast, instant
+from ..commands import parse_line, quote
+from ..fast.text import is_arabic
+from ..platforms import resolve_platform
+
+TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
+NOT_THERE = ("open_not_found", "window_not_found")
+
+
+@dataclass(frozen=True)
+class FastRun:
+    """A fast task under way: its plan, and the request as the user said it."""
+
+    plan: fast.Plan
+    text: str
+    learn: bool = False  # the planner's way may be learned if it takes over
+
+
+def log(line: str) -> None:
+    from .session import log as session_log
+
+    session_log(line)
+
+
+def arabic(text: str) -> bool:
+    return any(is_arabic(w) for w in str(text).split())
+
+
+class FastSession:
+    """Mixed into Session. State: `_fast_phrases`, `last_fast`,
+    `fast_runs`, `fast_choice`, `fast_target`."""
+
+    def fast_windows(self) -> bool:
+        """Fast commands here: the user's PC runs Windows, and the session is
+        not bound to one app (its words are about that app, and a fast
+        command would act outside it)."""
+        try:
+            return resolve_platform(self.platform) == "windows" and not self.target_app
+        except ValueError:
+            return False
+
+    def fast_last(self) -> fast.Target | None:
+        """What "it" is: the last command's window, while that is recent."""
+        if self.fast_target is None or not 0 <= self.clock.now() - self.fast_target[0] <= TARGET_S:
+            return None
+        return self.fast_target[1]
+
+    def note_target(self, target: fast.Target | None) -> None:
+        self.fast_target = (self.clock.now(), target) if target is not None else None
+
+    def note_target_lines(self, confirmed) -> None:
+        """After a planner task: "it" is what its last open or window line
+        was about, else unknown."""
+        target = None
+        for entry in confirmed:
+            line, _, status = entry.rpartition(" (")
+            if status != "ok)":
+                continue
+            p = parse_line(line)
+            verb = getattr(p, "verb", "")
+            if verb == "open":
+                text = str(p.args["text"])
+                name = text.partition(" profile ")[0]
+                target = None if "://" in text else fast.Target(name, line)
+            elif verb == "window":
+                name = str(p.args["text"])
+                target = fast.Target(name) if name and p.args["action"] != "close" else None
+        self.note_target(target)
+
+    def fast_start(self, text, app, mode, decider, user, learn):
+        """The task that does `text` without a model, or None."""
+        if not self.fast_windows():
+            return None
+        phrases = self.fast_phrases()
+        said = text
+        if self.fast_correction(text) is not None:
+            self.fast_choice = None
+            return None
+        if (reply := self._fast_answer(text, app)) is not None:
+            if isinstance(reply, str):
+                return self.start_reply(text, reply, user=user)
+            return self._run_plan(said, reply, mode, decider, user, learn)
+        if taught := fast.teach.parse(text):
+            return self._teach(text, *taught, user=user)
+        if fast.choices.is_ask_again(text):
+            self._fast_write(phrases.ask_profiles)
+            return self.start_reply(
+                text,
+                "تمام، بسألك عن البروفايل كل مرة." if arabic(text) else "OK, I will ask which profile every time.",
+                user=user,
+            )
+        plan, why = fast.plan(text, platform=self.platform, phrases=phrases, front_app=app, last=self.fast_last())
+        if plan is None:
+            intent = instant.match(
+                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+            )
+            if intent is not None and (
+                intent.kind != "open" or "://" in intent.text or intent.text.startswith("mailto:")
+            ):
+                return None  # start() runs it
+            plan = fast.attempt(text, platform=self.platform, phrases=phrases)
+            if plan is None and intent is not None and not phrases.blocked(fast.key_of(text)):
+                line = f"open {quote(intent.text)}"
+                plan = fast.Plan(
+                    (line,),
+                    f"open {intent.text}",
+                    kind="open",
+                    id=intent.text,
+                    key=fast.key_of(text),
+                    target=fast.Target(intent.text, line),
+                    tries=True,
+                )
+        if plan is None:
+            log(f"fast command: none ({why})")
+            return None
+        return self._run_plan(said, plan, mode, decider, user, learn)
+
+    def _run_plan(self, text, plan, mode, decider, user, learn):
+        lines = fast.choices.with_saved(plan.lines, self.fast_phrases().profiles())
+        plan = replace(plan, lines=lines)
+        return self.start_fast(text, plan, mode, decider, user=user, learn=learn)
+
+    # ----------------------------------------------------------- the choice
+    def _fast_answer(self, text, app):
+        """What an answer to our question does: a Plan to run, a reply to
+        say, or None when `text` is a new request."""
+        c = self.fast_choice
+        if c is None:
+            return None
+        self.fast_choice = None  # asked once: anything else is a new request
+        if not 0 <= self.clock.now() - c.t <= fast.choices.ANSWER_S:
+            return None
+        if fast.choices.is_cancel(text):
+            return "تمام، ما سويت شي." if arabic(c.text) or arabic(text) else "OK, nothing was opened."
+        option = fast.choices.answer(c, text)
+        if option is None:
+            return None
+        if option not in c.options:
+            # A name in other letters, or a new request that looks like one.
+            hit, _ = fast.plan(text, platform=self.platform, front_app=app, last=self.fast_last())
+            if hit is not None:
+                return None
+        line = fast.choices.line_for(c, option)
+        if c.kind == "profile" and fast.choices.wants_always(text):
+            key = fast.choices.browser_key(c.line)
+            named = fast.choices.browser_key(f'open "{c.browser} profile ?"') if c.browser else None
+            for k in {key, named} - {None}:
+                self._fast_write(self.fast_phrases().prefer, k, option)
+        p = parse_line(line)
+        name = str(p.args["text"]).partition(" profile ")[0]
+        action = p.args.get("action")
+        return fast.Plan(
+            (line, *c.rest),
+            f"{c.browser} {option}".strip() if c.kind == "profile" else option,
+            kind="answer",
+            id=option,
+            target=fast.Target(name, line if p.verb == "open" else "") if action != "close" else None,
+            clears_target=action == "close",
+            tries=True,
+        )
+
+    def ask_choice(self, t, choice):
+        """Put the question to the user; the next request may answer it."""
+        self.fast_choice = choice
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.asked.add(t.id)
+        q = fast.choices.question(choice)
+        self.tasks.note(q, t.id)
+        return q
+
+    # ------------------------------------------------------------- teaching
+    def _teach(self, text, phrase, meaning, user):
+        phrases = self.fast_phrases()
+        key = fast.key_of(phrase)
+        ar = arabic(text)
+        if not key or key == fast.key_of(meaning):
+            return None
+        self._fast_write(phrases.teach, key, phrase, meaning)
+        log("fast command: a phrase was taught")
+        if phrases.path is None:
+            tail = (
+                " (لهالجلسة فقط: شغّل الذاكرة من الإعدادات عشان أحفظها.)"
+                if ar
+                else " (For this session only: turn Memory on in Settings to keep it.)"
+            )
+        else:
+            tail = ""
+        reply = f"فهمت. لما تقول «{phrase}» بسوي: {meaning}." if ar else f"Got it. “{phrase}” now means: {meaning}."
+        return self.start_reply(text, reply + tail, user=user)
+
+    def start_reply(self, text, reply, user=False):
+        """A task that only answers: no line, no model."""
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self._reply(t, reply))
+        return self.describe(t)
+
+    async def _reply(self, t, reply):
+        await self.publish_tasks()
+        await self.emit("say", text=reply)
+        self.tasks.note(reply, t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ---------------------------------------------------- when a line failed
+    async def fast_failed(self, t, b, run, lines, error):
+        """A line of a fast task was refused with `error`: "asked" after a
+        question, "ran" when another way worked, "planner" when the planner
+        should take the task, or None (tell the user)."""
+        code = str(error).split(":")[0].strip()
+        at = len(b.timings) - 1
+        failed, rest = lines[at], lines[at + 1 :]
+        choice = fast.choices.parse(error, failed, rest, text=run.text, t=self.clock.now())
+        if choice is not None:
+            await self.emit("say", text=self.ask_choice(t, choice))
+            return "asked"
+        if code == "window_not_found" and run.plan.fallback and failed in run.plan.lines:
+            fallback = fast.choices.with_saved(run.plan.fallback, self.fast_phrases().profiles())
+            from .session import NoModel
+
+            again = self.brain(model=NoModel())  # the refusal ended this one's turn
+            await again.raw(list(fallback))
+            b.confirmed[:] = again.confirmed
+            if any(m.extra.get("verdict") == "deny" for m in again.timings):
+                return None
+            bad = next((m.extra["error"] for m in again.timings if m.extra.get("error")), None)
+            if bad is None:
+                return "ran"
+            choice = fast.choices.parse(bad, fallback[-1], (), text=run.text, t=self.clock.now())
+            if choice is not None:
+                await self.emit("say", text=self.ask_choice(t, choice))
+                return "asked"
+            code = str(bad).split(":")[0].strip()
+        return "planner" if code in NOT_THERE and self.planner_ready() else None
+
+    def planner_ready(self) -> bool:
+        from .dispatch import scripted
+
+        spec = self.cfg.provider
+        if scripted(spec) and not self.scripted_ok(self.mode):
+            return False
+        try:
+            self.require_key(spec)
+        except ValueError:
+            return False
+        return True
+
+    async def fast_takeover(self, t, b, run, error):
+        """The planner does the task a fast command could not, told what ran."""
+        ran = [e for e in b.confirmed if e.endswith(" (ok)")]
+        hint = (
+            f"A quick try at this task stopped: the PC answered {str(error)[:300]!r}. "
+            + (f"Already done, do not repeat: {'; '.join(ran)[:400]}. " if ran else "")
+            + "Look at the screenshot and do what the user asked, by the exact names you can see. "
+            "If there is no such thing on this PC, say so."
+        )
+        log(f"fast command: handed to the planner ({str(error).split(':')[0]})")
+        self.last_fast = None
+        if run.learn:
+            self.fast_learn[t.id] = run.text
+        self.task_context[t.id] = "\n".join(x for x in (self.task_context.get(t.id, ""), hint) if x)
+        try:
+            planner = self.brain(planning=True)
+        except Exception as exc:  # noqa: BLE001 - told to the user like any crash
+            await self.task_crashed(t, exc)
+            self.tasks.done(t.id)
+            self.current = None
+            await self.publish_tasks()
+            await self.label("Listening")
+            return
+        await self.plan(planner, t)
