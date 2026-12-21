@@ -436,6 +436,7 @@ fn start() -> Result<(), String> {
         let settings = look::create(instance, &version_label())?;
         super::cmdlog::create(instance)?;
         super::tour::create(instance)?;
+        super::tour::notify(main);
         // 0.7.0, once: the planner becomes the strong model (split brain).
         if let Some(path) = settings_path() {
             let mut saved = Settings::load(&path);
