@@ -42,7 +42,10 @@ ApplicationFrameHost, which draws every Store app's frame:
 matches, the error lists the visible windows it considered (title, executable
 file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
-Esc twice stops everything.
+Esc twice stops everything. Ctrl+C stops the task the same way (held keys are
+let go and the run prints `stopped`); a second Ctrl+C ends the program at once.
+A key saved in the app's Settings, its model and its "careful" setting are
+used by a brain this binary starts, as in the app.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
@@ -68,11 +71,11 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Capture, full screen | Windows.Graphics.Capture monitor item, D3D11 staging readback, WIC JPEG | `frame.rs` (crop, fit the longer edge to 1920) |
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
 | Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
-| Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
+| Secure fields | `IsPassword` cached, and an edit whose name, automation id, help text or class reads like a secret (password, PIN, OTP, Arabic words too) counts as one; the value is never in the cache request and is read afterwards for plain fields only, never for a secret field or under one; a secret field is never acted on by element; before a frame is encoded, the secret edits of the app in front (full screen) or of the target (Private mode) are found with one `FindAllBuildCache` (250 ms UIA timeouts) and painted gray | `uia.rs` (`reads_value`, `plan_act`, `looks_secret`), `frame.rs` (`blank`), `win/secrets.rs` |
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
-| Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice; hooks Windows removes silently (past `LowLevelHooksTimeout`) are caught by comparing `GetLastInputInfo` with the newest event the hooks saw: the missed input counts as the user's and the hooks are installed again; the app's Quit and Ctrl+C (`monitor::close`) reach the session as Esc twice | `hooks.rs` (`HookWatch`, `stop_asked`), `stop.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
@@ -85,10 +88,12 @@ non-elevated process's hooks. Click a normal window first, or close the
 terminal running `windolive-windows`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
-`windolive-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+`windolive-windows` refuses `--mode drive`; the Windows app drives after its
+one-time question. The drive code is tested with fakes on any OS and, on the
+Windows runner, by `tests/e2e_windows.rs` (real `SendInput`, key state read
+back with `GetAsyncKeyState`). Not covered by CI: Windows refusing input
+(an elevated window, the UAC prompt) and a window appearing in the instant
+between a check and its send; those are checked by hand before a release.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

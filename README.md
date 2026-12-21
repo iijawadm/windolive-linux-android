@@ -95,9 +95,9 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 - Before the first task, it names every service that will see your screen. Nothing is sent before you agree.
 - It asks again before anything you cannot undo (sending, deleting, paying).
 - **Esc twice** stops everything. Moving your mouse or typing also takes over.
-- Right-click the icon for Settings, real control on or off, the log, or quit.
+- Right-click the icon for Settings, real control on or off, the log, or quit. **Quit** during a task first stops it the way Esc twice does (any key or button it holds is let go), then closes.
 
-**Which keys?** Any one key does the thinking and the clicking. **Talking out loud needs a Gemini or OpenAI key** (a free Gemini key is enough). With only a Claude (Anthropic) or OpenRouter key, everything works by typing: click the icon next to the clock. Add a free Gemini key next to it in Settings and you can talk too; Claude keeps doing the work. Push to talk can also use a DeepSeek key for speech-to-text. Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
+**Which keys?** Any one key does the thinking and the clicking, and push to talk works with any key: with a Gemini, OpenAI or DeepSeek key that company turns your voice into text; with only a Claude (Anthropic) or OpenRouter key, Whisper runs on your PC (about 250 MB, downloaded once the first time you talk; you can type meanwhile). **The live conversation that talks back needs a Gemini or OpenAI key** (a free Gemini key is enough); add one next to your Claude key in Settings and Claude keeps doing the work. Arabic and other languages work. Keys set with `setx` still work; a key saved in Settings wins.
 
 ### Command line
 
@@ -109,7 +109,7 @@ windolive-windows --fake --text "show me a dry run"
 
 `--fake` uses a test image instead of your screen, so nothing is captured.
 
-**2. Pick a real model.** Set a key in the same terminal, for example:
+**2. Pick a real model.** A key saved in the app's Settings is used here too, with the same model and safety settings. Or set one in the same terminal, for example:
 
 ```powershell
 $env:OPENROUTER_API_KEY = "sk-or-..."      # or OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY
@@ -124,7 +124,7 @@ No key? Run a local model with [Ollama](https://ollama.com) and use `ollama:<mod
 windolive-windows --text "open Notepad and type hello from WINDOLIVE"
 ```
 
-Before the first frame, WINDOLIVE names every hosted service that will see your screen and waits for you to agree. Then it plans the task and shows each step.
+Before the first frame, WINDOLIVE names every hosted service that will see your screen and waits for you to agree. Then it plans the task and shows each step. **Ctrl+C** stops the task the way Esc twice does (and prints `stopped`); a second Ctrl+C ends the program at once. The command line answers no to every confirmation the brain asks (it has no dialog), so a step that needs your OK is skipped, never run.
 
 **4. Let it act inside one app** (Background mode, your pointer stays put):
 
@@ -181,7 +181,7 @@ The brain proves it is the one the client started (an HMAC handshake with a fres
 | `chatgpt:` | your ChatGPT plan through the Codex CLI you signed in with, no API key |
 | `fake:demo` | scripted demo, offline, no key |
 
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. See [.env.example](.env.example).
+Keys come from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) or from the app's Settings, which keeps them in `%APPDATA%\Windolive\keys.bin`, encrypted for your Windows account (DPAPI). They are never written to logs. See [.env.example](.env.example).
 
 ## Command grammar
 
@@ -210,10 +210,21 @@ Tools include `windolive_observe`, `windolive_run_task`, `windolive_act`, `windo
 
 - **Dry-run by default.** Nothing is clicked or typed until you choose a mode that acts.
 - **Asks before what you cannot undo.** Sending, deleting, purchases, payments and entering credentials ask first. Windows shell commands that delete, format or download-and-run are refused, and `open` never starts or switches to a shell (cmd, PowerShell, Terminal, WSL, script hosts), even from a misheard or partial name.
-- **Esc twice stops everything** in every mode, and held keys are let go.
-- **Your input wins.** Touching the mouse or keyboard while it acts stops the batch.
-- **Passwords stay out.** Password field values are never read, sent or acted on.
+- **Esc twice stops everything** in every mode, and held keys are let go. The app's Quit and Ctrl+C on the command line stop the same way. If Windows refuses to let a key go, WINDOLIVE keeps it on its list and tries again before anything else is sent.
+- **Your input wins.** Touching the mouse or keyboard while it acts stops the batch, also in the middle of a typed line or a pointer glide. If Windows silently drops the input hooks, WINDOLIVE notices the input they missed, counts it as yours, and puts the hooks back.
+- **Only the intended window.** Each click and key is checked against its window right before it is sent; if another window came up there, or the app was restarted, it is refused.
+- **Passwords stay out.** Password field values are never read, sent or acted on. Fields that look like passwords (by their name, also in Arabic) count too, and are painted gray in screenshots before they leave your PC.
 - **Private mode fails closed.** No window of the target app means no frame, never a full-screen fallback.
+- **A command runs once.** A command the brain sends twice is refused the second time.
+
+### Known limits
+
+- **Administrator windows.** Windows does not let a normal app type into, or see input in, a window running as administrator (and the UAC prompt). WINDOLIVE's input there is refused, and Esc twice may not reach it while such a window has focus. Do not run tasks next to elevated windows.
+- **A window that appears in the same instant.** Every message is checked right before it is sent, but Windows has no way to make the check and the send one step, so a window that pops up in the few microseconds between them can still get it.
+- **The screenshot is a moment old.** The model decides on a screenshot; if the screen changes before the step runs, the window check above is what stops a click on the wrong app, not the model.
+- **Password painting is best effort.** It covers fields the app reports through UI Automation, in the app in front (whole screen) or the bound app (Private mode). Fields an app draws itself without UI Automation, and password fields in other windows on a full-screen frame, are not painted.
+- **The Rust safety gate is not used yet.** `clients/brain/gate` matches the Python gate rule for rule (checked in CI), but only the Python gate decides at run time.
+- **The command line never drives** the real mouse and keyboard; that needs the app's one-time consent.
 
 Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
@@ -239,7 +250,8 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Signed auto-update that rolls back to the previous version if an update fails (0.8.0)
 - [x] Memory of your preferences and of what worked before, in a file you can read and edit (0.8.0)
 - [x] Learn a task by watching you do it once (0.8.0)
-- [ ] Speech-to-text on your own PC (no key needed for voice)
+- [x] Speech-to-text on your own PC for push to talk (Whisper, when your key has no speech of its own)
+- [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
 
@@ -259,7 +271,10 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
 - في الإعدادات تختار: تسمح له يتحكم بالماوس والكيبورد؟ إذا لا، يعرض لك الخطوات بس وما ينفذ شي.
 - الوضع الخاص: تربطه بتطبيق واحد فقط فلا يشوف ولا يلمس غيره.
-- ضغطتين على Esc توقف كل شي.
+- ضغطتين على Esc توقف كل شي، وتفك أي زر أو مفتاح ماسكه. وإذا اخترت Quit وهو يشتغل، يوقف المهمة بنفس الطريقة وبعدين يقفل.
+- يتأكد من النافذة قبل كل ضغطة وكل حرف. إذا طلعت نافذة ثانية مكانها، يرفض.
+- خانات كلمات السر ما يقرأها أبداً، ويغطيها بلون رمادي في صور الشاشة قبل ما تطلع من جهازك.
+- **حدود لازم تعرفها:** ما يقدر يكتب في نافذة شغّالة كمسؤول (Administrator) ولا في نافذة UAC، وممكن Esc ما يوصله وهي قدام. تغطية كلمات السر في الصور تشمل الخانات اللي يعلن عنها البرنامج لويندوز، مو كل خانة يرسمها البرنامج بنفسه.
 
 التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله.
 
@@ -268,7 +283,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 بعد التثبيت:
 
 1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
-   - **عشان تكلّمه بصوتك لازم مفتاح Gemini (مجاني) أو OpenAI.** لو عندك مفتاح Claude أو OpenRouter بس، كل شي يشتغل بالكتابة: اضغط على الأيقونة جنب الساعة واكتب طلبك. وإذا أضفت مفتاح Gemini مجاني معه، تقدر تتكلم، وClaude يكمّل الشغل.
+   - **الضغط مع الكلام (Push to talk) يشتغل مع أي مفتاح:** لو عندك مفتاح Claude أو OpenRouter بس، يحوّل صوتك لنص على جهازك نفسه (Whisper، حوالي 250 ميجا ينزل مرة وحدة أول ما تتكلم، وتقدر تكتب لين يخلص). **المحادثة الحيّة اللي يرد عليك فيها بصوت تحتاج مفتاح Gemini (مجاني) أو OpenAI.** أضف مفتاح Gemini مع مفتاح Claude، وClaude يكمّل الشغل.
 2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
 3. اضغط **Ctrl+Space** مرة وتكلّم، واضغطه مرة ثانية لما تخلص. (لو تبي الطريقة القديمة: اختر Push to talk في الإعدادات، واضغط مع الاستمرار وتكلّم.) أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
 
