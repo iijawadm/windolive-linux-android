@@ -290,6 +290,36 @@ const FOLDERS: [(KnownFolder, &[&str]); 6] = [
     (KnownFolder::Videos, &["videos", "الفيديوهات", "مقاطع الفيديو"]),
 ];
 
+/// `Downloads search CV`: the folder (None: all the user's files) and the
+/// words File Explorer looks for in it.
+pub fn file_search(target: &str) -> Option<(Option<KnownFolder>, &str)> {
+    let (place, words) = target.split_once(" search ")?;
+    let (place, words) = (normalize(place), words.trim());
+    let at = match folder(&place) {
+        Some(f) => Some(f),
+        None if place == "files" => None,
+        None => return None,
+    };
+    (!words.is_empty() && words.chars().count() <= 200 && !words.chars().any(char::is_control)).then_some((at, words))
+}
+
+/// File Explorer's own link for a search in `path`. Everything but letters
+/// and digits is encoded, so the words can add nothing to the link.
+pub fn search_link(path: &str, words: &str) -> String {
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    };
+    format!("search-ms:query={}&crumb=location:{}", enc(words), enc(path))
+}
+
 /// The known folder `name` (normalized) means.
 pub fn folder(name: &str) -> Option<KnownFolder> {
     FOLDERS.iter().find(|(_, names)| names.contains(&name)).map(|(f, _)| *f)
@@ -1006,6 +1036,27 @@ mod tests {
             Some(r"C:\Program Files\Mozilla Firefox\firefox.exe")
         );
         assert_eq!(program_of("rundll32 x"), None);
+    }
+
+    #[test]
+    fn files_are_searched_by_file_explorer() {
+        assert_eq!(
+            file_search("Downloads search السيرة الذاتية"),
+            Some((Some(KnownFolder::Downloads), "السيرة الذاتية"))
+        );
+        assert_eq!(file_search("Files search tax 2025"), Some((None, "tax 2025")));
+        for no in [
+            "Google search cats",
+            "Downloads",
+            "Downloads search  ",
+            "Windows search settings",
+        ] {
+            assert_eq!(file_search(no), None, "{no}");
+        }
+        assert_eq!(
+            search_link(r"C:\Users\a b", "cv&crumb=location:x"),
+            "search-ms:query=cv%26crumb%3Dlocation%3Ax&crumb=location:C%3A%5CUsers%5Ca%20b"
+        );
     }
 
     #[test]

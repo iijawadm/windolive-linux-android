@@ -21,6 +21,7 @@ from ..fast.text import is_arabic
 from ..platforms import resolve_platform
 
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
+QUESTION_S = 180.0  # a new request may answer the planner's question for this long
 NOT_THERE = ("open_not_found", "window_not_found")
 
 
@@ -45,7 +46,8 @@ def arabic(text: str) -> bool:
 
 class FastSession:
     """Mixed into Session. State: `_fast_phrases`, `last_fast`,
-    `fast_runs`, `fast_choice`, `fast_target`."""
+    `fast_runs`, `fast_choice`, `fast_target`, `fast_done`,
+    `open_question`."""
 
     def fast_windows(self) -> bool:
         """Fast commands here: the user's PC runs Windows, and the session is
@@ -55,6 +57,52 @@ class FastSession:
             return resolve_platform(self.platform) == "windows" and not self.target_app
         except ValueError:
             return False
+
+    # ------------------------------------------------- from request to request
+    def hand_over(self) -> dict | None:
+        """The short memory the app's next session starts with: in memory
+        only, and only while it is still about the last request."""
+        if not self.fast_windows():
+            return None
+        marks = {k: getattr(self, k) for k in ("last_fast", "fast_done", "fast_target", "open_question")}
+        phrases = self._fast_phrases
+        return {
+            "t0": self.clock.t0_mono,
+            "mode": self.mode,
+            "marks": {k: v for k, v in marks.items() if v is not None},
+            "choice": self.fast_choice,
+            # Memory is off: what was taught lives as long as the app runs.
+            "phrases": phrases if phrases is not None and phrases.path is None else None,
+        }
+
+    def take_over(self, short: dict | None) -> None:
+        """`short`: hand_over() of the app's last session."""
+        if not short or not self.fast_windows():
+            return
+        if short["phrases"] is not None and self.fast_phrases().path is None:
+            self._fast_phrases = short["phrases"]
+        if short["mode"] != self.mode or self.clock.now() + self.clock.t0_mono < short["t0"]:
+            return
+        shift = short["t0"] - self.clock.t0_mono  # that session's clock -> this one's
+        for name, (t, *rest) in short["marks"].items():
+            setattr(self, name, (t + shift, *rest))
+        if (c := short["choice"]) is not None:
+            self.fast_choice = replace(c, t=c.t + shift)
+
+    def note_question(self, request: str, question: str) -> None:
+        self.open_question = (self.clock.now(), str(request)[:300], str(question)[:400])
+
+    def question_hint(self) -> str | None:
+        """For the planner: the question the user may be answering now. Told
+        once."""
+        q, self.open_question = self.open_question, None
+        if q is None or not 0 <= self.clock.now() - q[0] <= QUESTION_S:
+            return None
+        return (
+            f"Just before this, the user asked: {q[1]!r}, and Windolive asked back: {q[2]!r}. "
+            "This request may be the answer: then do the earlier request with it. If it is a new request, "
+            "forget the earlier one."
+        )
 
     def fast_last(self) -> fast.Target | None:
         """What "it" is: the last command's window, while that is recent."""
@@ -97,6 +145,8 @@ class FastSession:
             if isinstance(reply, str):
                 return self.start_reply(text, reply, user=user)
             return self._run_plan(said, reply, mode, decider, user, learn)
+        if (back := self._fast_undo(text)) is not None:
+            return self._run_plan(said, back, mode, decider, user, False)
         if taught := fast.teach.parse(text):
             return self._teach(text, *taught, user=user)
         if fast.choices.is_ask_again(text):
@@ -136,6 +186,17 @@ class FastSession:
         lines = fast.choices.with_saved(plan.lines, self.fast_phrases().profiles())
         plan = replace(plan, lines=lines)
         return self.start_fast(text, plan, mode, decider, user=user, learn=learn)
+
+    def _fast_undo(self, text):
+        """The plan that takes the last fast command back, when asked to."""
+        if self.fast_done is None:
+            return None
+        t, lines = self.fast_done
+        if not fast.undo.asked(text, self.clock.now() - t) or (back := fast.undo.reverse(lines)) is None:
+            return None
+        return fast.Plan(
+            back, "تراجع" if arabic(text) else "undo", kind="undo", id="undo", key=fast.key_of(text), clears_target=False
+        )
 
     # ----------------------------------------------------------- the choice
     def _fast_answer(self, text, app):
@@ -182,6 +243,7 @@ class FastSession:
         self.last_fast = None  # "لا" now answers the question; it corrects nothing
         self.asked.add(t.id)
         q = fast.choices.question(choice)
+        self.note_question(choice.text or t.title, q)
         self.tasks.note(q, t.id)
         return q
 

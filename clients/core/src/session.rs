@@ -336,6 +336,11 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// The person pressed "it got me wrong": the request before this one.
+    pub fn send_wrong(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": "", "wrong": true }))
+    }
+
     /// One push to talk: the recording (PCM16 24 kHz mono, little endian) in
     /// 100 ms binary frames, then `input.audio.end`. The brain transcribes it
     /// and starts the task, as if it was typed.

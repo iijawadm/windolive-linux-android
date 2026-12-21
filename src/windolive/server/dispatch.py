@@ -144,6 +144,7 @@ class WireGate(SafetyGate):
             ask_unknown_focus=getattr(cfg, "ask_unknown_focus", True),
         )
 
+        self.unanswered = False  # the last question ran out of time
         self.held = session.held
         self.line = session.typed_line
 
@@ -208,6 +209,7 @@ class WireGate(SafetyGate):
                 countdown_s=CONFIRM_S,
                 question=self.question(cmd, verdict),
             )
+        self.unanswered = approved is None
         await s.label("Working")
         return approved is True
 
@@ -221,7 +223,14 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        self.unanswered = False
+        v = await super().finalize(cmd, v)
+        if v.action == "deny" and self.unanswered:
+            # Not a no, and not a broken connection: the agent says so.
+            v.reason = v.reason.replace(
+                "(not confirmed)", f"(not confirmed: nobody answered the question on screen in {CONFIRM_S} s)"
+            )
+        return v
 
 
 class DryRunOnly(ValueError):

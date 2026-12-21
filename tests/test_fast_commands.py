@@ -314,7 +314,7 @@ def test_a_correction_right_after_sends_that_phrase_to_the_planner(monkeypatch, 
         async with client("dry-run", decider="fake", data_dir=str(tmp_path)) as (ws, s):
             await send(ws, "input.text.append", text="خذ سكرين شوت")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press cmd+shift+s"
+            assert c["line"] == "press cmd+printscreen"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 2)
             # The user says it was wrong: that phrase goes to the planner now.

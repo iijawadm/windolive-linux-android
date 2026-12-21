@@ -184,6 +184,8 @@ pub struct RunHooks {
     /// Gets each thing worth showing while the task runs: what was heard,
     /// the brain's status, each step as it finishes (the app's overlay).
     pub progress: Option<Box<dyn FnMut(String)>>,
+    /// The person said the request before this one was done wrong.
+    pub wrong: bool,
 }
 
 impl RunHooks {
@@ -193,6 +195,7 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            wrong: false,
             consent: None,
             owner_token: None,
             confirmer: None,
@@ -232,6 +235,9 @@ pub fn run_with_output(
     let Some(mut c) = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, true)? else {
         return Ok(());
     };
+    if hooks.wrong {
+        c.send_wrong()?;
+    }
     match (&a.speech, &a.text) {
         (Some(pcm), _) => c.send_speech(pcm)?,
         (None, Some(text)) => c.send_text(text)?,
@@ -295,6 +301,16 @@ pub struct LiveHooks {
     pub audio: OpenAudio,
     /// False: the person ended the conversation.
     pub keep_going: Box<dyn FnMut() -> bool>,
+    /// What the person typed or pressed meanwhile (one at a time).
+    pub typed: Box<dyn FnMut() -> Option<Typed>>,
+}
+
+/// Something sent into a running conversation without the voice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    Text(String),
+    /// "It got me wrong": the last request.
+    Wrong,
 }
 
 /// How long Live may take to connect before the run gives up.
@@ -357,6 +373,14 @@ pub fn run_live(
                 (false, Some(e)) => break Err(format!("Live mode stopped: {e}")),
                 (false, None) if was_on => break Ok(()),
                 (on, _) => was_on |= on,
+            }
+        }
+        // Typed while talking: the same session does it, so "it" and the
+        // answer to a question mean the same as when they are said.
+        if was_on && let Some(typed) = (live.typed)() {
+            match typed {
+                Typed::Text(text) => c.send_text(&text)?,
+                Typed::Wrong => c.send_wrong()?,
             }
         }
         if !was_on && started.elapsed() > LIVE_START_WAIT {
@@ -833,6 +857,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
             let mut answer = None;
+            let mut typed = Vec::new();
             while let Ok(msg) = ws.read() {
                 let Message::Text(text) = msg else { continue };
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -851,12 +876,17 @@ mod tests {
                     }
                     ev::CONFIRM_REPLY => {
                         answer = v["data"]["approved"].as_bool();
-                        say(ev::LIVE_STATE, json!({"on": false, "provider": "fake"})).unwrap();
+                    }
+                    ev::INPUT_TEXT_APPEND => {
+                        typed.push(v["data"].clone());
+                        if typed.len() == 2 {
+                            say(ev::LIVE_STATE, json!({"on": false, "provider": "fake"})).unwrap();
+                        }
                     }
                     _ => {}
                 }
             }
-            answer
+            (answer, typed)
         });
         let played: Arc<Mutex<Vec<u8>>> = Arc::default();
         let (speaker, heard) = (played.clone(), played.clone());
@@ -869,20 +899,25 @@ mod tests {
             }
             heard.lock().unwrap().len() == 5
         }));
+        let mut boxed = vec![Typed::Wrong, Typed::Text("open word".into())];
         let live = LiveHooks {
             provider: None,
             speak: true,
             audio: Box::new(move || Ok(Box::new(Speaker(speaker)) as _)),
             keep_going: Box::new(|| true),
+            typed: Box::new(move || boxed.pop()),
         };
         let a = parse_args(&s(&["--fake", "--brain", &url])).unwrap();
         let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
         run_live("test", &a, backends, hooks, live, |_| {}).unwrap();
         assert_eq!(*played.lock().unwrap(), [1, 2, 3, 4, 5]);
+        let (answer, typed) = brain.join().unwrap();
+        assert_eq!(answer, Some(true), "all of it was heard before the answer");
+        // What is typed meanwhile goes into the same conversation (0.9.6
+        // dropped it: "Still working on the last task").
         assert_eq!(
-            brain.join().unwrap(),
-            Some(true),
-            "all of it was heard before the answer"
+            typed,
+            [json!({"text": "open word"}), json!({"text": "", "wrong": true})]
         );
     }
 

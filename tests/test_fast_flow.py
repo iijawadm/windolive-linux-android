@@ -115,6 +115,26 @@ def test_it_is_forgotten_after_a_while(monkeypatch):
     play(monkeypatch, script)
 
 
+def test_undo_takes_the_last_command_back_and_is_ctrl_z_otherwise(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("تراجع") == ["press control+z"]
+        await pc.ask("صغر كروم")
+        assert await pc.ask("تراجع") == ['window front "Chrome"']
+        assert await pc.ask("تراجع") == ["press control+z"]  # nothing of ours is left to take back
+        await pc.ask("اكتم الصوت")
+        pc.s.fast_done = (pc.s.fast_done[0] - 60, pc.s.fast_done[1])
+        assert await pc.ask("رجع زي ما كان") == ["press mute"]
+        await pc.ask("سكر الوورد")
+        assert await pc.ask("undo that") == ['open "Word"']
+        await pc.ask("افتح التنزيلات وحطها يمين")
+        assert await pc.ask("تراجع") == ['window minimize "Downloads"']  # never closed
+        await pc.ask("اكتم الصوت")
+        pc.s.fast_done = (pc.s.fast_done[0] - 60, pc.s.fast_done[1])
+        assert await pc.ask("تراجع") == ["press control+z"]  # a minute later it is the app's undo
+
+    play(monkeypatch, script)
+
+
 def test_two_commands_run_in_order_and_stop_at_the_first_that_fails(monkeypatch):
     async def script(pc):
         assert await pc.ask("افتح التنزيلات ورتبها بالتاريخ") == ['open "Downloads"', 'window sort_date "Downloads"']

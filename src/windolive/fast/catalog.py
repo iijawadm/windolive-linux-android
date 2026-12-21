@@ -737,7 +737,7 @@ ACTIONS: tuple[Action, ...] = (
     Action(
         "screenshot",
         "لقطة شاشة",
-        _press("cmd+shift+s"),
+        _press("cmd+printscreen"),  # Windows saves the whole screen in Pictures > Screenshots
         (
             "خود سكرين شوت",
             "خذ سكرين شوت",
@@ -763,7 +763,22 @@ ACTIONS: tuple[Action, ...] = (
             "screen shot",
             "capture the screen",
             "screen capture",
+        ),
+    ),
+    Action(
+        "snip",
+        "قص جزء من الشاشة",
+        _press("cmd+shift+s"),  # the user draws the part
+        (
+            "قص جزء من الشاشه",
+            "قص لي جزء من الشاشه",
+            "قص الشاشه",
+            "صور جزء من الشاشه",
+            "لقطه لجزء من الشاشه",
             "snip",
+            "snip the screen",
+            "snip part of the screen",
+            "screenshot part of the screen",
         ),
     ),
     Action(

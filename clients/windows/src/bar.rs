@@ -1,5 +1,5 @@
 //! The floating control bar: what state Windolive is in (its color and
-//! word), where its four buttons sit, which ones work right now, and what
+//! word), where its buttons sit, which ones work right now, and what
 //! a click on it means. The window itself is `win::bar`; everything it
 //! decides is here, tested on any OS.
 
@@ -113,13 +113,23 @@ pub enum Button {
     Voice,
     /// Stop now, as Esc twice: lets go of every key and button at once.
     Stop,
-    /// Switch to typing: ends the voice and opens the type box.
+    /// "It got me wrong": write the last request down on this PC, stop it
+    /// from running that way again, and ask for it in other words.
+    Missed,
+    /// Open the type box (during a conversation too: it goes on).
     Type,
     /// End the conversation (or the task) and hide the bar.
     End,
 }
 
-pub const BUTTONS: [Button; 5] = [Button::Mic, Button::Voice, Button::Stop, Button::Type, Button::End];
+pub const BUTTONS: [Button; 6] = [
+    Button::Mic,
+    Button::Voice,
+    Button::Missed,
+    Button::Stop,
+    Button::Type,
+    Button::End,
+];
 
 impl Button {
     /// The glyph in Segoe MDL2 Assets / Segoe Fluent Icons.
@@ -129,6 +139,7 @@ impl Button {
             Button::Mic => '\u{E720}',                      // Microphone
             Button::Voice if s.silent => '\u{E74F}',        // Mute
             Button::Voice => '\u{E767}',                    // Volume
+            Button::Missed => '\u{E8E0}',                   // Dislike
             Button::Stop => '\u{E71A}',                     // Stop
             Button::Type => '\u{E765}',                     // KeyboardClassic
             Button::End => '\u{E711}',                      // Cancel
@@ -145,7 +156,7 @@ impl Button {
             Button::Voice if s.silent => "Answer out loud again",
             Button::Voice => "Work silently (answers as text only)",
             Button::Stop => "Stop now (same as Esc twice)",
-            Button::Type if s.live => "Switch to typing (ends the voice)",
+            Button::Missed => "It got me wrong (saved on this PC only)",
             Button::Type => "Type a request",
             Button::End if s.live => "End the conversation",
             Button::End if s.busy => "Stop the task and hide the bar",
@@ -168,6 +179,8 @@ pub struct State {
     /// Windolive answers as text only, without its voice (Settings, or the
     /// bar's speaker button).
     pub silent: bool,
+    /// Something was asked since the app started.
+    pub asked: bool,
 }
 
 /// Whether `b` does something now (a button that cannot is drawn dim).
@@ -175,6 +188,7 @@ pub fn enabled(b: Button, s: &State) -> bool {
     match b {
         Button::Mic => s.live || s.recording || !s.busy,
         Button::Voice => true,
+        Button::Missed => s.asked,
         Button::Stop => s.busy || s.recording,
         Button::Type => s.live || !s.busy,
         Button::End => true,
@@ -220,7 +234,7 @@ pub struct Layout {
 }
 
 /// The bar's size at 96 DPI (without its shadow margin).
-pub const WIDTH: i32 = 666;
+pub const WIDTH: i32 = 712;
 pub const HEIGHT: i32 = 60;
 
 /// The layout at `scale` (DPI / 96). `rtl`: Arabic, everything mirrored
@@ -390,6 +404,8 @@ mod tests {
         let muted = State { muted: true, ..live };
         assert_eq!(Button::Mic.tip(&muted), "Unmute the microphone");
         assert_ne!(Button::Mic.glyph(&live), Button::Mic.glyph(&muted));
+        assert!(!enabled(Button::Missed, &live), "nothing was asked yet");
+        assert!(enabled(Button::Missed, &State { asked: true, ..live }));
         let silent = State { silent: true, ..live };
         assert_ne!(Button::Voice.glyph(&live), Button::Voice.glyph(&silent));
         assert_eq!(Button::Voice.tip(&silent), "Answer out loud again");

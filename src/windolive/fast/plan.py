@@ -343,6 +343,52 @@ def match_sort(w: Words, key: str, last: Target | None) -> Plan | None:
 _FOLDERS = frozenset({"Downloads", "Documents", "Pictures", "Videos", "Music", "Desktop", "Recycle Bin"})
 
 
+_ALL_FILES = frozenset(
+    stem(fold(x))
+    for x in "الملفات ملفاتي الجهاز جهازي الكمبيوتر كمبيوتري اللابتوب لابتوبي files computer pc laptop".split()
+)
+_IN = _f("في ب داخل in inside")
+
+
+def match_file_search(w: Words, key: str) -> Plan | None:
+    """ "ابحث عن السيرة الذاتية في التنزيلات": File Explorer's own search,
+    in the folder said."""
+    f = w.folded
+    if len(f) < 4 or f[0] not in catalog.SEARCH_VERBS | _f("دور لقي find search"):
+        return None
+    about = [i for i, x in enumerate(f) if x in _f("عن علي for")]
+    if f[1] in _IN and about and about[0] > 2:
+        # "ابحث في التنزيلات عن الفاتورة"
+        i = about[0]
+        return _file_search(_place(f[2:i]), w.source(i + 1, len(f)), key)
+    at = max((i for i, x in enumerate(f) if x in _IN), default=0)
+    start = 1
+    while start < at and f[start] in catalog.SEARCH_LINKS | _f("لي the my"):
+        start += 1
+    if not start < at:
+        return None
+    if start < at and f[start] in _f("ملف file") and at - start > 1:
+        start += 1  # "دور على ملف السيرة": the word "file" is not in its name
+    return _file_search(_place(f[at + 1 :]), w.source(start, at), key)
+
+
+def _place(words: list[str]) -> str:
+    """The folder to look in: "Files" is all of the user's; "" is no folder."""
+    words = [x for x in words if x not in _f("مجلد my the folder")]
+    app = _named(words) if words else None
+    t = target_of(app) if app else None
+    if t is not None and t.window in _FOLDERS - {"Recycle Bin"}:
+        return t.window
+    return "Files" if len(words) == 1 and stem(words[0]) in _ALL_FILES else ""
+
+
+def _file_search(place: str, said: str, key: str) -> Plan | None:
+    if not place or not said or len(said) > 80:
+        return None
+    line = f"open {quote(f'{place} search {said}')}"
+    return Plan((line,), f"بحث في {place}: {said}", kind="search", id=place, key=key, clears_target=True)
+
+
 # -------------------------------------------------------------- follow-ups
 
 
@@ -475,6 +521,7 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
         return (_from_match(m), "ok") if m is not None else (None, why)
     key = key_of(text)
     for p in (
+        match_file_search(w, key),
         match_it(w, key, last),
         match_sort(w, key, last),
         match_profile(w, key),
@@ -512,10 +559,14 @@ def attempt(text: str) -> Plan | None:
 # --------------------------------------------------------------- the whole
 
 _JOIN = re.compile(
-    r"\s+(?:and\s+then|and|then|ثم|وبعدين|بعدين|وبعدها|بعدها|و)\s+|\s*[,،;؛]\s*(?:and\s+then|and|then|ثم)?\s*", re.I
+    r"\s+(?:and\s+then|and|then|ثم|وبعدين|بعدين|وبعدها|بعدها|و)\s+"
+    r"|\s*(?:[,،;؛]\s*|\.\s+)(?:(?:and\s+then|and|then|ثم|بعدين|وبعدين|و)\s+)?",
+    re.I,
 )
-_GLUED = re.compile(r"\s+و(?=[^\W\d_]{3,})")
-_JOB_VERBS = frozenset(_VERBS) | catalog.OPEN_VERBS | _PUT | _SORT | catalog.SEARCH_VERBS
+_GLUED = re.compile(r"(?:^|\s+)و(?=[^\W\d_]{2,})")
+_JOB_VERBS = (
+    frozenset(_VERBS) | catalog.OPEN_VERBS | _PUT | _SORT | catalog.SEARCH_VERBS | _f("خذ خد خود اخذ صور take")
+)
 
 
 def parts(text: str) -> list[str]:

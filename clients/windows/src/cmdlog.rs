@@ -79,6 +79,15 @@ impl Log {
         self.entries.clear();
     }
 
+    pub fn entries(&self) -> Vec<Entry> {
+        self.entries.iter().cloned().collect()
+    }
+
+    /// The newest line is a request.
+    pub fn just_asked(&self) -> bool {
+        matches!(self.entries.back().map(|e| &e.kind), Some(Kind::You | Kind::Task))
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -106,7 +115,7 @@ impl Log {
 }
 
 /// The words in front of a line (plain text: every font has them).
-fn lead(kind: &Kind, arabic: bool) -> &'static str {
+pub fn lead(kind: &Kind, arabic: bool) -> &'static str {
     match (kind, arabic) {
         (Kind::Task, true) => "المهمة: ",
         (Kind::Task, false) => "Task: ",

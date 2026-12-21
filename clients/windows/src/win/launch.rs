@@ -360,6 +360,14 @@ fn open_other_browser(id: Option<String>) -> Result<&'static str, String> {
 
 /// Start or switch to `target` (see `crate::launch`). Returns `observed.via`.
 pub fn open(target: &str) -> Result<&'static str, String> {
+    if let Some((at, words)) = launch::file_search(target) {
+        let path = match at {
+            Some(f) => known_folder(f)?.to_string(),
+            None => std::env::var("USERPROFILE").map_err(|_| "open: no user folder".to_string())?,
+        };
+        let link = launch::search_link(&path, words);
+        return shell_open(&HSTRING::from(link), "", "open-folder");
+    }
     let (name, profile) = launch::split_profile(target);
     let mut target = target;
     let browser = if launch::is_any_browser(name) {

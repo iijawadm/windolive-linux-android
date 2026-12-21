@@ -88,6 +88,9 @@ pub struct InputTextAppend {
     /// not transcribe: handled as speech.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoken: Option<bool>,
+    /// The person pressed "it got me wrong" for the request before this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrong: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -190,7 +190,7 @@ EXPECTED: list[tuple[tuple[str, ...], dict[str, list[str]]]] = [
     (UP, {"sa": ["ارفع الصوت", "علي الصوت", "زيد الصوت"], "eg": ["علي الصوت شوية", "زود الصوت"], "lv": ["علّي الصوت"], "ms": ["ارفع الصوت"], "en": ["turn it up", "volume up", "turn up the volume"]}),
     (DOWN, {"sa": ["وطي الصوت", "نزل الصوت", "قصر الصوت"], "eg": ["وطي الصوت شوية"], "lv": ["وطّي الصوت"], "ms": ["اخفض الصوت"], "en": ["turn it down", "volume down"]}),
     (("press mute",), {"sa": ["اكتم الصوت", "سكت الصوت"], "eg": ["اقفل الصوت"], "lv": ["طفي الصوت"], "ms": ["اكتم الصوت"], "en": ["mute", "mute the sound"]}),
-    (("press cmd+shift+s",), {"sa": ["خذ سكرين شوت", "صور الشاشة"], "eg": ["خد سكرين شوت", "اعمل سكرين شوت"], "lv": ["خود سكرين شوت"], "ms": ["التقط صورة للشاشة"], "en": ["take a screenshot"]}),
+    (("press cmd+printscreen",), {"sa": ["خذ سكرين شوت", "صور الشاشة"], "eg": ["خد سكرين شوت", "اعمل سكرين شوت"], "lv": ["خود سكرين شوت"], "ms": ["التقط صورة للشاشة"], "en": ["take a screenshot"]}),
     (("press playpause",), {"sa": ["وقف الفيديو", "وقف المقطع", "كمل الفيديو"], "eg": ["وقف الاغنية"], "lv": ["وقف الفيديو"], "ms": ["أوقف الفيديو"], "en": ["pause the video", "pause the music"]}),
     (("press nexttrack",), {"sa": ["الاغنية اللي بعدها", "غير الاغنية"], "eg": ["الاغنية الجاية"], "lv": ["الاغنية التالية"], "ms": ["الأغنية التالية"], "en": ["next song", "skip this song"]}),
     # ------------------------------------------------- editing keys
@@ -241,8 +241,20 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
     (('open "https://www.youtube.com"',), ["ادخل على اليوتيوب"]),
     (('open "https://x.com"',), ["افتح تويتر"]),
     (("press volumeup", "press volumeup", "press volumeup", "press volumeup", "press volumeup"), ["خلي الصوت اعلى"]),
-    (("press cmd+shift+s",), ["صور لي الشاشة", "لقطة شاشة", "ممكن سكرين شوت"]),
+    (("press cmd+printscreen",), ["صور لي الشاشة", "لقطة شاشة", "ممكن سكرين شوت"]),
     (("press volumeup", "press volumedown"), ["كنسل الكتم"]),
+    (  # the live test of 0.9.6 on the user's own PC
+        ("press volumeup",) * 5
+        + ("wait 400", "press cmd+printscreen", "wait 400", DL, "wait 400", 'window minimize "Downloads"'),
+        ["ارفع الصوت، وخذ لقطة شاشة، وافتح التنزيلات ثم صغره", "ارفع الصوت,وخذ لقطة شاشة وافتح التنزيلات وصغرها"],
+    ),
+    (("press cmd+shift+s",), ["قص جزء من الشاشة", "snip part of the screen"]),
+    (
+        ('open "Downloads search السيرة الذاتية"',),
+        ["ابحث عن السيرة الذاتية في التنزيلات", "دور على ملف السيرة الذاتية في التنزيلات"],
+    ),
+    (('open "Documents search tax"',), ["search in documents for tax", "find tax in my documents"]),
+    (('open "Files search الفاتورة"',), ["ابحث في الجهاز عن الفاتورة", "ابحث عن الفاتورة في جهازي"]),
     (('open "Teams"',), ["افتح تيمز"]),
     (('window close "WhatsApp"',), ["قفّل الواتساب"]),
     (("press cmd+e",), ["ابغى افتح ملفاتي"]),

@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
+use windolive_client_core::runner::Typed;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -81,6 +82,8 @@ const ID_MEMORY: usize = 16;
 const ID_UPDATE: usize = 17;
 const ID_CHECK_UPDATE: usize = 18;
 const ID_CMDLOG: usize = 19;
+const ID_MISSED_COPY: usize = 40;
+const ID_MISSED_CLEAR: usize = 41;
 const ID_TOUR: usize = 20;
 const ID_EDIT: i32 = 100;
 const TITLE: PCWSTR = w!("Windolive");
@@ -752,6 +755,15 @@ fn drive_allowed() -> bool {
 }
 
 fn submit(request: Request) {
+    if let Request::Text(text) = &request
+        && LIVE_ON.load(Ordering::SeqCst)
+        && !LIVE_STOP.load(Ordering::SeqCst)
+    {
+        // The conversation goes on: what is typed is part of it.
+        progress(&format!("you: {text}"));
+        say_into_live(Typed::Text(text.clone()));
+        return;
+    }
     if BUSY.load(Ordering::SeqCst) {
         show(
             "Still working on the last task. Press Esc twice to stop it.",
@@ -792,9 +804,62 @@ fn version_label() -> String {
     format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"))
 }
 
-/// Open the type box once the running Live conversation has ended (the
-/// bar's keyboard button during Live).
+/// Open the type box once the running task has stopped ("it got me wrong"
+/// pressed while it ran).
 static TYPE_AFTER: AtomicBool = AtomicBool::new(false);
+
+/// What was typed or pressed during a Live conversation, for its session.
+static TYPED: Mutex<VecDeque<Typed>> = Mutex::new(VecDeque::new());
+/// "It got me wrong" was pressed since the last request: the next one says so.
+static WRONG: AtomicBool = AtomicBool::new(false);
+
+fn say_into_live(t: Typed) {
+    if let Ok(mut q) = TYPED.lock() {
+        q.push_back(t);
+    }
+}
+
+fn missed_path() -> PathBuf {
+    log_path().with_file_name("missed.txt")
+}
+
+/// The bar's "it got me wrong": the last request is written down on this PC
+/// (never sent anywhere), it does not run that way again, and the person is
+/// asked for it in other words.
+fn got_me_wrong() {
+    let Some(one) = super::cmdlog::last_request() else {
+        return;
+    };
+    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
+        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
+        Err(e) => log(&e),
+    }
+    let again = "Noted, on this PC only. Say it another way, or type it.";
+    if LIVE_ON.load(Ordering::SeqCst) {
+        say_into_live(Typed::Wrong);
+        show(again, Phase::Listening);
+        return;
+    }
+    WRONG.store(true, Ordering::SeqCst);
+    if BUSY.load(Ordering::SeqCst) {
+        TYPE_AFTER.store(true, Ordering::SeqCst);
+        super::monitor::stop_task();
+        show("Stopping now…", Phase::Problem);
+    } else {
+        show(again, Phase::Idle);
+        show_ask();
+    }
+}
+
+/// The report the person may share themselves, on the clipboard.
+fn copy_missed(hwnd: HWND) {
+    let s = load_settings();
+    let all = crate::missed::read(&missed_path());
+    let report = crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"));
+    super::cmdlog::copy(hwnd, &report);
+    show("Copied. Nothing was sent: paste it wherever you like.", Phase::Done);
+    hide_later(6000);
+}
 
 /// The talk shortcut, pressed or clicked on the bar's microphone.
 fn talk_pressed(hwnd: HWND) {
@@ -884,6 +949,7 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
                 super::bar::phase(),
             );
         }
+        Button::Missed => got_me_wrong(),
         Button::Stop => {
             if recording() {
                 cancel_recording(hwnd);
@@ -895,14 +961,10 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
             }
         }
         Button::Type => {
-            if live {
-                TYPE_AFTER.store(true, Ordering::SeqCst);
-                LIVE_STOP.store(true, Ordering::SeqCst);
-                show("Ending the voice, then you can type…", Phase::Thinking);
-            } else if recording() {
+            if recording() {
                 cancel_recording(hwnd);
                 show_ask();
-            } else if !BUSY.load(Ordering::SeqCst) {
+            } else if live || !BUSY.load(Ordering::SeqCst) {
                 show_ask();
             }
         }
@@ -963,6 +1025,12 @@ fn open_ask() {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: windows of this thread.
             unsafe {
+                // In the app's language, which may have changed since.
+                let title = wide(&tr("Windolive: what should I do?"));
+                let _ = SetWindowTextW(ui.ask, PCWSTR(title.as_ptr()));
+                if let Ok(go) = GetDlgItem(Some(ui.ask), IDOK.0) {
+                    let _ = SetWindowTextW(go, PCWSTR(wide(&tr("Go")).as_ptr()));
+                }
                 let _ = SetWindowTextW(ui.edit, w!(""));
                 let _ = ShowWindow(ui.ask, SW_SHOW);
                 let _ = SetForegroundWindow(ui.ask);
@@ -1008,6 +1076,13 @@ fn menu(hwnd: HWND) {
             PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_STRING, ID_CMDLOG, PCWSTR(wide(&tr("Command log…")).as_ptr()));
+        let missed = crate::missed::count(&crate::missed::read(&missed_path()));
+        if missed > 0 {
+            let copy = wide(&tr(&format!("Copy what it got wrong ({missed})")));
+            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
+            let clear = wide(&tr("Delete what it got wrong"));
+            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
+        }
         if let Some(v) = pending_version() {
             let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
@@ -1058,6 +1133,15 @@ fn command(hwnd: HWND, id: usize) {
         }
         ID_MEMORY => open_memory(),
         ID_CMDLOG => open_command_log(),
+        ID_MISSED_COPY => copy_missed(hwnd),
+        ID_MISSED_CLEAR => {
+            if let Err(e) = std::fs::remove_file(missed_path()) {
+                log(&format!("got me wrong: could not delete the list: {e}"));
+            } else {
+                show("Deleted.", Phase::Done);
+                hide_later(3000);
+            }
+        }
         ID_TOUR => super::tour::open(hotkey_label(), true),
         ID_CHECK_UPDATE => check_updates_now(),
         ID_UPDATE => {
@@ -1227,6 +1311,9 @@ fn live_start(provider: Option<String>) {
     }
     let drive = drive_allowed();
     BUSY.store(true, Ordering::SeqCst);
+    if let Ok(mut q) = TYPED.lock() {
+        q.clear();
+    }
     LIVE_STOP.store(false, Ordering::SeqCst);
     LIVE_ON.store(true, Ordering::SeqCst);
     MUTED.store(false, Ordering::SeqCst);
@@ -1614,6 +1701,7 @@ fn worker(rx: Receiver<Job>) {
                 gate,
                 Some(confirmer),
                 Some(progress),
+                WRONG.swap(false, Ordering::SeqCst),
                 |line| log(&line),
             )
         });
@@ -1756,6 +1844,7 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
         speak: true,
         audio: Box::new(|| Ok(Box::new(DeskAudio::open()?) as _)),
         keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
+        typed: Box::new(|| TYPED.lock().ok()?.pop_front()),
     };
     crate::live_on_desktop(
         &a,

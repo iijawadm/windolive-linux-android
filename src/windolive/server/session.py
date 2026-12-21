@@ -421,6 +421,8 @@ class Session(FastSession):
         self.fast_learn: dict[int, str] = {}
         self.fast_runs: dict[int, FastRun] = {}
         self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.open_question = None  # (brain clock, request, question): the next request may answer it
+        self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
         self.fast_target = None  # (brain clock, Target): what "it" is in the next request
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -880,6 +882,16 @@ class Session(FastSession):
                     required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
+                wrong = d.get("wrong", False)
+                if not isinstance(wrong, bool):
+                    raise ValueError("invalid wrong flag")
+                if wrong:
+                    # The bar's "it got me wrong" button.
+                    if self.job is not None and not self.job.done():
+                        await self.stop()  # it is still doing the wrong thing
+                    self.fast_wrong(self.PRESSED_WRONG_S)
+                    if not d["text"].strip():
+                        return
                 if spoken:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
@@ -1123,6 +1135,9 @@ class Session(FastSession):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide and (hint := self.question_hint()):
+            b.hints.append(hint)
+            b.private_hints.append(hint)
         if planning and not guide and (earlier := self.history):
             hint = history_hint(earlier)
             b.hints.append(hint)
@@ -1359,6 +1374,7 @@ class Session(FastSession):
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+                self.fast_done = None  # only a fast command is taken back
                 if self.fast_windows():
                     self.note_target_lines(b.confirmed)
                 try:
@@ -1371,6 +1387,7 @@ class Session(FastSession):
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
@@ -1449,13 +1466,15 @@ class Session(FastSession):
             return None
         return self.fast_wrong()
 
-    def fast_wrong(self):
+    PRESSED_WRONG_S = 600.0  # the button names the last request, however long ago it was
+
+    def fast_wrong(self, within_s=FAST_CORRECTION_S):
         """The user said the fast command that just ran was the wrong thing
         (typed or spoken "لا، غلط", or Live's task op "wrong"): its request
         goes to the planner from now on. The blocked key, or None when no
-        fast command ran in the last FAST_CORRECTION_S."""
+        fast command ran in the last `within_s`."""
         last = self.last_fast
-        if last is None or not 0 <= self.clock.now() - last[0] <= self.FAST_CORRECTION_S:
+        if last is None or not 0 <= self.clock.now() - last[0] <= within_s:
             return None
         self.last_fast = None
         self._fast_write(self.fast_phrases().block, last[1])
@@ -1598,6 +1617,8 @@ class Session(FastSession):
                 if run is not None:
                     if run.plan.target is not None or run.plan.clears_target:
                         self.note_target(run.plan.target)
+                    undone = run.plan.kind == "undo" or b.cfg.dry_run
+                    self.fast_done = None if undone else (self.clock.now(), run.plan.lines)
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
             self.stopped.add(t.id)

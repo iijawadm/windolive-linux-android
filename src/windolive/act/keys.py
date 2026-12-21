@@ -104,8 +104,8 @@ KEY_CODES: dict[str, int] = {
 }
 
 # Keys only the Windows client knows (clients/windows/src/keys.rs): what the
-# media keys of a keyboard do, whichever app is playing.
-MEDIA_KEYS = frozenset({"playpause", "nexttrack", "prevtrack"})
+# media keys of a keyboard do, whichever app is playing, and Print Screen.
+MEDIA_KEYS = frozenset({"playpause", "nexttrack", "prevtrack", "printscreen"})
 
 ALIASES: dict[str, str] = {
     "command": "cmd",
@@ -151,6 +151,43 @@ ALIASES: dict[str, str] = {
     "backtick": "`",
     "grave": "`",
     "plus": "+",
+    # What models write for the same keys. An unknown key drops its line and
+    # the rest of the turn, so every usual spelling is known here.
+    "windows": "cmd",
+    "winkey": "cmd",
+    "windowskey": "cmd",
+    "leftwin": "cmd",
+    "leftctrl": "control",
+    "leftcontrol": "control",
+    "leftshift": "shift",
+    "leftalt": "option",
+    "caps": "capslock",
+    "leftarrow": "left",
+    "rightarrow": "right",
+    "uparrow": "up",
+    "downarrow": "down",
+    "prtscr": "printscreen",
+    "prtscn": "printscreen",
+    "prtsc": "printscreen",
+    "printscr": "printscreen",
+    "printscrn": "printscreen",
+    "snapshot": "printscreen",
+    "volup": "volumeup",
+    "voldown": "volumedown",
+    "volumemute": "mute",
+    "audiovolumeup": "volumeup",
+    "audiovolumedown": "volumedown",
+    "audiovolumemute": "mute",
+    "mediaplaypause": "playpause",
+    "playpausemedia": "playpause",
+    "mediapause": "playpause",
+    "mediaplay": "playpause",
+    "medianexttrack": "nexttrack",
+    "medianext": "nexttrack",
+    "mediaprevtrack": "prevtrack",
+    "mediaprevioustrack": "prevtrack",
+    "mediaprevious": "prevtrack",
+    "previoustrack": "prevtrack",
 }
 
 MODIFIER_FLAGS: dict[str, int] = {
@@ -180,7 +217,11 @@ def normalize_key(name: str) -> str | None:
     if sys.platform == "win32" and k == "delete":
         return "forwarddelete"
     k = ALIASES.get(k, k)
-    return k if k in KEY_CODES else None
+    if k not in KEY_CODES and k not in MEDIA_KEYS:
+        # volume_up, Print Screen, page-down, ArrowUp: one key, many spellings.
+        k = "".join(c for c in k if c not in " _-")
+        k = ALIASES.get(k, k)
+    return k if k in KEY_CODES or k in MEDIA_KEYS else None
 
 
 def parse_combo(combo: str) -> list[str] | None:

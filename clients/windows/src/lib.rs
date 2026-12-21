@@ -30,6 +30,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod keys;
 pub mod launch;
+pub mod missed;
 pub mod names;
 pub mod paint;
 pub mod stop;
@@ -200,13 +201,14 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_console), true);
     }
     let gate = Gate::terminal(a.yes).sharing(disclosure(a));
-    run_on_desktop(a, owner_token, gate, None, None, output)
+    run_on_desktop(a, owner_token, gate, None, None, false, output)
 }
 
 /// A run with the real backends, as the command line and the app start it:
 /// `gate` asks for the consent before the first frame (the terminal or the
 /// app's dialog), `confirmer` answers the brain's confirmations (None:
-/// denied), `progress` gets what happens as it happens (the app's bar).
+/// denied), `progress` gets what happens as it happens (the app's bar),
+/// `wrong`: the person said the request before this one was done wrong.
 /// The caller ran `win::init` on this thread.
 #[cfg(windows)]
 pub fn run_on_desktop(
@@ -215,6 +217,7 @@ pub fn run_on_desktop(
     gate: Gate,
     confirmer: Option<windolive_client_core::session::Confirmer>,
     progress: Option<Box<dyn FnMut(String)>>,
+    wrong: bool,
     output: impl FnMut(String),
 ) -> Result<(), String> {
     let _running = Running::start();
@@ -230,6 +233,7 @@ pub fn run_on_desktop(
         owner_token,
         confirmer,
         progress,
+        wrong,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -256,6 +260,7 @@ pub fn live_on_desktop(
         owner_token,
         confirmer,
         progress,
+        wrong: false,
     };
     runner::run_live(CLIENT_NAME, a, backends, hooks, live, output)
 }

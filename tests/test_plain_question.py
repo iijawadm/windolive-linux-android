@@ -87,3 +87,29 @@ def test_waiting_for_the_user_is_not_the_tasks_time():
                 await asyncio.sleep(1)
 
     asyncio.run(run())
+
+
+def test_a_question_nobody_answered_is_not_told_as_a_no(monkeypatch):
+    from test_live import local_session
+
+    from windolive.safety.gate import Verdict
+    from windolive.server.dispatch import WireGate
+
+    async def run(answer):
+        s, _ = local_session()
+        s.mode = "drive"
+        gate = WireGate(s, None)
+        gate.live, s.cmd_id = True, "c1"
+
+        async def request(*a, **k):
+            return answer
+
+        s.request = request
+        v = await gate.finalize(parse_line("press shift+delete"), Verdict("confirm", "deletes: x", 1.0))
+        return v.action, v.reason
+
+    action, reason = asyncio.run(run(None))
+    assert action == "deny" and "nobody answered" in reason
+    action, reason = asyncio.run(run(False))
+    assert action == "deny" and reason.endswith("(not confirmed)")
+    assert asyncio.run(run(True))[0] == "allow"
