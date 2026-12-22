@@ -12,12 +12,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, S_FALSE, S_OK, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER,
-    TDF_RTL_LAYOUT, TDF_SIZE_TO_CONTENT, TDM_CLICK_BUTTON, TDM_ENABLE_BUTTON, TDN_CREATED, TDN_TIMER,
+    TDF_RTL_LAYOUT, TDF_SIZE_TO_CONTENT, TDM_CLICK_BUTTON, TDM_ENABLE_BUTTON, TDN_BUTTON_CLICKED, TDN_CREATED,
+    TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
@@ -61,6 +62,8 @@ struct State {
     opened: Instant,
     most_ms: usize,
     enabled: bool,
+    /// The question is closing itself: that is no early key.
+    closing: bool,
     /// The Yes button's text.
     yes: *const u16,
     stop: fn() -> bool,
@@ -136,12 +139,18 @@ unsafe extern "system" fn on_event(
                 Some(LPARAM(isize::from(on))),
             );
         };
+        if what == TDN_BUTTON_CLICKED {
+            // S_FALSE keeps the question open. While Yes is off the keyboard
+            // is on No, so an Enter meant for another window answered it.
+            return if state.enabled || state.closing { S_OK } else { S_FALSE };
+        }
         if what == TDN_CREATED {
             enable(false);
             take_keyboard(h);
         } else if what == TDN_TIMER {
             let ms = state.opened.elapsed().as_millis() as usize;
             if ms >= state.most_ms || (state.stop)() {
+                state.closing = true;
                 SendMessageW(
                     h,
                     TDM_CLICK_BUTTON.0 as u32,
@@ -187,6 +196,7 @@ pub fn ask(question: &str, front: &str, arabic: bool, most: Duration, stop: fn()
         opened: Instant::now(),
         most_ms: most.as_millis() as usize,
         enabled: false,
+        closing: false,
         yes: yes.as_ptr(),
         stop,
     };
