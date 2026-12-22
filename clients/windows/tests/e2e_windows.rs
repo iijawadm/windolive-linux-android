@@ -1498,41 +1498,27 @@ fn a_window_is_picked_by_its_place() {
     }
 }
 
-/// Why no Edge window came: every window its processes have, how they were
-/// started, the screen, and whether Edge started without Windolive shows one.
+/// Why no Edge window came: every window its processes have, and the screen.
 fn edge_evidence() {
-    let windows = |when: &str| {
-        for w in win::probe::raw_windows() {
-            let exe = win::probe::image_path(w.pid).unwrap_or_default();
-            if exe.to_ascii_lowercase().ends_with("msedge.exe") {
-                eprintln!("{when}: {w:?} title {:?}", win::probe::title(w.hwnd));
-            }
+    for w in win::probe::raw_windows() {
+        let exe = win::probe::image_path(w.pid).unwrap_or_default();
+        if exe.to_ascii_lowercase().ends_with("msedge.exe") {
+            eprintln!("{w:?} title {:?}", win::probe::title(w.hwnd));
         }
-    };
-    let shell = |script: &str| {
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", script])
-            .output();
-        eprintln!(
-            "{}",
-            out.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).to_string())
-        );
-    };
+    }
     let screen = "Add-Type -A System.Windows.Forms,System.Drawing; \
         $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; \
         $b=New-Object Drawing.Bitmap $s.Width,$s.Height; \
         [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); \
         $m=New-Object IO.MemoryStream; $b.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg); \
         '=== JPG edge'; [Convert]::ToBase64String($m.ToArray())";
-    windows("stuck");
-    shell(
-        "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | \
-         ForEach-Object { \"$($_.ProcessId) < $($_.ParentProcessId) $($_.CreationDate) $($_.CommandLine)\" }",
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", screen])
+        .output();
+    eprintln!(
+        "{}",
+        out.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).to_string())
     );
-    shell(screen);
-    shell("Start-Process msedge 'https://example.com'; Start-Sleep 20");
-    windows("started without Windolive");
-    shell(screen);
 }
 
 /// "Search for X in Edge": Edge itself opens on the results, whatever the

@@ -30,6 +30,8 @@ use crate::launch::WindowAction;
 use crate::winlist::FOLDER_CLASSES;
 
 const WAIT: Duration = Duration::from_secs(3);
+/// The first folder window after Windows starts can take over 3 seconds.
+const OPEN_WAIT: Duration = Duration::from_secs(8);
 /// How long sorting a folder may take: Explorer is slow right after it opens one.
 const SORT_WAIT: Duration = Duration::from_secs(8);
 const SORT_RETRY: Duration = Duration::from_secs(2);
@@ -290,7 +292,7 @@ pub fn reveal(path: &std::path::Path) -> bool {
 
 fn open_at(path: &std::path::Path) -> bool {
     let path = HSTRING::from(path.as_os_str());
-    with_shell(move || {
+    with_shell_for(OPEN_WAIT, move || {
         // SAFETY: the list is made from a NUL-ended path and freed once.
         unsafe {
             let item = ILCreateFromPathW(&path);
