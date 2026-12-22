@@ -93,3 +93,25 @@ confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop
 or an uncertain acknowledgment ends the run. Guide never acts. Clients
 without this capability keep the ordinary task flow.
+
+## Requests that wait their turn
+
+A client that sends the `queue` capability may send `input.text.append` or
+speech while a job runs. The request then waits, and requests run one after
+another in the order they were made. `queue.updated` carries how many wait
+and the words of the next one, after every change.
+
+- A stop (the stop word, `computer.input.nack`, the "got me wrong" flag)
+  ends the running job and empties the queue.
+- "undo" said while a job runs stops that job and nothing else. What waits
+  still runs.
+- "forget the rest" empties the queue and leaves the running job alone.
+- A request that only sets the volume or the screen's brightness runs at
+  once. Its `computer.commands` line carries a `cmd_id` that starts with
+  `q_`, beside the running job's own commands, and is acknowledged like any
+  other.
+- The same words as the running request or a waiting one are not added again.
+- After a job that ended with a question to the user, the next request is
+  taken as the answer and runs before what waits.
+
+Without the capability a request made while a job runs is refused, as before.

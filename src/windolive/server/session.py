@@ -45,6 +45,7 @@ from ..types import Frame
 from .fast_session import FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
+from .queue_session import QueueSession
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -293,7 +294,7 @@ def switch_text(failed: str, now: str, why: str, in_arabic: bool) -> str:
     return f"{what}, so I went on with {now}. It may be less accurate. You can change the model in Settings."
 
 
-class Session(FastSession):
+class Session(QueueSession, FastSession):
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
@@ -323,7 +324,7 @@ class Session(FastSession):
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
-        self.job = None
+        self._queue_init()
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -794,7 +795,7 @@ class Session(FastSession):
                 await self.stop(why="the user said stop")
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.ask(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -941,7 +942,7 @@ class Session(FastSession):
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    await self.ask(d["text"], user=not replay, wait=False)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -969,6 +970,8 @@ class Session(FastSession):
                     current = getattr(self, "cmd_id", None)
                     if current is not None and isinstance(r, dict) and r.get("cmd_id") == current:
                         self.resolve(current, r)
+                    elif isinstance(r, dict) and r.get("cmd_id") in self.beside_ids:
+                        self.resolve(r["cmd_id"], r)  # a level set beside the job (queue_session)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
@@ -1998,6 +2001,8 @@ class Session(FastSession):
             yield True
         finally:
             self.acting, self.acting_owner = False, None
+            if self.waiting:
+                self._advance()  # a request waited for this batch to end
 
     async def live_act(self, lines):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
@@ -2063,7 +2068,11 @@ class Session(FastSession):
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True, why=""):
+    async def stop(self, notify=True, why="", keep_queue=False):
+        """keep_queue: only the running job is stopped (it was replaced, or
+        taken back); what waits still runs. Any other stop, the user's above
+        all, empties the queue too."""
+        dropped = 0 if keep_queue else self.clear_queue(why or "stopped")
         self.stopping = True
         if self.job is not None and not self.job.done() and self.job is not asyncio.current_task():
             log(f"stopped before it ended: {why or 'the app or the session asked for it'}")
@@ -2099,11 +2108,17 @@ class Session(FastSession):
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
             self.stopping = False
+        if dropped:
+            await self._tell_queue()
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
+        if keep_queue:
+            self._turn_freed()
+        return dropped
 
     async def close(self):
+        self.clear_queue("the session closed")
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
