@@ -384,6 +384,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Starting…", "يشتغل…"),
     ("Still working on the last task.", "للحين أشتغل على المهمة اللي قبل."),
     ("Press Esc twice to stop it.", "اضغط Esc مرتين عشان توقفها."),
+    ("Too many requests are waiting.", "فيه طلبات كثيرة تنتظر."),
+    (
+        "Wait for one to finish, or press Esc twice to stop them all.",
+        "انتظر واحد يخلص، أو اضغط Esc مرتين عشان توقفها كلها.",
+    ),
     (
         "Stopping the task, then quitting…",
         "أوقف المهمة، وبعدين أقفل البرنامج…",
@@ -1172,6 +1177,7 @@ mod tests {
             teaching: false,
             paused: false,
             steps: false,
+            running: busy && !live,
         };
         for s in [
             state(false, false, false, false),

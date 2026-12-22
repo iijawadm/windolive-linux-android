@@ -264,6 +264,7 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        capabilities.push(CAPABILITIES[2].to_string()); // a request made while a job runs waits
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -618,6 +619,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::LiveActivity(_)
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::TaskUpdated(_)
+            | BrainEvent::QueueUpdated(_)
             | BrainEvent::Other(_) => {}
         }
         Ok(())

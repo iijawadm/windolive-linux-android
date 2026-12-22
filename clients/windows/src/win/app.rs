@@ -281,6 +281,12 @@ fn show_unlogged(text: &str, phase: Phase) {
 /// A progress line of the run: on the bar (in its state's color), in the
 /// command log, and in app.log.
 fn progress(line: &str) {
+    if let Some((count, next)) = barlogic::queue_of(line) {
+        // The words stay on the bar; the log keeps only how many wait.
+        log(&format!("queue: {count} waiting"));
+        super::bar::next(&barlogic::next_line(count, next, i18n::arabic()));
+        return;
+    }
     log(line);
     remember(line);
     if let Some(text) = app::bar_line(line, i18n::arabic()) {
@@ -795,6 +801,27 @@ fn submit(request: Request) {
         return;
     }
     if BUSY.load(Ordering::SeqCst) {
+        // A typed request while another runs waits its turn (each is a run
+        // of its own; in a conversation the brain keeps the line).
+        if let Request::Text(text) = &request
+            && RUNNING.load(Ordering::SeqCst)
+            && let Ok(mut waiting) = TYPED_NEXT.lock()
+        {
+            match waiting.push(text) {
+                Ok(_) => {
+                    log(&format!("queue: a typed request waits ({} waiting)", waiting.len()));
+                    super::bar::next(&waiting.line(i18n::arabic()));
+                }
+                Err(_) => {
+                    show(
+                        "Too many requests are waiting. Wait for one to finish, or press Esc twice to stop them all.",
+                        Phase::Problem,
+                    );
+                    hide_later(4000);
+                }
+            }
+            return;
+        }
         show(
             "Still working on the last task. Press Esc twice to stop it.",
             Phase::Problem,
@@ -1039,6 +1066,7 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
                 // Esc twice: lets go of every key and button at once.
                 super::monitor::stop_task();
                 LIVE_STOP.store(true, Ordering::SeqCst);
+                RUN_STOPPED.store(true, Ordering::SeqCst); // what waits is dropped too
                 show("Stopping now…", Phase::Problem);
             }
         }
@@ -1046,8 +1074,8 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
             if recording() {
                 cancel_recording(hwnd);
                 show_ask();
-            } else if live || !BUSY.load(Ordering::SeqCst) {
-                show_ask();
+            } else if live || !BUSY.load(Ordering::SeqCst) || RUNNING.load(Ordering::SeqCst) {
+                show_ask(); // while a request runs, the next one waits its turn
             }
         }
         Button::End => {
@@ -1619,6 +1647,31 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
             super::monitor::stop_used_up();
+            // What waited in a conversation ended with it; a typed request
+            // that waited for a run starts now, unless that run was stopped.
+            let stopped = RUN_STOPPED.swap(false, Ordering::SeqCst) || QUIT_AFTER_TASK.load(Ordering::SeqCst);
+            let next = TYPED_NEXT.lock().ok().and_then(|mut waiting| {
+                if stopped {
+                    let n = waiting.clear();
+                    if n > 0 {
+                        log(&format!("queue: {n} waiting request(s) dropped (stopped)"));
+                    }
+                    None
+                } else {
+                    waiting.pop()
+                }
+            });
+            super::bar::next(&TYPED_NEXT.lock().map(|w| w.line(i18n::arabic())).unwrap_or_default());
+            if let Some(text) = next
+                && TEACH_AFTER.lock().map(|t| t.is_none()).unwrap_or(true)
+            {
+                super::bar::state(|s| {
+                    s.live = false;
+                    s.muted = false;
+                });
+                submit(Request::Text(text));
+                return LRESULT(0);
+            }
             super::bar::state(|s| {
                 s.busy = false;
                 s.live = false;
@@ -1807,6 +1860,8 @@ fn worker(rx: Receiver<Job>) {
             }
         };
         TAKEN_BACK.store(false, Ordering::SeqCst);
+        RUNNING.store(true, Ordering::SeqCst);
+        super::bar::state(|s| s.running = true);
         let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
             let a = app::args(&ensured.url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
@@ -1819,9 +1874,19 @@ fn worker(rx: Receiver<Job>) {
                 Some(confirmer),
                 Some(progress),
                 WRONG.swap(false, Ordering::SeqCst),
-                |line| log(&line),
+                |line| {
+                    if line.starts_with("stopped:") {
+                        RUN_STOPPED.store(true, Ordering::SeqCst); // Esc twice
+                    }
+                    log(&line)
+                },
             )
         });
+        RUNNING.store(false, Ordering::SeqCst);
+        super::bar::state(|s| s.running = false);
+        if matches!(&result, Err(e) if e.starts_with("task stopped")) {
+            RUN_STOPPED.store(true, Ordering::SeqCst); // the person took over, or said stop
+        }
         if let Err(e) = &result {
             log(&format!("error: {e}"));
             // A brain that died is started again on the next request.
@@ -1869,6 +1934,12 @@ fn confirmer() -> windolive_client_core::session::Confirmer {
 /// The brain is not waiting for the answer to the question on screen any
 /// more (the user said "stop"): the question goes away, as a no.
 static TAKEN_BACK: AtomicBool = AtomicBool::new(false);
+/// A typed or spoken request runs (not a conversation, teaching or an update).
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// That run was stopped by the person: what waited for it is dropped.
+static RUN_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Typed requests that wait for the run to end (`barlogic::Pending`).
+static TYPED_NEXT: Mutex<barlogic::Pending> = Mutex::new(barlogic::Pending(std::collections::VecDeque::new()));
 
 /// The microphone and the speaker of a Live conversation, on the voice
 /// lane's own thread: no command and no dialog makes the voice wait.
@@ -2923,6 +2994,10 @@ fn take_shots(dir: &std::path::Path) {
         }
         show("Typing: مرحبا", Phase::Acting);
         shot(bar(), 16, "bar-working");
+        // Two more requests wait their turn.
+        super::bar::next(&barlogic::next_line(2, "افتح الوورد", true));
+        shot(bar(), 16, "bar-next");
+        super::bar::next("");
         super::bar::state(|s| {
             *s = barlogic::State {
                 teaching: true,

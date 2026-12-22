@@ -68,6 +68,8 @@ struct Model {
     at: Option<(i32, i32)>,
     shown: bool,
     started: Instant,
+    /// Requests wait their turn: the small second line (`bar::next_line`).
+    next: String,
 }
 
 static MODEL: Mutex<Option<Model>> = Mutex::new(None);
@@ -104,6 +106,7 @@ pub fn create(instance: HINSTANCE, main: HWND, at: Option<(i32, i32)>) -> Result
         at,
         shown: false,
         started: Instant::now(),
+        next: String::new(),
     });
     MAIN.store(main.0 as isize, Ordering::SeqCst);
     // SAFETY: window classes and windows of this thread.
@@ -210,6 +213,12 @@ pub fn phase() -> Phase {
 }
 
 /// Updates what the buttons depend on (from any thread).
+/// What waits its turn, as the bar's second line; "" when nothing does.
+pub fn next(line: &str) {
+    with(|m| m.next = line.to_string());
+    post(&BAR, WM_BAR_DRAW, 0, 0);
+}
+
 pub fn state(f: impl FnOnce(&mut bar::State)) {
     with(|m| f(&mut m.state));
     post(&BAR, WM_BAR_DRAW, 0, 0);
@@ -403,17 +412,18 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
         DT_LEFT
     };
     // Teach mode: the last step, and under it how to finish.
+    // Otherwise, while requests wait their turn: the next one.
     let under = match (m.state.teaching && m.hover.is_none(), m.state.paused) {
+        (false, _) if m.hover.is_none() && !m.next.is_empty() => Some(m.next.clone()),
         (false, _) => None,
-        (true, false) => Some("Finished? Press Esc twice."),
-        (true, true) => Some("I see nothing until you go on."),
+        (true, false) => Some(tr("Finished? Press Esc twice.")),
+        (true, true) => Some(tr("I see nothing until you go on.")),
     };
     let mut at = rect(l.text);
     if let Some(under) = under {
         let mid = (at.top + at.bottom) / 2 + px(3.0) as i32;
         let low = RECT { top: mid, ..at };
         at.bottom = mid;
-        let under = tr(under);
         ui::text(
             dc,
             f.small,

@@ -331,3 +331,73 @@ def test_without_the_capability_nothing_changes(monkeypatch):
         assert pc.lines == ['open "Downloads"']
 
     play(monkeypatch, script, capabilities=())
+
+
+# ------------------------------------------------------- the voice assistant
+def voice(answer):
+    """A voice assistant whose session answers `ask` with `answer`."""
+    from windolive.clock import SessionClock
+    from windolive.live.agent import LiveAgent
+
+    asked, watched = [], []
+
+    class S:
+        job = None
+        current = 4
+        clock = SessionClock()
+
+        async def ask(self, text, **kw):
+            asked.append((text, kw))
+            return answer
+
+        async def stop(self, **kw):
+            asked.append(("stop", kw))
+            return 2
+
+    a = LiveAgent.__new__(LiveAgent)
+    a.s, a.smart, a.memory, a.tasks, a.last_delegate = S(), True, None, set(), None
+    a._watch = watched.append
+    return a, asked, watched
+
+
+def test_the_voice_is_told_that_a_request_waits():
+    a, asked, watched = voice({"queued": 2, "count": 2})
+    out = asyncio.run(a.tool_task("delegate", "افتح الوورد"))
+    assert out["ok"] and out["state"] == "queued" and out["position"] == 2
+    assert "NOT started" in out["note"] and "1 more" in out["note"]
+    assert not watched and a.last_delegate is None  # nothing runs yet
+    # When its turn comes it is followed to its end like any delegated job.
+    asked[0][1]["started"]({"task_id": 9, "state": "active"})
+    assert watched == [9] and a.last_delegate[2] == 9
+
+
+def test_the_voice_does_not_send_a_waiting_request_again():
+    a, _, _ = voice({"queued": 1, "count": 1, "same": True})
+    out = asyncio.run(a.tool_task("delegate", "افتح الوورد"))
+    assert out["state"] == "queued" and "waiting its turn already" in out["note"]
+    a, _, _ = voice({"queued": 0, "count": 1, "same": True})
+    assert "running now" in asyncio.run(a.tool_task("delegate", "افتح الوورد"))["note"]
+
+
+def test_the_voice_hears_a_level_set_at_once_and_one_that_failed():
+    a, _, _ = voice({"beside": True, "say": "تم: الصوت 30."})
+    out = asyncio.run(a.tool_task("delegate", "خلي الصوت 30"))
+    assert out["state"] == "done" and "still running" in out["note"]
+    a, _, _ = voice({"beside": False, "say": "ما تم ضبط الصوت."})
+    out = asyncio.run(a.tool_task("delegate", "خلي الصوت 30"))
+    assert out == {"ok": False, "error": "ما تم ضبط الصوت."}
+
+
+def test_undo_by_voice_is_told_as_a_stop_not_as_done():
+    a, _, _ = voice({"stopped": True, "say": "وقفت."})
+    out = asyncio.run(a.tool_task("delegate", "تراجع"))
+    assert out["state"] == "stopped" and "NOT finished" in out["note"]
+
+
+def test_a_changed_request_keeps_what_waits_and_stop_says_what_was_dropped():
+    a, asked, _ = voice({"queued": 1, "count": 1})
+    asyncio.run(a.tool_task("change", "افتح الوورد وكبره"))
+    assert asked[0] == ("stop", {"notify": False, "why": asked[0][1]["why"], "keep_queue": True})
+    a, asked, _ = voice({})
+    out = asyncio.run(a.tool_task("stop"))
+    assert "2 request(s) that waited were dropped" in out["note"]

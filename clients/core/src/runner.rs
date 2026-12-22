@@ -549,6 +549,8 @@ pub fn progress_lines<T: Transport>(
         Some(BrainEvent::Label(l)) if !l.label.trim().is_empty() => out.push(format!("status: {}", l.label)),
         Some(BrainEvent::Error(e)) => out.push(format!("error: {}", e.message)),
         Some(BrainEvent::Say(s)) => out.push(format!("say: {}", s.text)),
+        // "queue: 2 open Word": how many wait, then the words of the next one.
+        Some(BrainEvent::QueueUpdated(q)) => out.push(format!("queue: {} {}", q.count, q.next).trim_end().to_string()),
         _ => {}
     }
     for (i, r) in c.results.iter().enumerate().skip(*shown) {
