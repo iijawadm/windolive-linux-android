@@ -19,6 +19,7 @@ pub mod marks;
 pub mod monitor;
 pub mod probe;
 pub mod record;
+pub mod save;
 pub mod secrets;
 pub mod settings;
 pub mod shell;

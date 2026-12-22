@@ -208,7 +208,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 press #N            type #N "text"      focus #N             (UI Automation element N)
 open "Notepad"      say "short reply"   done "summary"
-window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer   window move_files "Desktop"   window empty_bin   window record_start
+window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer   window move_files "Desktop"   window empty_bin   window record_start   window hide_icons   window save_as "Desktop/Report"
 point X Y ["label"] circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H   (Guide mode)
 ```
 
@@ -284,6 +284,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Commands by name: installed apps, windows, follow-ups, several jobs at once, asking when several things fit, and an accuracy figure for every version (0.9.7)
 - [x] Says which part of a request did not happen and why, points at what it is about to change, and comes back by itself when the live connection drops (0.9.8)
 - [x] Sets the volume and a laptop's brightness to the exact level you say, and reads it back (0.9.9)
+- [x] Never calls a step done that nobody saw; saves a document by name, hides the desktop icons and searches the Microsoft Store in one line (0.9.10)
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens

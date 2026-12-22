@@ -321,6 +321,32 @@ fn background_refuses_focus_stealing_element_lines_and_says_why() {
     assert!(acted.iter().all(|(_, a)| *a != AxAction::Focus));
 }
 
+/// Word's page takes text from the keyboard only: the text is typed there
+/// when the agent has the screen, and nowhere else.
+#[test]
+fn text_for_a_word_processors_page_is_typed() {
+    for (mode, typed) in [(Mode::Drive, true), (Mode::Background, false)] {
+        let (mut c, mut brain, h) = session(mode, true);
+        c.cfg.drive_consent = typed;
+        let mut page = button("Page 1 content", [100, 100, 600, 400], true);
+        page.role = "document".into();
+        h.tree.borrow_mut().push(page);
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements");
+        let name = if typed { "drive" } else { "background" };
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([{"cmd_id": "c1", "line": r#"type #1 "a\nb""#, "frame_seq": 1, "mode": name,
+                    "element": {"table": "t1", "n": 1}}]),
+        );
+        assert_eq!(r[0]["ok"], json!(typed), "{r:?}");
+        assert_eq!(!h.posted.borrow().is_empty(), typed);
+    }
+}
+
 #[test]
 fn private_capture_stops_for_good_when_the_pid_is_reused() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);

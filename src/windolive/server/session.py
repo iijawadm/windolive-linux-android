@@ -336,6 +336,7 @@ class Session(FastSession):
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.unseen: set[int] = set()  # done, and nobody looked at the result (RunResult.unseen)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -1452,6 +1453,8 @@ class Session(FastSession):
                     log(f"fast command not learned: {error_text(exc)}")
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
+            if result.unseen:
+                self.unseen.add(t.id)
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":

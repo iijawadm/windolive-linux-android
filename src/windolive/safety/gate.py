@@ -2033,7 +2033,7 @@ class SafetyGate:
             v = self.text_rules(text)
             if v is not None:
                 return v
-            if has_line_break(text):
+            if has_line_break(text) and not self._sets_text(cmd):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS
@@ -2143,6 +2143,19 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def _sets_text(self, cmd: Command) -> bool:
+        """Lines of text written into a document on Windows (`type #N`): the
+        client puts them into the document itself (UI Automation) and presses
+        no key, so a line break sends nothing. The one exception is its own:
+        the page of a word processor it has recognised (Word, Notepad,
+        WordPad: launch.rs `writes`) and seen with the keyboard focus, where
+        Return is a new line. A field, a last line break and anything that
+        reads like a chat or a terminal ask as before."""
+        el = command_element(cmd) if self.platform == "windows" and cmd.verb == "el_type" else None
+        if not el or el.get("role") != "document" or has_line_break(cmd.args["text"][-1:]):
+            return False
+        return not any(CHAT_LIKE.search(n) or TERMINAL_LIKE.search(n) for n in element_surroundings(el))
+
     def _says_it_all(self, cmd: Command, targets: Sequence[dict], target: str) -> str | None:
         """What the offline word list judges for a line that cannot send,
         delete or pay by itself, whatever the task says: opening an app,
@@ -2157,7 +2170,10 @@ class SafetyGate:
             return f"Proposed action: {cmd.raw}" if "printscreen" in keys or keys == {"control", "v"} else None
         if cmd.verb == "open":
             return f"Proposed action: {cmd.raw}"
-        if cmd.verb == "el_type" and plain_line(cmd.args["text"]) and self._names_its_job(cmd, targets):
+        if cmd.verb == "el_type" and (
+            (plain_line(cmd.args["text"]) and self._names_its_job(cmd, targets))
+            or (self._sets_text(cmd) and plain_line(re.sub(r"\r?\n", " ", cmd.args["text"])))
+        ):
             # Not the words written: "I sent it to you" sends nothing.
             return f"Proposed action: write into{target}"
         return None

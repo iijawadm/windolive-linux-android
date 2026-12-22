@@ -316,23 +316,69 @@ pub fn new_folder(target: &str) -> Option<Result<(KnownFolder, &str), String>> {
     let (place, name) = target.split_once(" new folder ")?;
     let at = folder(&normalize(place))?;
     let name = name.trim();
+    Some(if takes_name(name) {
+        Ok((at, name))
+    } else {
+        Err(format!("folder_name: Windows takes no folder named {name:?}"))
+    })
+}
+
+/// Does Windows take a file or folder with this name?
+fn takes_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.as_bytes()[3].is_ascii_digit());
-    let bad = name.is_empty()
+    !(name.is_empty()
         || name.chars().count() > 100
         || name.ends_with('.')
         || device
         || name
             .chars()
-            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c));
-    Some(if bad {
-        Err(format!("folder_name: Windows takes no folder named {name:?}"))
-    } else {
+            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c)))
+}
+
+/// `Desktop/Report` of `window save_as`: where, and the file's name.
+pub fn save_name(target: &str) -> Result<(KnownFolder, &str), String> {
+    let (place, name) = target.split_once('/').ok_or("bad_command: a folder and a name")?;
+    let at = folder(&normalize(place))
+        .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
+    let name = name.trim();
+    if takes_name(name) {
         Ok((at, name))
-    })
+    } else {
+        Err(format!("folder_name: Windows takes no file named {name:?}"))
+    }
+}
+
+/// The shortcut that opens "Save as" in a program that is known to have one.
+/// In any other the same keys may do something else: None.
+pub fn save_keys(exe: &str) -> Option<&'static [&'static str]> {
+    match exe.to_ascii_lowercase().trim_end_matches(".exe") {
+        "winword" | "excel" | "powerpnt" | "mspaint" => Some(&["f12"]),
+        "notepad" => Some(&["control", "shift", "s"]),
+        "notepad++" => Some(&["control", "option", "s"]),
+        _ => None,
+    }
+}
+
+/// A program for writing, where Return on its page is a new line and never
+/// sends: the only kind `type #N` may write into with keys (`win/ax.rs`).
+pub fn writes(exe: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    matches!(exe.trim_end_matches(".exe"), "winword" | "wordpad" | "notepad")
+}
+
+/// `Microsoft Store search WhatsApp`: what to look for in the Store.
+pub fn store_search(target: &str) -> Option<String> {
+    let (place, words) = target.split_once(" search ")?;
+    let words = words.trim();
+    let ok = ["microsoft store", "store"].contains(&normalize(place).as_str())
+        && !words.is_empty()
+        && words.chars().count() <= 100
+        && !words.chars().any(char::is_control);
+    ok.then(|| format!("ms-windows-store://search/?query={}", encode(words)))
 }
 
 /// Do `events` press Ctrl+Z or Ctrl+Y? In File Explorer that takes back (or
@@ -358,18 +404,19 @@ pub fn undoes(events: &[PlannedEvent], held: &[String]) -> bool {
 /// File Explorer's own link for a search in `path`. Everything but letters
 /// and digits is encoded, so the words can add nothing to the link.
 pub fn search_link(path: &str, words: &str) -> String {
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| {
-                if b.is_ascii_alphanumeric() {
-                    (b as char).to_string()
-                } else {
-                    format!("%{b:02X}")
-                }
-            })
-            .collect()
-    };
-    format!("search-ms:query={}&crumb=location:{}", enc(words), enc(path))
+    format!("search-ms:query={}&crumb=location:{}", encode(words), encode(path))
+}
+
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// The known folder `name` (normalized) means.
@@ -796,6 +843,11 @@ pub enum WindowAction {
     /// The screen, as a video.
     RecordStart,
     RecordStop,
+    /// The icons on the desktop.
+    HideIcons,
+    ShowIcons,
+    /// The document in front, under a name in one of the user's folders.
+    SaveAs,
 }
 
 impl WindowAction {
@@ -826,6 +878,9 @@ impl WindowAction {
             "empty_bin" => WindowAction::EmptyBin,
             "record_start" => WindowAction::RecordStart,
             "record_stop" => WindowAction::RecordStop,
+            "hide_icons" => WindowAction::HideIcons,
+            "show_icons" => WindowAction::ShowIcons,
+            "save_as" => WindowAction::SaveAs,
             _ => return None,
         })
     }
@@ -1314,6 +1369,21 @@ mod tests {
         );
         assert_eq!(new_folder("Downloads"), None);
         assert_eq!(new_folder("Chrome new folder x"), None, "not a folder of the user's");
+        assert_eq!(
+            save_name("Desktop/قصيدة الطالب"),
+            Ok((KnownFolder::Desktop, "قصيدة الطالب"))
+        );
+        assert!(save_name("Desktop/a/b").unwrap_err().starts_with("folder_name"));
+        assert!(save_name("Windows/a").unwrap_err().starts_with("files_place"));
+        assert_eq!(save_keys("WINWORD.EXE"), Some(&["f12"][..]));
+        assert_eq!(save_keys("chrome.exe"), None);
+        assert!(writes("WINWORD.EXE") && writes("notepad.exe"));
+        assert!(!writes("chrome.exe") && !writes("notepad++.exe") && !writes("slack.exe"));
+        assert_eq!(
+            store_search("Microsoft Store search Claude AI").as_deref(),
+            Some("ms-windows-store://search/?query=Claude%20AI")
+        );
+        assert_eq!(store_search("Downloads search x"), None);
         for bad in [r"..\x", "a/b", "c:x", "con", "LPT1.txt", "x.", "a\u{202e}b", ".."] {
             let line = format!("Desktop new folder {bad}");
             let r = new_folder(&line);

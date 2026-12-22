@@ -17,10 +17,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows, IWebBrowser2,
-    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
-    SVGIO_ALLVIEW, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
-    Shell, ShellWindows,
+    FWF_NOICONS, IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows,
+    IWebBrowser2, SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING,
+    SORTCOLUMN, SVGIO_ALLVIEW, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP,
+    SWFO_NEEDDISPATCH, Shell, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
 use windows::core::{HSTRING, Interface, w};
@@ -162,6 +162,11 @@ pub(super) fn front_folder() -> windows::core::Result<IFolderView2> {
     {
         return Ok(view);
     }
+    desktop_view()
+}
+
+/// The desktop itself, as the folder view that holds its icons.
+fn desktop_view() -> windows::core::Result<IFolderView2> {
     // SAFETY: documented shell interfaces; every one is released when dropped.
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
@@ -171,6 +176,25 @@ pub(super) fn front_folder() -> windows::core::Result<IFolderView2> {
             .cast::<IServiceProvider>()?
             .QueryService(&SID_STopLevelBrowser)?;
         top.QueryActiveShellView()?.cast()
+    }
+}
+
+/// `window hide_icons` and `window show_icons`: the same switch as "Show
+/// desktop icons" in the desktop's menu, set to the state that was asked for
+/// and read back. Asking twice changes nothing.
+pub fn icons(show: bool) -> Result<&'static str, String> {
+    let none = FWF_NOICONS.0 as u32;
+    let done = with_shell(move || {
+        let view = desktop_view()?;
+        // SAFETY: a live view of this thread.
+        unsafe {
+            view.SetCurrentFolderFlags(none, if show { 0 } else { none })?;
+            Ok((view.GetCurrentFolderFlags()? & none == 0) == show)
+        }
+    });
+    match done {
+        Some(true) => Ok("desktop-icons"),
+        _ => Err("icons: Windows did not change the desktop icons".into()),
     }
 }
 

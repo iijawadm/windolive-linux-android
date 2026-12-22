@@ -479,6 +479,17 @@ RECOVERY_HINTS |= {
     "bin": "Windows did not empty the Recycle Bin. Tell the user so.",
     "recording_unseen": "the recording shortcut was pressed once and is not pressed again: a second press takes it "
     "back. Look for the recording box on the screen and say what you see. Windows records an app, not the desktop.",
+    "recording_pick": "Windows' recorder is open and waits for the user: say with say that they mark the part of the "
+    "screen to record and press Start, then stop. Press nothing yourself.",
+    "icons": "Windows did not change the desktop icons. Tell the user so.",
+    "save_app": "this program's Save as is not known. Bring the document to the front if it is not, else save it "
+    "through the program's own menu, one step at a time, looking after each.",
+    "save_exists": "a file with that name is there already and was not replaced. Tell the user with say, and ask for "
+    "another name.",
+    "save_unseen": "the program did not open its Save as window. Look at the screen for what is in the way.",
+    "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
+    "user answers that. Never say it was saved.",
+    "field_no_text": "this field does not take text that way. Press it once, then write a plain type line.",
     "recording_none": "nothing is being recorded now. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
@@ -487,6 +498,7 @@ RECOVERY_HINTS |= {
 NOT_POSTED_ERRORS = (
     "taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name",
     "files_none", "files_look", "files_same", "files_failed", "files_place", "bin", "recording_unseen", "recording_none",
+    "recording_pick", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
@@ -542,6 +554,7 @@ class SessionBrain(Brain):
         self.refusals: list[Command] = []  # every refused line, for the report of the job
         self._just_ran = ""  # the last line that worked, see _ran_already
         self._again = 0
+        self._told_type_into = False
         self._planned = False  # a model writes the lines
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
@@ -788,6 +801,31 @@ class SessionBrain(Brain):
                     "the user wants the picture that was taken already, not a new one. It is on the clipboard: open the "
                     "app it goes to, press its message box, then press ctrl+v and look that the picture is there"
                 )
+        if cmd.verb == "open":
+            name = str(cmd.args["text"])
+            if files.in_store(words) and "store" not in name.lower():
+                return (
+                    'the user asked for it in the Microsoft Store. Write open "Microsoft Store search NAME" with the '
+                    "app's name: it opens the Store on that search"
+                )
+            if files.is_browser(name) and not files.about_the_web(words):
+                return (
+                    "the user did not ask for a browser, and an empty one shows nothing. For a web page write open "
+                    '"https://..."; for a setting or an app, open it by its own name; else ask the user with say'
+                )
+        if (
+            cmd.verb == "type"
+            and "\n" in cmd.args["text"].strip()
+            and not self._told_type_into
+            and self.elements is not None
+            and (table := self.elements.latest) is not None
+            and (pages := [n for n, e in table.elements.items() if e.get("role") == "document"])
+        ):
+            self._told_type_into = True
+            return (
+                f"text of several lines is written into its document or field by number, all at once: type #{pages[0]} "
+                '"..." if that is the one. Only if it is refused, write the plain type line'
+            )
         if cmd.verb == "drag" and files.moves_files(words) and not {"اسحب", "drag"} & set(words):
             return (
                 "a drag drops a file wherever it lands. Select the file with one press, then write window move_files "

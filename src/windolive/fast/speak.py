@@ -20,6 +20,7 @@ _WINDOW = {
     "right": ("وضع على اليمين", "move to the right"),
     "move_files": ("نقل الملف إلى", "move the file to"),
     "copy_files": ("نسخ الملف إلى", "copy the file to"),
+    "save_as": ("حفظ الملف باسم", "save the file as"),
     "sort_name": ("ترتيب بالاسم", "sort by name"),
     "sort_date": ("ترتيب بالتاريخ", "sort by date"),
     "sort_size": ("ترتيب بالحجم", "sort by size"),
@@ -36,6 +37,8 @@ _WHOLE = {
     "brightness": ("ضبط السطوع", "set the brightness"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
     "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
+    "hide_icons": ("إخفاء أيقونات سطح المكتب", "hide the desktop icons"),
+    "show_icons": ("إظهار أيقونات سطح المكتب", "show the desktop icons"),
     "record_start": ("بدء تسجيل الشاشة", "start recording the screen"),
     "record_stop": ("إيقاف تسجيل الشاشة", "stop recording the screen"),
 }
@@ -99,6 +102,21 @@ _WHY = {
         "the recording shortcut was pressed once and I could not confirm it. Look for the recording box; Windows "
         "records an app, not the desktop itself",
     ),
+    "recording_pick": (
+        "فتحت لك أداة التسجيل: حدد الجزء اللي تبيه من الشاشة واضغط بدء",
+        "the recorder is open: mark the part of the screen you want, then press Start",
+    ),
+    "icons": ("ويندوز ما غيّر أيقونات سطح المكتب", "Windows did not change the desktop icons"),
+    "save_app": (
+        "ما أعرف حفظ باسم في هذا البرنامج. خلي المستند قدامك وقل لي من جديد",
+        "I do not know this program's Save as; bring the document to the front and tell me again",
+    ),
+    "save_exists": ("فيه ملف بنفس الاسم هناك، وما استبدلته", "a file with that name is there already; it was kept"),
+    "save_unseen": ("البرنامج ما فتح نافذة الحفظ", "the program did not open its Save window"),
+    "save_asks": (
+        "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
+        "the file is not there yet; look whether the program is asking you something",
+    ),
     "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),
@@ -142,6 +160,8 @@ def step(line: str | Command, ar: bool) -> str:
             return f"{_WHOLE[action][i]} على {name}%" if ar else f"{_WHOLE[action][i]} to {name}%"
         if action in _WHOLE:
             return _WHOLE[action][i]
+        if action == "save_as":
+            name = clean(str(p.args["text"]).partition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
         if ar:
             return f"{what} «{name}»" if name else f"{what} النافذة"

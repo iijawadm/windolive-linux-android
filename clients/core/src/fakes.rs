@@ -95,6 +95,9 @@ impl Accessibility for FakeAccessibility {
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
         self.acted.borrow_mut().push((name, action.clone()));
+        if element.role == "document" && matches!(action, AxAction::Insert(_)) {
+            return Err(crate::backend::TYPE_KEYS.into()); // like Word's page
+        }
         Ok(match action {
             AxAction::Press => "ax-press",
             AxAction::Focus => "ax-focus",

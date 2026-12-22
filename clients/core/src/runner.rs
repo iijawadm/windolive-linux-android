@@ -621,6 +621,9 @@ pub fn describe_line(line: &str) -> String {
         "window" if nums.first() == Some(&"move_files") => rest.replacen("move_files", "move the files to", 1),
         "window" if nums.first() == Some(&"copy_files") => rest.replacen("copy_files", "copy the files to", 1),
         "window" if nums.first() == Some(&"empty_bin") => "empty the Recycle Bin".into(),
+        "window" if nums.first() == Some(&"save_as") => rest.replacen("save_as", "save the file as", 1),
+        "window" if nums.first() == Some(&"hide_icons") => "hide the desktop icons".into(),
+        "window" if nums.first() == Some(&"show_icons") => "show the desktop icons".into(),
         "window" if nums.first() == Some(&"record_start") => "start recording the screen".into(),
         "window" if nums.first() == Some(&"record_stop") => "stop recording the screen".into(),
         "window" => format!(

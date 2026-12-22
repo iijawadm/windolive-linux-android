@@ -5,6 +5,9 @@
   A file said by its name is the planner's job: it has to be selected first.
 * "فرغ سلة المحذوفات" -> `window empty_bin`: one question, from the gate.
 * "سجل الشاشة فيديو", "وقف التسجيل" -> `window record_start|record_stop`.
+* "اخفي أيقونات سطح المكتب" -> `window hide_icons|show_icons`.
+* "احفظ المستند على سطح المكتب باسم تقرير" -> `window save_as "Desktop/تقرير"`.
+* "ابحث عن واتساب في متجر مايكروسوفت" -> the Store itself, on that search.
 * "أرسل التصوير لكلود": about a picture that was just taken (`sends_picture`).
 
 Every word of a request has to be known here, else it is not matched.
@@ -106,6 +109,7 @@ def empties_bin(f: list[str]) -> bool:
 _RECORD = _f("سجل سجلي سجللي سجلي تسجل تسجلي تسجللي صور صورلي تصور record")
 _BEGIN = _f("ابدا ابدي ابدئي تبدا شغل شغلي تشغل start begin")
 _END = _f("وقف وقفي توقف اوقف اوقفي ايقاف انهي انه خلص اقفل سكر قفل stop end finish")
+_OPEN = _f("افتح افتحي افتحلي فتح تفتح open")
 _RECORDING = _f("تسجيل التسجيل بتسجيل recording")
 _SCREEN = _f("شاشه الشاشه شاشتي screen")
 _VIDEO = _f("فيديو الفيديو video")
@@ -124,6 +128,8 @@ def records(f: list[str]) -> str | None:
         return "record_stop" if rest & _RECORDING else None
     if not rest & _SCREEN:
         return None  # a voice, a call: not the screen
+    if f[0] in _OPEN and rest & _RECORDING:
+        return "record_start"  # "افتح تسجيل الشاشة فيديو"
     if f[0] in _RECORD:
         # "صور الشاشة" is a screenshot; with "فيديو" it is a recording.
         return "record_start" if f[0].removeprefix("ت") not in _f("صور صورلي") or rest & _VIDEO else None
@@ -151,3 +157,140 @@ def moves_files(folded: list[str]) -> bool:
     verbs = {w.removeprefix("و") for w in folded}
     verbs |= {_without_pronoun(w) for w in verbs}
     return bool(verbs & (_MOVE | _COPY)) and any(w in _FILE or w.removeprefix("ال") in _FILE for w in folded)
+
+
+_HIDE = _f("اخفي اخف خفي تخفي اخفاء باخفاء شيل شل hide")
+_SHOW = _f("اظهر اظهري تظهر اظهار باظهار رجع رجعي رجعلي ارجاع بارجاع اعرض وريني ورني طلع show restore")
+_ICONS = _f("ايقونات الايقونات ايقونه الايقونه icons")
+_ON_DESKTOP = _f("سطح المكتب الديسكتوب ديسكتوب desktop في على علي من اللي الي the my on from all كل جميع")
+
+
+def _way(word: str) -> str | None:
+    """hide or show, also as "بإخفائها" and "أظهرها"."""
+    base = _without_pronoun(word)
+    forms = {word, base, base.removesuffix("ي") + "ء", base.removesuffix("ئ") + "ء", base + "ء"}
+    if forms & _HIDE:
+        return "hide_icons"
+    return "show_icons" if forms & _SHOW else None
+
+
+def _polite(f: list[str]) -> list[str]:
+    return f[1:] if len(f) > 1 and f[0] in _f("قم قومي سوي") else f
+
+
+def icons(f: list[str]) -> str | None:
+    """ "اخفي أيقونات سطح المكتب": "hide_icons", "show_icons" or None."""
+    f = _polite(f)
+    if not 2 <= len(f) <= 9 or not set(f[1:]) & _ICONS or not set(f[1:]) <= _ICONS | _ON_DESKTOP:
+        return None
+    return _way(f[0]) if f[0] == _without_pronoun(f[0]) or not _without_pronoun(f[0]) else None
+
+
+def icons_again(f: list[str], last_lines) -> str | None:
+    """ "أظهرها", "رجعها", "hide them" right after the icons went or came."""
+    if not any(line in ("window hide_icons", "window show_icons") for line in last_lines):
+        return None
+    f = [x for x in _polite(f) if x not in _f("مره ثانيه ثاني كمان again back them it")]
+    return _way(f[0]) if len(f) == 1 else None
+
+
+_STORE = re.compile(
+    r"(?:^|\s)(?P<to>في|من|علي|ب|in|on|from)?\s*(?:the\s+)?"
+    r"(?:[بل]?(?:ال)?متجر\s+(?:مايكروسوفت|ميكروسوفت|ويندوز|microsoft|windows)|(?:ب?ال|لل)متجر"
+    r"|(?:microsoft|windows|app|مايكروسوفت)\s+(?:store|ستور))(?=\s|$)"
+)
+_LOOK = _f(
+    "شوف شوفي شوفلي ابحث ابحثي ابحثلي بحث تبحث دور دوري دورلي لقي طلع طلعلي جيب هات افتح افتحي افتحلي search find look open show"
+)
+_ABOUT = _f(
+    "عن علي لي برنامج البرنامج تطبيق التطبيق لعبه اخر احدث اصدار نسخه له لها منه منها the app program game latest "
+    "newest version of for me up"
+)
+
+
+def in_store(folded: list[str]) -> bool:
+    """Is the request about something in the Microsoft Store?"""
+    return bool(_STORE.search(" ".join(folded)))
+
+
+def store_search(folded: list[str], written: list[str]) -> str:
+    """What to look for in the Store, "" when the request is another job
+    (installing it is the planner's: a search alone would be half of it)."""
+    if len(folded) != len(written) or len(folded) < 3 or folded[0] not in _LOOK:
+        return ""
+    text = " ".join(folded)
+    m = _STORE.search(text)
+    if m is None:
+        return ""
+    first = len(text[: m.start()].split())
+    last = first + len(m.group().split())
+    if first == 1 and last < len(folded):
+        # "افتح متجر مايكروسوفت وابحث عن واتساب"
+        first, last = last, len(folded)
+        if folded[first] in _AND:
+            first += 1
+        if first >= last or folded[first].removeprefix("و") not in _LOOK:
+            return ""
+        said = range(first + 1, last)
+    elif last == len(folded):
+        said = range(1, first)
+    else:
+        return ""
+    kept = [i for i in said if folded[i] not in _ABOUT and folded[i] not in _f("فيه فيها there")]
+    if not kept or len(kept) > 6 or any(folded[i].removeprefix("و") in _LOOK | _f("نزل ثبت حمل install") for i in kept):
+        return ""
+    return " ".join(written[i] for i in kept)
+
+
+_SAVE = _f("احفظ احفظي احفظلي حفظ تحفظ خزن save")
+_DOC = _f(
+    "المستند مستند الملف ملف الوثيقه وثيقه الورد الوورد وورد الورقه النص القصيده الرسمه it this the document file my "
+    "هذا هذه هذي لي"
+)
+_NAMED = _f("باسم بعنوان اسمه اسمها سمه سمها وسمه وسمها as called named")
+_IN_PLACE = _f("في ب داخل على علي in inside on to")
+_BAD = re.compile(r'[\\/:*?"<>|]')
+
+
+def save_as(folded: list[str], source) -> tuple[str, str] | None:
+    """(folder, name) of "احفظ المستند على سطح المكتب باسم تقرير"; None
+    unless both are said. `source(i, j)`: those words as they were written."""
+    f = folded
+    if len(f) < 4 or not (f[0] in _SAVE or _without_pronoun(f[0]) in _SAVE):
+        return None
+    i = 1
+    while i < len(f) and f[i] in _DOC:
+        i += 1
+    n = next((k for k in range(i, len(f)) if f[k] in _NAMED), None)
+    if n is None:
+        return None
+    if n > i:
+        place, name = _place(f[i:n]), source(n + 1, len(f))
+    else:
+        at = max((k for k in range(n + 2, len(f)) if f[k] in _IN_PLACE), default=0)
+        place, name = (_place(f[at:]), source(n + 1, at)) if at else ("", "")
+    name = name.strip()
+    return (place, name) if place and name and len(name) <= 80 and not _BAD.search(name) else None
+
+
+_BROWSER = re.compile(r"(?:google )?chrome|(?:microsoft )?edge|firefox|brave|opera|browser", re.I)
+_LOOKS_UP = _f("ابحث ابحثي ابحثلي بحث تبحث دور دوري دورلي search google lookup")
+_WEB = _f(
+    "كروم جوجل قوقل ايدج فايرفوكس متصفح المتصفح بروفايل موقع الموقع صفحه الصفحه رابط الرابط لينك نت النت انترنت الانترنت ويب "
+    "جيميل يوتيوب تويتر فيسبوك انستقرام تبويب تاب chrome google edge firefox brave opera browser profile site website page "
+    "link web internet online url tab gmail youtube www http https com"
+)
+
+
+def is_browser(name: str) -> bool:
+    """`open "Chrome"`, with or without a profile."""
+    return bool(_BROWSER.fullmatch(name.partition(" profile ")[0].strip()))
+
+
+def about_the_web(folded: list[str]) -> bool:
+    """Does the request leave room for a browser? It names one, a site or a
+    page, or asks to look something up."""
+    forms = {x for w in folded for x in (w, w.removeprefix("ال"), w[1:] if w[:1] in "بلوف" else w)}
+    return bool(
+        forms & (_WEB | _LOOKS_UP | _f("سعر طقس الطقس اخبار حجز احجز اشتر price weather news buy book"))
+    ) or any("." in w for w in folded)

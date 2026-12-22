@@ -71,6 +71,8 @@ def _reverse(line: str) -> str | None:
             return "window restore_all"
         if action == "move_files":
             return "window undo_files"  # asked about first (safety/gate.py)
+        if action in ("hide_icons", "show_icons"):
+            return "window show_icons" if action == "hide_icons" else "window hide_icons"
         if action == "record_start":
             return "window record_stop"
         if action in LEVEL_ACTIONS:

@@ -303,6 +303,43 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
     (win("move_files", "Downloads"), ["انقل الملف للتنزيلات", "حط الملفات المحددة في التنزيلات"]),
     (win("copy_files", "Documents"), ["انسخ الملف إلى المستندات", "copy the selected files to documents"]),
     (
+        win("hide_icons"),
+        [
+            "اخفي أيقونات سطح المكتب",
+            "قم بإخفاء أيقونات سطح المكتب",
+            "شيل الأيقونات اللي على سطح المكتب",
+            "خفي الايقونات من الديسكتوب",
+            "hide the desktop icons",
+        ],
+    ),
+    (win("show_icons"), ["أظهر أيقونات سطح المكتب", "رجع أيقونات سطح المكتب", "وريني الايقونات", "show desktop icons"]),
+    (
+        win("save_as", "Desktop/خطة الشهر"),
+        [
+            "احفظ المستند على سطح المكتب باسم خطة الشهر",
+            "احفظها في سطح المكتب باسم خطة الشهر",
+            "حفظها على سطح المكتب باسم خطة الشهر",
+            "احفظ الملف باسم خطة الشهر على سطح المكتب",
+        ],
+    ),
+    (win("save_as", "Documents/Plan"), ["save the document as Plan in documents", "save it in my documents as Plan"]),
+    (
+        ('open "Microsoft Store search واتساب"',),
+        [
+            "ابحث عن واتساب في متجر مايكروسوفت",
+            "شوف برنامج واتساب آخر إصدار له في متجر مايكروسوفت",
+            "افتح متجر مايكروسوفت وابحث عن واتساب",
+            "دور على تطبيق واتساب في المتجر",
+        ],
+    ),
+    (('open "Microsoft Store search WhatsApp"',), ["find WhatsApp in the Microsoft Store"]),
+    (win("record_start"), ["افتح تسجيل الشاشة فيديو", "افتح تسجيل الشاشة"]),
+    (("window brighter",), ["علي الشاشة", "زيد الشاشة شوي"]),
+    (
+        ('window front "Chrome"', "wait 400", "press f5"),
+        ["قم بتحديث صفحة كروم", "حدث صفحة كروم هذه", "refresh the chrome page"],
+    ),
+    (
         ("window empty_bin",),
         [
             "فضي سلة المحذوفات",

@@ -156,7 +156,7 @@ impl Level {
 }
 
 /// What `window` can do to a window.
-pub const WINDOW_ACTIONS: [&str; 25] = [
+pub const WINDOW_ACTIONS: [&str; 28] = [
     "minimize",
     "maximize",
     "restore",
@@ -182,6 +182,9 @@ pub const WINDOW_ACTIONS: [&str; 25] = [
     "empty_bin",
     "record_start",
     "record_stop",
+    "hide_icons",
+    "show_icons",
+    "save_as",
 ];
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -444,6 +447,13 @@ pub fn parse(line: &str) -> Result<Line, String> {
                     "{action} needs a level: \"50\", \"+10\", \"-10\", \"up 80\", \"down 20\" or \"back\""
                 ));
             }
+            if action == "save_as"
+                && !name
+                    .split_once('/')
+                    .is_some_and(|(to, n)| !to.trim().is_empty() && !n.trim().is_empty())
+            {
+                return Err("save_as needs a folder and a name: \"Desktop/Report\"".into());
+            }
             if matches!(action.as_str(), "move_files" | "copy_files") && name.trim().is_empty() {
                 return Err(format!("{action} needs a folder: \"Desktop\""));
             }
@@ -672,6 +682,14 @@ mod tests {
         assert_eq!(parse(r#"window volume "50""#), w("volume", "50"));
         assert_eq!(parse(r#"window move_files "Desktop""#), w("move_files", "Desktop"));
         assert_eq!(parse("window empty_bin"), w("empty_bin", ""));
+        assert_eq!(parse("window hide_icons"), w("hide_icons", ""));
+        assert_eq!(
+            parse(r#"window save_as "Desktop/قصيدة""#),
+            w("save_as", "Desktop/قصيدة")
+        );
+        for bad in ["", "Desktop", "/x", "Desktop/ "] {
+            assert!(parse(&format!("window save_as {bad:?}")).is_err(), "{bad}");
+        }
         assert_eq!(parse(r#"window brightness "up 80""#), w("brightness", "up 80"));
         assert_eq!(parse("window mute"), w("mute", ""));
         assert_eq!(parse(r#"window sort_date "التنزيلات""#), w("sort_date", "التنزيلات"));

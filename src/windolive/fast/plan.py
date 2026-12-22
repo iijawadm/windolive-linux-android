@@ -482,10 +482,51 @@ def match_pc(w: Words, key: str) -> Plan | None:
         return Plan((f"window {action} {quote(place)}",), said, kind="files", id=action, key=key)
     if files.empties_bin(w.folded):
         return Plan(("window empty_bin",), "تفريغ سلة المحذوفات", kind="files", id="empty_bin", key=key)
+    if (action := files.icons(w.folded)) is not None:
+        return _icons(action, key)
+    if words := files.store_search(w.folded, w.written):
+        line = f"open {quote(f'Microsoft Store search {words}')}"
+        target = Target("Microsoft Store", 'open "Microsoft Store"')
+        return Plan((line,), f"بحث في متجر مايكروسوفت: {words}", kind="search", id="store", key=key, target=target)
+    if (saved := files.save_as(w.folded, w.source)) is not None:
+        line = f"window save_as {quote('/'.join(saved))}"
+        return Plan((line,), f"حفظ «{saved[1]}» في {saved[0]}", kind="files", id="save_as", key=key)
+    if (browser := _refreshed(w.folded)) is not None:
+        lines = (f"window front {quote(browser)}", SETTLE, "press f5")
+        return Plan(lines, f"تحديث صفحة {browser}", id="refresh", key=key, target=Target(browser))
+    if _screen_up(w.folded):
+        return Plan(("window brighter",), "رفع السطوع", id="brighter", key=key)
     if (action := files.records(w.folded)) is not None:
         label = "بدء تسجيل الشاشة" if action == "record_start" else "إيقاف تسجيل الشاشة"
         return Plan((f"window {action}",), label, id=action, key=key)
     return None
+
+
+def _icons(action: str, key: str) -> Plan:
+    label = "إخفاء أيقونات سطح المكتب" if action == "hide_icons" else "إظهار أيقونات سطح المكتب"
+    return Plan((f"window {action}",), label, id=action, key=key)
+
+
+_REFRESH = _f("حدث حدثي تحديث بتحديث رفرش ريفرش refresh reload")
+_PAGE = _f("صفحه الصفحه هذه هذي هذا الحاليه الموقع موقع في the page this in on tab")
+
+
+def _refreshed(f: list[str]) -> str | None:
+    """ "حدث صفحة كروم": which browser's page to load again."""
+    f = f[1:] if f[:1] == ["قم"] else f
+    if not 2 <= len(f) <= 6 or f[0] not in _REFRESH or not set(f[1:]) & _PAGE:
+        return None  # "حدث كروم" is updating the program
+    named = {_BROWSER_LINES.get(stem(x), "") for x in f[1:] if x not in _PAGE}
+    return named.pop() if len(named) == 1 and named <= {"Chrome", "Edge"} else None
+
+
+_SCREEN = _f("الشاشه شاشه شاشتي screen")
+_BIT = _f("شوي شويه شوية كمان اكثر اكتر")
+
+
+def _screen_up(f: list[str]) -> bool:
+    """ "علي الشاشة": brighter. "كبر الشاشة" is about the window."""
+    return 2 <= len(f) <= 3 and f[0] in _f("علي عل زيد زود زيدي") and f[1] in _SCREEN and set(f[2:]) <= _BIT
 
 
 _AGAIN = _f("ثاني ثانيه تاني كمان again مره")
@@ -504,9 +545,16 @@ def match_desktop_again(w: Words, key: str) -> Plan | None:
 _SHOW = catalog.OPEN_VERBS | _f("اظهر اظهري تظهر وريني ورني show")
 
 
-def again(text: str, about: str | None) -> Plan | None:
-    """ "خليه 50" right after a command about the sound or the brightness."""
+def again(text: str, about: str | None, last_lines: tuple[str, ...] = ()) -> Plan | None:
+    """ "خليه 50" right after a command about the sound or the brightness,
+    "أظهرها" right after the desktop icons were hidden."""
     w = clean(text)
+    if (action := files.icons_again(w.folded, last_lines)) is not None:
+        return _icons(action, key_of(text))
+    f = w.folded
+    if about == "brightness" and 2 <= len(f) <= 3 and f[1] in _SCREEN and set(f[2:]) <= _BIT:
+        if f[0] in _f("وطي نزل خفض خفف قلل نقص"):
+            return Plan(("window dimmer",), "خفض السطوع", id="dimmer", key=key_of(text))
     return None if about is None or guarded(text, w) else match_level(w, key_of(text), about)
 
 
@@ -741,7 +789,7 @@ _JOB_VERBS = (
     | _SORT
     | catalog.SEARCH_VERBS
     | _f(
-        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم فرغ افرغ انقل انسخ قص سجل empty record undo show hide mute"
+        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم فرغ افرغ انقل انسخ قص سجل احفظ حدث save empty record undo show hide mute"
     )
 )
 

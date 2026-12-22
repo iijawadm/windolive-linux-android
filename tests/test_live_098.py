@@ -68,7 +68,11 @@ def test_a_second_screenshot_is_not_the_answer_to_send_it(monkeypatch):
     built = play(
         monkeypatch,
         script,
-        planner=['press win+printscreen\ndone "sent"\n', 'open "Claude"\npress ctrl+v\ndone "ok"\n'],
+        planner=[
+            'press win+printscreen\ndone "sent"\n',
+            'open "Claude"\npress ctrl+v\ndone "ok"\n',
+            'done "the picture shows in the box"\n',
+        ],
         decider="local",
     )
     assert "Do not take another" in str(built[0])

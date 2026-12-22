@@ -13,7 +13,9 @@ use windows::Win32::UI::Shell::{FOLDERID_AppCaptures, KF_FLAG_DEFAULT, SHGetKnow
 
 /// Started by us and not stopped by us: the video may be one we cannot see.
 static STARTED: AtomicBool = AtomicBool::new(false);
+const GAME_BAR: [&str; 3] = ["cmd", "option", "r"];
 const SHOWS: Duration = Duration::from_secs(5);
+const PICKS: Duration = Duration::from_secs(4);
 const ENDS: Duration = Duration::from_secs(6);
 
 fn captures() -> Option<PathBuf> {
@@ -46,15 +48,36 @@ fn recording() -> bool {
     captures().is_some_and(|dir| writing_in(&dir))
 }
 
-/// Start or stop; `press` presses the shortcut once.
-pub fn switch(on: bool, press: impl FnOnce() -> Result<&'static str, String>) -> Result<&'static str, String> {
+/// Windows' own Snipping Tool is up: it records a part of the screen.
+fn snipping() -> bool {
+    super::window::list().iter().any(|(_, w)| {
+        let exe = w.exe.to_ascii_lowercase();
+        !w.minimized && (exe.starts_with("snippingtool") || exe.starts_with("screenclippinghost"))
+    })
+}
+
+/// Start or stop; `press` presses a shortcut once.
+pub fn switch(
+    on: bool,
+    mut press: impl FnMut(&[&str]) -> Result<&'static str, String>,
+) -> Result<&'static str, String> {
     let now = recording();
     if on {
         if now {
             STARTED.store(true, Ordering::Relaxed);
             return Ok("record-already");
         }
-        press()?;
+        if super::shell::files_in_front() {
+            // Game Bar records an app, never the desktop or a folder. The
+            // Snipping Tool does, once the user has marked the part they want.
+            press(&["cmd", "shift", "r"])?;
+            return Err(if super::window::seen(snipping, PICKS) {
+                "recording_pick: the user marks the part of the screen to record, then presses Start".into()
+            } else {
+                "recording_unseen: Windows records an app, and none is in front".into()
+            });
+        }
+        press(&GAME_BAR)?;
         STARTED.store(true, Ordering::Relaxed);
         if super::window::seen(recording, SHOWS) {
             return Ok("record-start");
@@ -64,7 +87,7 @@ pub fn switch(on: bool, press: impl FnOnce() -> Result<&'static str, String>) ->
     if !now && !STARTED.load(Ordering::Relaxed) {
         return Err("recording_none: nothing is being recorded".into());
     }
-    press()?;
+    press(&GAME_BAR)?;
     STARTED.store(false, Ordering::Relaxed);
     if super::window::seen(|| !recording(), ENDS) {
         Ok("record-stop")

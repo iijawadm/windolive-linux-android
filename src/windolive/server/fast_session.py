@@ -201,7 +201,7 @@ class FastSession:
         plan, why = fast.plan(text, platform=self.platform, phrases=phrases, front_app=app, last=self.fast_last())
         done = self.fast_done
         if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):
-            plan = fast.again(text, fast.levels.about(done[1])) or plan
+            plan = fast.again(text, fast.levels.about(done[1]), done[1]) or plan
         if plan is None:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app

@@ -1189,3 +1189,90 @@ fn the_password_field_is_painted_over_in_frames() {
     let [_, _, w, h] = found.rects[0];
     assert!(w > 0.0 && h > 0.0, "{found:?}");
 }
+
+/// The icons on the desktop go and come back, asked twice or once.
+#[test]
+fn the_desktop_icons_are_hidden_and_shown() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    // What the user sees: the list that draws the icons.
+    let drawn = || {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible};
+        use windows::core::w;
+        // SAFETY: plain searches among the desktop's own windows.
+        unsafe {
+            let mut host = None;
+            for top in [w!("Progman"), w!("WorkerW")] {
+                let mut h = None;
+                while let Ok(next) = FindWindowExW(None, h, top, None) {
+                    if let Ok(view) = FindWindowExW(Some(next), None, w!("SHELLDLL_DefView"), None) {
+                        host = Some(view);
+                    }
+                    h = Some(next);
+                }
+            }
+            let list = FindWindowExW(Some(host.expect("the desktop")), None, w!("SysListView32"), None).unwrap();
+            IsWindowVisible(list).as_bool()
+        }
+    };
+    let was = drawn();
+    for (action, icons) in [
+        ("hide_icons", false),
+        ("hide_icons", false),
+        ("show_icons", true),
+        ("show_icons", true),
+    ] {
+        assert_eq!(b.input.window(action, "").unwrap(), "desktop-icons");
+        let until = Instant::now() + Duration::from_secs(2);
+        while drawn() != icons {
+            assert!(
+                Instant::now() < until,
+                "{action}: the icons on the screen did not follow"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if !was {
+        b.input.window("hide_icons", "").unwrap();
+    }
+}
+
+/// "Save it on the desktop as X": one line, the file is on the disk, and a
+/// second time never replaces it.
+#[test]
+fn a_document_is_saved_by_name() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let name = format!("قصيدة {}", std::process::id());
+    let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
+    let file = desktop.join(format!("{name}.txt"));
+    let mut app = Command::new("notepad.exe").spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while b.input.window("front", "Notepad").is_err() {
+        assert!(
+            Instant::now() < until,
+            "Notepad did not open: {:?}",
+            win::window::list()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let line = format!("Desktop/{name}");
+    let since = Instant::now();
+    let saved = b.input.window("save_as", &line);
+    eprintln!("window save_as: {saved:?} in {} ms", since.elapsed().as_millis());
+    let there = file.exists();
+    let again = b.input.window("save_as", &line);
+    let _ = b.input.window("close", "Notepad");
+    let _ = app.kill();
+    let _ = app.wait();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(saved.unwrap(), "save-as", "{:?}", win::window::list());
+    assert!(there);
+    assert!(again.unwrap_err().starts_with("save_exists"));
+}

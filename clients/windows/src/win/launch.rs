@@ -490,6 +490,9 @@ pub fn open(target: &str) -> Result<&'static str, String> {
         let link = launch::search_link(&path, words);
         return shell_open(&HSTRING::from(link), "", "open-folder", "");
     }
+    if let Some(link) = launch::store_search(target) {
+        return shell_open(&HSTRING::from(link), "", "open-app", "");
+    }
     if let Some(new) = launch::new_folder(target) {
         let (at, name) = new?;
         return make_folder(&PathBuf::from(known_folder(at)?.to_os_string()), name);

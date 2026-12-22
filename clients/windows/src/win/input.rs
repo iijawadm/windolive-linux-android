@@ -389,8 +389,12 @@ impl Input for WinInput {
             }
             WindowAction::EmptyBin => return super::files::empty_bin(),
             WindowAction::RecordStart | WindowAction::RecordStop => {
-                return super::record::switch(action == WindowAction::RecordStart, || self.record_keys());
+                return super::record::switch(action == WindowAction::RecordStart, |keys| self.chord(keys));
             }
+            WindowAction::HideIcons | WindowAction::ShowIcons => {
+                return super::shell::icons(action == WindowAction::ShowIcons);
+            }
+            WindowAction::SaveAs => return super::save::save_as(name, |keys| self.chord(keys)),
             _ => {}
         }
         if action.of_the_pc() {
@@ -439,11 +443,10 @@ impl Input for WinInput {
 }
 
 impl WinInput {
-    /// Win+Alt+R, once.
-    fn record_keys(&mut self) -> Result<&'static str, String> {
-        let keys = ["cmd", "option", "r"].map(String::from);
-        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.clone() });
-        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.clone() });
+    /// One shortcut, pressed once.
+    fn chord(&mut self, keys: &[&str]) -> Result<&'static str, String> {
+        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.to_string() });
+        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.to_string() });
         self.drive(&down.chain(up).collect::<Vec<_>>(), None)
     }
 

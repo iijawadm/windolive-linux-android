@@ -371,6 +371,10 @@ QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
 NOT_DONE_NOTE = (
     " [This job did NOT finish. Say in a few words what did not work and why, as written here. Never say it was done.]"
 )
+UNSEEN_NOTE = (
+    " [The steps ran, and nobody has checked on the screen that they worked. Say in a few words what was done and ask "
+    "the user to look. Never say it worked, is ready or was successful.]"
+)
 ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
 
 
@@ -434,6 +438,13 @@ def _norm_step(line: str) -> str:
 
 
 class LiveAgent:
+    # While a delegated job runs the voice may speak once ("on it") for each
+    # thing the user says. More than that was "done!" before the job had
+    # ended, and nothing told to the model prevents it.
+    working_on: int | None = None  # the delegated job, until its end note
+    spoke = False  # since the user last spoke
+    hush = False
+
     def __init__(
         self,
         session,
@@ -716,6 +727,8 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            if not self.metrics.speech_events:
+                self.spoke = self.hush = False  # this voice model does not tell when the user speaks
             if ev.final and ev.text.strip():
                 self.ran_since_user = []  # the user asked again: a repeat is theirs to ask for
             if ev.final and ev.text.strip() and not is_stop(ev.text):
@@ -732,11 +745,17 @@ class LiveAgent:
             if self.heard_stop:
                 return
             self.replying = True
+            if self.hush:
+                return
+            self.spoke = True
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
                 self.replying = True
+                if self.hush:
+                    return
+                self.spoke = True
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
                 await s.emit_media(3, ev.audio)
@@ -746,6 +765,7 @@ class LiveAgent:
             self.user_talking = ev.active
             if ev.active:
                 self.user_text = ""
+                self.spoke = self.hush = False
                 self.ran_since_user = []
                 if self.duplex:
                     self.heard_stop = False
@@ -760,6 +780,8 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             self.replying = False
+            if self.working_on is not None and self.spoke:
+                self.hush = True
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -1143,6 +1165,7 @@ class LiveAgent:
             if (quick := await self._quick_result(t["task_id"])) is not None:
                 return quick
             job = s.job
+            self.working_on, self.hush = t["task_id"], self.spoke
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
@@ -1152,8 +1175,8 @@ class LiveAgent:
                 "ok": True,
                 "task_id": t["task_id"],
                 "state": t["state"],
-                "note": "NOT done yet: the operator has only started, and it can still fail. Say at most that you are "
-                "on it (like 'لحظة' or 'on it'), then wait. Never say or imply that it is done, set, opened or "
+                "note": "NOT done yet: the operator has only started, and it can still fail. Unless you spoke "
+                "already, say at most that you are on it (like 'لحظة' or 'on it'), then wait. Never say or imply that it is done, set, opened or "
                 "changed until the note that it ended comes.",
             }
         if op == "add":
@@ -1244,6 +1267,8 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         state, note = self._outcome(task_id)
         await self._until_quiet()
+        if self.working_on == task_id:
+            self.working_on, self.hush = None, False
         await self.backend.send_text(delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")))
 
     def _outcome(self, task_id: int) -> tuple[str, str]:
@@ -1258,6 +1283,8 @@ class LiveAgent:
             note = f"{note[:200]} -> {hint}"
         if left := getattr(self.s, "not_done", {}).get(task_id):
             note = f"{note[:300]} [Steps that did NOT happen: {', '.join(left)}. Say so.]"
+        if task_id in getattr(self.s, "unseen", ()):
+            note = note[:300] + UNSEEN_NOTE
         if task_id in self.s.asked:
             note = (
                 f"{note[:400]} [Nothing more happened yet: ask the user exactly this now, then delegate their "

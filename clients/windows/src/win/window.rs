@@ -247,7 +247,10 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::CopyFiles
             | WindowAction::EmptyBin
             | WindowAction::RecordStart
-            | WindowAction::RecordStop => {
+            | WindowAction::RecordStop
+            | WindowAction::HideIcons
+            | WindowAction::ShowIcons
+            | WindowAction::SaveAs => {
                 return Err("bad_command: this takes no window".into());
             }
             // Every window, not one: see `run`.
