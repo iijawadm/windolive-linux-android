@@ -327,6 +327,17 @@
       },
       "examples": [{}, {"provider": "gemini-live", "speak": true}]
     },
+    "OpenWindow": {
+      "x-direction": "client-to-brain",
+      "description": "One open window: the program's name and the start of its title. Never its content.",
+      "type": "object", "required": ["app", "title"], "additionalProperties": false,
+      "properties": {
+        "app": {"type": "string", "maxLength": 60},
+        "title": {"type": "string", "maxLength": 60},
+        "minimized": {"type": "boolean"}
+      },
+      "examples": [{"app": "Notepad", "title": "notes.txt"}, {"app": "Chrome", "title": "Weather in Riyadh", "minimized": true}]
+    },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
       "description": "One element of the target app. Secure (password) fields and everything under them are never listed.",
@@ -357,6 +368,7 @@
         "app": {"type": ["string", "null"]},
         "elements": {"type": "array", "items": {"$ref": "#/$defs/AXElement"}},
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
+        "open": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/OpenWindow"}, "description": "Full screen only, never with a target app: the windows that are open now, the one in front first, so the planner knows what is there without guessing from the picture. The client leaves out private browser windows and password managers, and its own windows."},
         "frame": {"$ref": "#/$defs/Size"},
         "table": {"type": "string", "description": "Full screen only: the id of this table, for element lines (`press #N`). It holds the app in front; the line is refused with stale_target once another app is in front or the element changed."}
       },

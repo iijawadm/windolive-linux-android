@@ -1047,6 +1047,35 @@ pub struct OpenWindow {
     pub minimized: bool,
 }
 
+/// The name a person would give the program of a window, for the list of
+/// open windows the planner is told ("Edge", not "msedge.exe").
+pub fn window_app(w: &OpenWindow) -> String {
+    if w.folder {
+        return "File Explorer".into();
+    }
+    let stem = w.exe.rsplit_once('.').map_or(w.exe.as_str(), |(s, _)| s).to_lowercase();
+    let known = match stem.as_str() {
+        "msedge" => "Edge",
+        "chrome" => "Chrome",
+        "firefox" => "Firefox",
+        "winword" => "Word",
+        "excel" => "Excel",
+        "powerpnt" => "PowerPoint",
+        "outlook" | "olk" => "Outlook",
+        "mspaint" => "Paint",
+        "notepad" => "Notepad",
+        "explorer" => "File Explorer",
+        "code" => "Visual Studio Code",
+        "windowsterminal" => "Terminal",
+        "systemsettings" => "Settings",
+        "calculatorapp" => "Calculator",
+        // A Store app's window belongs to a host: its own name ends the title.
+        "applicationframehost" => return crate::teach::titled(&w.title, false),
+        _ => return crate::teach::app_name("", &stem),
+    };
+    known.into()
+}
+
 /// The window `name` means; "" is the one in front. A known folder's name
 /// is only ever that folder's window, so `window close "Downloads"` cannot
 /// reach anything else.

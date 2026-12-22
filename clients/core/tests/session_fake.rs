@@ -1600,3 +1600,36 @@ fn a_stop_cuts_a_long_text_while_it_is_typed() {
         all.len()
     );
 }
+
+// ---------------------------------------------- the open windows, for the planner
+
+#[test]
+fn the_open_windows_are_told_in_full_screen_and_never_with_a_target_app() {
+    let windows = vec![
+        ("Notepad".to_string(), "notes.txt".to_string(), false),
+        ("Chrome".to_string(), "Bank - Incognito".to_string(), false),
+        ("Word".to_string(), "Report".to_string(), true),
+    ];
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    *h.open.borrow_mut() = windows.clone();
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let r = brain.expect("ax.result");
+    assert_eq!(
+        r["open"],
+        json!([{"app": "Notepad", "title": "notes.txt"}, {"app": "Word", "title": "Report", "minimized": true}]),
+        "the private window is not named"
+    );
+
+    // Bound to one app: no other app is ever named.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    *h.open.borrow_mut() = windows;
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    brain.say("ax.query", json!({"query_id": "q2"}));
+    c.pump(T).unwrap();
+    let r = brain.expect("ax.result");
+    assert!(r.get("open").is_none(), "{r}");
+}

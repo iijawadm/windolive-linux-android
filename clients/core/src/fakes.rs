@@ -82,9 +82,13 @@ pub struct FakeAccessibility {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    pub open: Rc<RefCell<Vec<(String, String, bool)>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn open_windows(&mut self) -> Vec<(String, String, bool)> {
+        self.open.borrow().clone()
+    }
     fn front(&mut self) -> Option<TargetBinding> {
         *self.front.borrow()
     }
@@ -219,6 +223,8 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     /// The app the fake reports in front (full screen).
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    /// The open windows the fake reports: (program, title, minimized).
+    pub open: Rc<RefCell<Vec<(String, String, bool)>>>,
     pub shown: Rc<RefCell<Vec<Mark>>>,
     pub may_point: Rc<RefCell<bool>>,
     pub opened: Rc<RefCell<Vec<String>>>,
@@ -251,6 +257,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
         front: ax.front.clone(),
+        open: ax.open.clone(),
         opened: input.opened.clone(),
         shown: input.shown.clone(),
         may_point: input.may_point.clone(),

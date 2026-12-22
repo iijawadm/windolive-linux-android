@@ -199,6 +199,11 @@ fn client_payloads_fit_the_spec() {
             elements: els,
             frame: Some([10, 10]),
             table: Some("t1".into()),
+            open: vec![OpenWindow {
+                app: "Notepad".into(),
+                title: "notes.txt".into(),
+                minimized: true,
+            }],
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

@@ -615,9 +615,11 @@ impl<T: Transport> Client<T> {
                     },
                     _ => (Vec::new(), None),
                 };
-                let app = match &self.cfg.scope {
-                    CaptureScope::Private { name, .. } => Some(name.clone()),
-                    CaptureScope::FullScreen { .. } => None,
+                let (app, open) = match &self.cfg.scope {
+                    CaptureScope::Private { name, .. } => (Some(name.clone()), Vec::new()),
+                    // The whole screen is shared already; with a target app
+                    // no other app is ever named.
+                    CaptureScope::FullScreen { .. } => (None, privacy::open_for_wire(self.b.ax.open_windows())),
                 };
                 self.send(
                     ev::AX_RESULT,
@@ -627,6 +629,7 @@ impl<T: Transport> Client<T> {
                         elements,
                         frame,
                         table,
+                        open,
                     },
                 )?;
             }

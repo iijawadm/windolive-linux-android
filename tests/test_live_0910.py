@@ -295,3 +295,45 @@ def test_a_pressed_button_the_screen_answered_needs_no_second_look(monkeypatch):
 def test_a_pressed_button_with_no_answer_on_screen_is_still_looked_at(monkeypatch):
     ran, built = _press_then_done(monkeypatch, screen_changes=False)
     assert len(built) >= 2 and "Find on it the thing that proves" in str(built[1])
+
+
+# ------------------------------------------ the open windows, told to the model
+
+
+def test_the_model_is_told_which_windows_are_open(monkeypatch):
+    import test_fast_flow as flow
+    from test_numbers import button, ready
+
+    real_send = flow.send
+
+    async def send(ws, kind, **data):
+        if kind == "ax.result":
+            data["open"] = [
+                {"app": "Notepad", "title": "notes.txt"},
+                {"app": "Chrome", "title": "x" * 300, "minimized": True},
+                {"app": "", "title": "nameless"},
+                "junk",
+            ]
+        await real_send(ws, kind, **data)
+
+    monkeypatch.setattr(flow, "send", send)
+
+    async def script(pc):
+        ready(pc, button("Save", 10))
+        await pc.ask("سوي الشي الغريب في البرنامج", wait=20)
+
+    built = play(monkeypatch, script, planner='done "nothing to do"\n', decider="local")
+    told = str(built[0])
+    assert "Windows open now" in told and "Notepad: notes.txt" in told and "(minimized)" in told
+    assert "x" * 49 not in told and "nameless" not in told
+
+
+def test_open_windows_are_cut_to_size_and_junk_is_dropped():
+    from windolive.elements import OPEN_MOST, open_text, open_windows
+
+    assert open_windows(None) == [] and open_text([]) == ""
+    many = open_windows([{"app": f"App{i}", "title": "t"} for i in range(40)])
+    assert len(many) == OPEN_MOST
+    assert open_windows([{"app": 5}, {"title": "no app"}, {"app": "  "}]) == []
+    one = open_windows([{"app": "Paint", "title": "Paint"}])
+    assert "Paint: Paint" not in open_text(one)  # a title that only repeats the name is not said twice

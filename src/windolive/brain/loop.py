@@ -24,6 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from ..elements import open_text
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -1815,6 +1816,8 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if told := open_text(getattr(self.elements, "open", None) or []):
+            self.feedback.append(told)  # read for this frame, so never an older list
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False

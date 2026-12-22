@@ -338,6 +338,18 @@ pub struct AxResult {
     /// Full screen: the id element lines carry back (`press #N`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
+    /// Full screen: the windows that are open now, the one in front first.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub open: Vec<OpenWindow>,
+}
+
+/// One open window, as the planner is told of it: a name and a short title.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub app: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub minimized: bool,
 }
 
 // ------------------------------------------------------------------ brain -> client

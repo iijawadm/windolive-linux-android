@@ -236,6 +236,14 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn open_windows(&mut self) -> Vec<(String, String, bool)> {
+        // Top of the z-order first: the one in front leads.
+        super::window::list()
+            .into_iter()
+            .map(|(_, w)| (crate::launch::window_app(&w), w.title.clone(), w.minimized))
+            .collect()
+    }
+
     fn front(&mut self) -> Option<TargetBinding> {
         // SAFETY: a plain read of the foreground window.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

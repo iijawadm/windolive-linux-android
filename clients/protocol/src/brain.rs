@@ -281,6 +281,16 @@ pub struct AxElements {
     pub unchanged: Option<bool>,
 }
 
+/// One open window, as the planner is told of it: a name and a short title.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OpenWindow {
+    pub app: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AxResult {
@@ -290,6 +300,8 @@ pub struct AxResult {
     pub elements: Vec<AxElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<Vec<[i64; 4]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Vec<OpenWindow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
