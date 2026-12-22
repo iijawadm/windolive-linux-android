@@ -220,6 +220,9 @@ def test_undo_stops_only_the_running_job(monkeypatch):
         await pc.say("افتح الوورد")
         await pc.waiting(1)
         await pc.say("تراجع")
+        # The stop is said once the brain made it: a frame sent before that
+        # is older than the stop, and nothing acts on it.
+        await pc.pump(lambda: any("وقفت" in said for said in pc.said))
         await pc.fresh()
         # The running job is stopped; nothing is "taken back" by guessing.
         await pc.answer('open "Word"')
@@ -249,6 +252,9 @@ def test_the_order_of_priority_in_one_place(monkeypatch):
         assert pc.s.turn_busy() and len(pc.s.waiting) == 2
         # 2nd: undo stops the running job only; the next one takes its turn.
         await pc.say("تراجع")
+        # The stop is said once the brain made it: a frame sent before that
+        # is older than the stop, and nothing acts on it.
+        await pc.pump(lambda: any("وقفت" in said for said in pc.said))
         await pc.fresh()
         await pc.command('open "Word"')
         assert len(pc.s.waiting) == 1
