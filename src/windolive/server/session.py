@@ -448,6 +448,8 @@ class Session(FastSession):
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
+        self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
+        self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
         self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
@@ -785,7 +787,7 @@ class Session(FastSession):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
-                await self.stop()
+                await self.stop(why="the user said stop")
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -922,7 +924,7 @@ class Session(FastSession):
                 if wrong:
                     # The bar's "it got me wrong" button.
                     if self.job is not None and not self.job.done():
-                        await self.stop()  # it is still doing the wrong thing
+                        await self.stop(why="the didn't-understand-me button")  # it is still doing the wrong thing
                     self.fast_wrong(self.PRESSED_WRONG_S)
                     if not d["text"].strip():
                         return
@@ -967,7 +969,7 @@ class Session(FastSession):
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
+                await self.stop(why=f"the user took over or pressed stop ({str(d.get('scope') or 'input')[:20]})")
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
@@ -1647,7 +1649,8 @@ class Session(FastSession):
         takeover = None
         status = "stopped"
         limit = self.cfg.max_seconds
-        if intent.kind == "fast" or intent.label:
+        shown = run is not None and run.plan.kind == "way"
+        if (intent.kind == "fast" or intent.label) and not shown:
             limit = min(limit, self.FAST_TIMEOUT_S)
         try:
             async with self.limited(limit):
@@ -1663,13 +1666,21 @@ class Session(FastSession):
                 await self.publish_tasks()
                 if run is not None and run.plan.kind == "pick":
                     lines = await self.numbered_lines(b, run, frame)
-                if run is not None:
+                if run is not None and not shown:
                     b.gate.asked_for = frozenset(lines)
-                at = await self.run_lines(b, list(lines), arabic(t.title))
+                lost = None
+                if shown:
+                    at, lost = await self.run_way(b, run.plan.label, list(lines), arabic(t.title))
+                else:
+                    at = await self.run_lines(b, list(lines), arabic(t.title))
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and at >= len(lines)
                 other = None
-                if run is not None and failed and (why := failed[0].extra.get("error")):
+                if lost == "asked":
+                    other = "asked"
+                elif lost is not None and self.planner_ready():
+                    other, takeover = "planner", lost
+                if run is not None and other is None and failed and (why := failed[0].extra.get("error")):
                     other = await self.fast_failed(t, b, run, lines, at, why)
                     if other == "planner":
                         takeover = why
@@ -1702,7 +1713,7 @@ class Session(FastSession):
                 if run is not None:
                     if run.plan.target is not None or run.plan.clears_target:
                         self.note_target(run.plan.target)
-                    undone = run.plan.kind == "undo" or b.cfg.dry_run
+                    undone = run.plan.kind == "undo" or shown or b.cfg.dry_run
                     self.fast_done = None if undone else (self.clock.now(), run.plan.lines)
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
@@ -2048,8 +2059,10 @@ class Session(FastSession):
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, why=""):
         self.stopping = True
+        if self.job is not None and not self.job.done() and self.job is not asyncio.current_task():
+            log(f"stopped before it ended: {why or 'the app or the session asked for it'}")
         try:
             cancelled = []
             tools = []

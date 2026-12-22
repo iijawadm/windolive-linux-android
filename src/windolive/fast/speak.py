@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..commands import LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
+from .files import browser_search
 
 _WINDOW = {
     "minimize": ("تصغير", "minimize"),
@@ -39,6 +40,10 @@ _WHOLE = {
     "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
     "hide_icons": ("إخفاء أيقونات سطح المكتب", "hide the desktop icons"),
     "show_icons": ("إظهار أيقونات سطح المكتب", "show the desktop icons"),
+    "bluetooth_on": ("تشغيل البلوتوث", "turn Bluetooth on"),
+    "bluetooth_off": ("إيقاف البلوتوث", "turn Bluetooth off"),
+    "teach": ("وضع التعليم", "teach mode"),
+    "show_moved": ("عرض مكان الملف", "show where the file went"),
     "record_start": ("بدء تسجيل الشاشة", "start recording the screen"),
     "record_stop": ("إيقاف تسجيل الشاشة", "stop recording the screen"),
 }
@@ -74,6 +79,14 @@ _WHY = {
         "هذه الشاشة ما تخلي ويندوز يغيّر سطوعها، غيّره من أزرار الشاشة نفسها",
         "this screen does not let Windows change its brightness; use the buttons on the screen itself",
     ),
+    "brightness_same": (
+        "ويندوز قبل التغيير بس الشاشة ما تحركت. جرب مرة ثانية",
+        "Windows took the change but the screen did not move; try once more",
+    ),
+    "brightness_short": (
+        "السطوع تغيّر بس ما وصل للرقم اللي طلبته",
+        "the brightness changed but did not reach the level you asked for",
+    ),
     "volume": (
         "ويندوز ما لقى سماعة يقدر يضبط صوتها",
         "Windows found no sound output it can set",
@@ -86,6 +99,14 @@ _WHY = {
         "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وحدة وقل لي من جديد",
         "I could not see which file is selected; click it once and tell me again",
     ),
+    "files_missing": (
+        "ما لقيت شي بهذا الاسم هناك، وما نقلت غيره",
+        "nothing there has that name, and nothing else was touched",
+    ),
+    "files_choose": (
+        "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل مع نوعه",
+        "several have that name; say the whole name with its ending",
+    ),
     "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
     "files_failed": (
         "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",
@@ -95,6 +116,8 @@ _WHY = {
         "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو بس",
         "files can go to Desktop, Downloads, Documents, Pictures, Music or Videos",
     ),
+    "radio_none": ("ما لقيت بلوتوث في هذا الجهاز", "this PC has no Bluetooth"),
+    "radio": ("ويندوز ما غيّر البلوتوث", "Windows did not switch Bluetooth"),
     "bin": ("ويندوز ما فرّغ السلة", "Windows did not empty the Recycle Bin"),
     "recording_unseen": (
         "ضغطت اختصار التسجيل مرة وحدة وما قدرت أتأكد. شوف مربع التسجيل على الشاشة؛ ويندوز ما يسجل سطح المكتب نفسه، "
@@ -152,6 +175,9 @@ def step(line: str | Command, ar: bool) -> str:
         place, made, name = text.partition(" new folder ")
         if made:
             return f"إنشاء مجلد «{clean(name)}»" if ar else f"make the folder “{clean(name)}”"
+        if found := browser_search(text):
+            words = clean(found[1])
+            return f"البحث عن «{words}»" if ar else f"search for “{words}”"
         name = clean(text.partition(" profile ")[0].removeprefix("https://").removeprefix("www."))
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
@@ -160,6 +186,10 @@ def step(line: str | Command, ar: bool) -> str:
             return f"{_WHOLE[action][i]} على {name}%" if ar else f"{_WHOLE[action][i]} to {name}%"
         if action in _WHOLE:
             return _WHOLE[action][i]
+        if action in ("move_files", "copy_files") and " > " in name:
+            what, _, place = name.partition("/")[2].rpartition(" > ")
+            verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
+            return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
         if action == "save_as":
             name = clean(str(p.args["text"]).partition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]

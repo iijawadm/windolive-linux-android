@@ -23,6 +23,24 @@ const MAX_CHOICE_CHARS: usize = 60;
 /// Fewer consonants than this say too little ("كود" would be any "code").
 const MIN_SOUNDS: usize = 3;
 
+/// The one of `have` (file names) that `want` means: the whole name, or the
+/// name without its ending. Err: how many fit (0 or several).
+pub fn file(want: &str, have: &[String]) -> Result<String, usize> {
+    let wanted = normalize(want);
+    let stem = |n: &str| n.rsplit_once('.').map_or(n, |(s, _)| s).to_string();
+    let fits = |by: &dyn Fn(&str) -> String| -> Vec<&String> {
+        have.iter()
+            .filter(|n| !wanted.is_empty() && normalize(&by(n)) == wanted)
+            .collect()
+    };
+    let whole = fits(&|n| n.to_string());
+    let hits = if whole.is_empty() { fits(&stem) } else { whole };
+    match hits[..] {
+        [one] => Ok(one.clone()),
+        _ => Err(hits.len()),
+    }
+}
+
 /// Lowercase words only: "Google Chrome.exe" -> "google chrome", and
 /// "Notepad++" -> "notepad plus plus", which is not Notepad. Arabic
 /// letters written more than one way become one (أ إ آ -> ا, ة -> ه, ى -> ي).
@@ -368,5 +386,18 @@ mod tests {
             choose("choose_window", &names(&["a | b\nc", "Two"])),
             "choose_window: a b c | Two"
         );
+    }
+
+    #[test]
+    fn a_file_is_only_the_one_with_that_name() {
+        let have: Vec<String> = ["Budget.xlsx", "Budget 2.xlsx", "صورة العائلة", "Trip.jpg", "Trip.pdf"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(file("budget", &have).unwrap(), "Budget.xlsx");
+        assert_eq!(file("صوره العائله", &have).unwrap(), "صورة العائلة");
+        assert_eq!(file("trip.pdf", &have).unwrap(), "Trip.pdf");
+        assert_eq!(file("trip", &have), Err(2), "asked, never picked");
+        assert_eq!(file("bud", &have), Err(0), "part of a name is not a name");
+        assert_eq!(file("", &have), Err(0));
     }
 }

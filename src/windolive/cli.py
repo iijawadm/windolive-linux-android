@@ -1605,6 +1605,7 @@ def build_parser() -> argparse.ArgumentParser:
     mr.add_argument("text")
     ml = msub.add_parser("learn", help="save a way of doing a job; the steps come as a JSON list on stdin")
     ml.add_argument("name")
+    ml.add_argument("--shown", action="store_true", help="the user did it themselves: done again when asked by name")
     mf = msub.add_parser("forget", help="forget facts and ways containing this text")
     mf.add_argument("text")
     msub.add_parser("path", help="print the memory file's path (open it to read or edit)")
@@ -1675,7 +1676,7 @@ def cmd_memory(args) -> int:
                 steps = json.loads(sys.stdin.read() or "[]")
                 if not isinstance(steps, list):
                     raise MemoryError_("steps must be a JSON list of command lines")
-                print(f"{store.learn(args.name, steps)}: {args.name} ({min(len(steps), 12)} steps)")
+                print(f"{store.learn(args.name, steps, shown=args.shown)}: {args.name} ({min(len(steps), 12)} steps)")
             case "forget":
                 print(f"forgot {store.forget(args.text)}")
             case "path":

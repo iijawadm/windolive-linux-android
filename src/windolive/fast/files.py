@@ -2,7 +2,9 @@
 
 * "ضع الملف على سطح المكتب", "قص الملف وحطه في التنزيلات" ->
   `window move_files "Desktop"`: the files selected in the folder in front.
-  A file said by its name is the planner's job: it has to be selected first.
+* "انقل مجلد الصور من سطح المكتب إلى التنزيلات" ->
+  `window move_files "Desktop/الصور > Downloads"`: that one, by its name.
+  Without the folder it is in, it is the planner's job.
 * "فرغ سلة المحذوفات" -> `window empty_bin`: one question, from the gate.
 * "سجل الشاشة فيديو", "وقف التسجيل" -> `window record_start|record_stop`.
 * "اخفي أيقونات سطح المكتب" -> `window hide_icons|show_icons`.
@@ -93,6 +95,54 @@ def place_files(f: list[str]) -> tuple[str, str] | None:
                 i += 1
     to = _place(f[i:])
     return ("copy_files" if verb in _COPY else "move_files", to) if to else None
+
+
+def named_file(folded: list[str], source) -> tuple[str, str, str, str] | None:
+    """("move_files" | "copy_files", from, name, to) of "انقل مجلد الصور من
+    سطح المكتب إلى التنزيلات"; None unless all three are said. `source(i, j)`:
+    those words as they were written."""
+    f = folded
+    if len(f) < 6 or f[0] not in _MOVE | _COPY:
+        return None
+    i = 1
+    while f[i] in _f("the my a لي") and i < 3:
+        i += 1
+    i += f[i] in _FILE
+    # Told from the end: a name may have "من" in it too.
+    for n in range(len(f) - 3, i, -1):
+        if f[n] not in _f("من from"):
+            continue
+        for m in range(n + 2, len(f)):
+            at, to = _place(["في", *f[n + 1 : m]]), _place(f[m:])
+            if not at or not to or at == to:
+                continue
+            name = source(i, n).strip()
+            if all(w in _FILE | _THIS for w in f[i:n]) or not name or len(name) > 80 or _BAD.search(name):
+                return None
+            return ("copy_files" if f[0] in _COPY else "move_files", at, name, to)
+    return None
+
+
+_WHERE = _f(
+    "وين وينه وينها وينهم فين فينه فينها راح راحت راحوا صار ملف الملف مجلد المجلد اللي نقلته نقلتها هو هي where is it"
+)
+_WHERE_ASKS = _f("وين وينه وينها وينهم فين فينه فينها where")
+_GONE = _f(
+    "ما مو مش لقيته لقيتها لقيت اشوفه اشوفها شايفه شايفها موجود موجوده طلع طلعت ظهر ظهرت هناك هو هي الملف المجلد it is not "
+    "there i can't cant find see"
+)
+_GONE_SAYS = _f("لقيته لقيتها لقيت اشوفه اشوفها شايفه شايفها موجود موجوده there find see")
+
+
+def where_is_it(f: list[str], last_lines) -> bool:
+    """ "وينه؟", "مش موجود", "ما لقيته" right after files were moved."""
+    if not any(str(x).startswith(("window move_files", "window copy_files", "window show_moved")) for x in last_lines):
+        return False
+    said = set(f)
+    return 0 < len(f) <= 6 and (
+        (said <= _WHERE and bool(said & _WHERE_ASKS))
+        or (said <= _GONE and bool(said & _GONE_SAYS) and bool(said & _f("ما مو مش not can't cant")))
+    )
 
 
 _EMPTY = _f("فرغ فرغي فرغلي افرغ تفرغ افراغ تفريغ فضي فض تفضي نظف نظفي تنظيف امسح empty clear")
@@ -194,6 +244,75 @@ def icons_again(f: list[str], last_lines) -> str | None:
     return _way(f[0]) if len(f) == 1 else None
 
 
+_RADIO = _f("بلوتوث البلوتوث للبلوتوث bluetooth")
+_ON = re.compile(r"^[وف]?ب?(?:شغل|تشغل|تشغيل|فعل|تفعل|تفعيل)(?:ي|لي)?(?:ه|ها)?$|^(?:enable|start)$")
+_OFF = re.compile(
+    r"^[وف]?ب?(?:طفي|تطفي|اطفي|طف|اطف|اطفاء|اقفل|تقفل|قفل|سكر|تسكر|عطل|تعطل|تعطيل|ايقاف|وقف|اوقف|توقف)(?:ي|لي)?(?:ه|ها)?$"
+    r"|^(?:disable|stop)$"
+)
+_THERE = _f(
+    "افتح افتحي وافتح الاعدادات اعدادات انتقل انتقلي وانتقل روح روحي وروح ادخل وادخل الي على علي في و ثم قم قومي وقم وقومي "
+    "بعدين وبعدين لي الجهاز الكمبيوتر حق go to the settings open and then my it turn switch"
+)
+
+
+def bluetooth(f: list[str]) -> tuple[str, bool] | None:
+    """("bluetooth_on" | "bluetooth_off", through its settings page?), when
+    every word is about that: "شغل البلوتوث", "افتح الإعدادات وانتقل إلى
+    البلوتوث وقم بتشغيله"."""
+    if not 2 <= len(f) <= 14 or not set(f) & _RADIO:
+        return None
+    turn = {"turn", "switch"} & set(f)
+    ways = set()
+    for w in f:
+        if _ON.match(w) or (turn and w == "on"):
+            ways.add("bluetooth_on")
+        elif _OFF.match(w) or (turn and w == "off"):
+            ways.add("bluetooth_off")
+        elif w not in _RADIO | _THERE:
+            return None
+    return (ways.pop(), bool(set(f) & _f("الاعدادات اعدادات settings"))) if len(ways) == 1 else None
+
+
+_ALL_OF = _f("كل جميع all every everything")
+_WINDOWS = _f("الشبابيك شبابيك النوافذ نوافذ الشاشات البرامج التطبيقات النافذات الصفحات شي شيء المفتوحه windows apps the open other")
+_BUT = _f("الا الي ماعدا عدا غير سوي except but")
+
+
+def all_but(f: list[str]) -> int | None:
+    """Where the name begins in "صغر كل النوافذ إلا كروم"."""
+    if len(f) < 4 or f[1] not in _ALL_OF and f[1] not in _f("النوافذ البرامج"):
+        return None
+    i = 1
+    while i < len(f) and f[i] in _ALL_OF | _WINDOWS:
+        i += 1
+    if i < len(f) and f[i] == "ما":  # "ما عدا"
+        i += 1
+    if i >= len(f) - 1 or f[i] not in _BUT:
+        return None
+    i += 1
+    if f[i] in _f("for من") and i < len(f) - 1:
+        i += 1
+    return i
+
+
+_NEW = _f("جديده جديد new")
+_NOTE = _f("مفكره المفكره نوته ملاحظه note notepad")
+
+
+def new_note(f: list[str]) -> bool:
+    """ "افتح مفكرة جديدة": an empty one, whatever Notepad shows now."""
+    return (
+        3 <= len(f) <= 4
+        and f[0] in _OPEN | _f("سوي انشئ اعمل ابدا create make")
+        and (
+            sorted(f[1:]) == sorted([*(set(f[1:]) & _NOTE), *(set(f[1:]) & (_NEW | _f("a لي")))])
+            and bool(set(f) & _NOTE)
+            and bool(set(f) & _NEW)
+        )
+    )
+
+
 _STORE = re.compile(
     r"(?:^|\s)(?P<to>في|من|علي|ب|in|on|from)?\s*(?:the\s+)?"
     r"(?:[بل]?(?:ال)?متجر\s+(?:مايكروسوفت|ميكروسوفت|ويندوز|microsoft|windows)|(?:ب?ال|لل)متجر"
@@ -285,6 +404,13 @@ _WEB = _f(
 def is_browser(name: str) -> bool:
     """`open "Chrome"`, with or without a profile."""
     return bool(_BROWSER.fullmatch(name.partition(" profile ")[0].strip()))
+
+
+def browser_search(text: str) -> tuple[str, str] | None:
+    """`Edge search WORDS`, `Chrome profile Work search WORDS`: the browser
+    and the words, as the client splits them."""
+    head, found, words = text.partition(" search ")
+    return (head.strip(), words.strip()) if found and words.strip() and is_browser(head) else None
 
 
 def about_the_web(folded: list[str]) -> bool:

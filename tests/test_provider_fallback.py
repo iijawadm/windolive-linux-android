@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from windolive.providers import fallbacks_for
+from windolive.providers import fallback, fallbacks_for
 from windolive.providers.base import ProviderError
 from windolive.providers.fallback import FallbackProvider, should_move_on
 
@@ -182,3 +182,84 @@ def test_the_switch_is_told_once_with_the_model_that_answered():
 
     p.on_switch = on_switch
     assert run(p) == ["from c"] and told == [("a", "c", "limit")]
+
+
+class Hangs(Stub):
+    async def stream(self, messages, **kw):
+        await asyncio.sleep(30)
+        yield "too late"
+
+
+class Slow(Stub):
+    """Says its first word after `after` seconds."""
+
+    after = 0.1
+    closed = False
+
+    async def stream(self, messages, **kw):
+        try:
+            await asyncio.sleep(self.after)
+            yield "slow"
+            await asyncio.sleep(0.01)
+            yield "er"
+        finally:
+            self.closed = True
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(fallback, "ASK_ANOTHER_S", 0.05)
+    monkeypatch.setattr(fallback, "ASK_ANOTHER_AGAIN_S", 0.01)
+
+
+def test_a_model_that_hangs_is_overtaken_and_left_alone_longer(quick):
+    """0.9.9 live test: 63 to 73 s until ReadTimeout, in the middle of a request."""
+    now, told = [0.0], []
+    p = FallbackProvider("a", ["b"], lambda s: Hangs(s) if s == "a" else Stub(s), clock=lambda: now[0])
+
+    async def on_switch(*what):
+        told.append(what)
+
+    p.on_switch = on_switch
+    assert p._patience(0) == 0.05
+    assert run(p) == ["from b"] and p.name == "b" and told == [("a", "b", "busy")]
+    now[0] = 301.0
+    assert p._patience(0) == 0.01, "tried again, for less time"
+    assert run(p) == ["from b"]
+    now[0] = 301.0 + 400.0
+    assert p._resting(0), "the second failure rests it twice as long"
+
+
+def test_a_slow_model_that_answers_first_is_still_used(quick):
+    slow = Slow("a")
+    p = FallbackProvider("a", ["b"], lambda s: slow if s == "a" else Hangs(s))
+    assert run(p) == ["slow", "er"] and p.name == "a" and not p._rest
+
+
+def test_the_model_that_lost_is_closed(quick):
+    lost = Slow("a")
+    lost.after = 30
+    p = FallbackProvider("a", ["b"], lambda s: lost if s == "a" else Stub(s))
+    assert run(p) == ["from b"] and lost.closed
+
+
+def test_a_backup_that_fails_does_not_end_the_wait(quick):
+    p = FallbackProvider("a", ["b"], lambda s: Slow(s) if s == "a" else Stub(s, ["HTTP 429 from x"]))
+    assert run(p) == ["slow", "er"] and p.name == "a"
+
+
+def test_an_error_after_the_first_words_is_raised():
+    class Breaks(Stub):
+        async def stream(self, messages, **kw):
+            yield "half"
+            raise ProviderError("HTTP 503 from x")
+
+    p = FallbackProvider("a", ["b"], lambda s: Breaks(s) if s == "a" else Stub(s))
+    with pytest.raises(ProviderError):
+        run(p)
+
+
+def test_the_last_model_left_is_waited_for(quick):
+    assert run(FallbackProvider("a", [], Slow)) == ["slow", "er"]
+    p = FallbackProvider("a", ["b"], lambda s: Stub(s, ["HTTP 503 from x"]) if s == "a" else Slow(s))
+    assert run(p) == ["slow", "er"]

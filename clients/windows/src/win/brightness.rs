@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::Display::{
     DISPLAY_BRIGHTNESS, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS,
@@ -17,11 +18,14 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::core::w;
 
-use crate::cue::{nearest_level, next_level};
+use crate::cue::{Landed, landed, nearest_level, next_level};
 use windolive_client_core::lines::Level;
 
 /// `DISPLAYPOLICY_BOTH`: the level for the charger and for the battery.
 const ON_POWER_AND_BATTERY: u8 = 3;
+
+/// How long a screen gets to reach the level it was given.
+const SETTLE: Duration = Duration::from_millis(1200);
 
 struct Screen(HANDLE);
 
@@ -116,11 +120,25 @@ fn write(pick: impl FnOnce(&[u8], u8) -> Option<u8>) -> Result<&'static str, Str
     screen
         .ask(IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, Some(&set), &mut [])
         .map_err(no)?;
-    match level() {
-        Ok(l) if l == to => {
-            *BEFORE.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
-            Ok("brightness")
-        }
-        _ => Err("brightness: the screen did not change".into()),
+    // Windows took it. The screen may round it, or fade there in a moment.
+    let until = Instant::now() + SETTLE;
+    let mut read = level();
+    while !matches!(read, Ok(l) if landed(now, to, l) == Landed::There) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        read = level();
+    }
+    let said = read.as_ref().map_or("nothing".to_string(), u8::to_string);
+    let seen = read.map_or(Landed::No, |l| landed(now, to, l));
+    if seen != Landed::No {
+        *BEFORE.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    }
+    match seen {
+        Landed::There => Ok("brightness"),
+        Landed::Short => Err(format!(
+            "brightness_short: from {now}, asked for {to}, the screen says {said}"
+        )),
+        Landed::No => Err(format!(
+            "brightness_same: from {now}, asked for {to}, the screen says {said}"
+        )),
     }
 }

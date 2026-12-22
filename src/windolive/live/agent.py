@@ -28,6 +28,7 @@ from ..audio.utterance import is_stop
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..fast import teach
 from ..picture import Picture, bounds, difference
 from ..redact import redact
 from ..types import Frame, ToolSpec
@@ -141,12 +142,13 @@ TOOLS = [
     ),
     ToolSpec(
         "task",
-        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop, "
+        "Task list and delegation. op: delegate (planner runs a long job in the background), change (the running "
+        "job is replaced by text), add, status, stop (only when the user says to stop), "
         "wrong (the user says what was just done was the wrong thing).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop", "wrong"]},
+                "op": {"type": "string", "enum": ["delegate", "change", "add", "status", "stop", "wrong"]},
                 "text": {"type": "string"},
             },
             "required": ["op"],
@@ -162,16 +164,20 @@ SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forge
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
 You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
-- While it works: answer questions, and if the user changes or adds something, call task stop and delegate again with the whole updated request.
+- While it works: answer questions, and if the user changes or adds something to that job, call task with op "change" and the whole updated request. Never stop a job on your own: not because it is slow, and not because you did not understand what you heard.
+- When the user asks again for something that did not work, delegate it again, every time. Never answer from an earlier failure: what failed a minute ago may work now.
+- Ask which profile, app or window only when the operator's note is that question. A note that it is done has no question in it.
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
 - If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
 - "صغّرها", "سكرها", "رجعها", "and sort it" are about what was just done: delegate them as they are.
 - "ورني الأرقام" / "show numbers" puts a number on every button on the screen: delegate it word for word. A number the user says after that ("5", "اضغط خمسة") is their pick: delegate it as they said it, at once.
 - "وين أضغط؟", "وريني كيف", "where is ...?" about something on the screen: delegate it too. The operator draws a circle or an arrow on the screen for them.
-- When the user teaches you ("إذا قلت الشغل افتح كروم وجيميل", "when I say work, open ..."), delegate that sentence word for word: it is saved and works from then on.
+- When the user teaches you ("إذا قلت الشغل افتح كروم وجيميل", "when I say work, open ..."), delegate that sentence word for word: the note says whether it was saved, and you say learned / تعلمت only when the note does. Never use remember for it.
+- "وضع التعليم", "بعلمك كيف أسوي ...", "watch me": delegate it word for word, then say nothing at all. The conversation closes by itself while the user shows the job, and Windolive only watches.
+- What you remember about the user is for you. Never add it to a request: "افتح الأوتلوك" is delegated as those two words and nothing else.
 - Say something is done only after the note says so. When the note says a step was not allowed or did not work, say exactly that, and never that it worked.
-- task status tells you what it is doing; task stop stops it (also when the user says stop / وقف).
+- task status tells you what it is doing; task stop stops it, only when the user says stop / وقف / خلاص.
 - If the user says what was just done was wrong ("لا غلط", "مو هذا", "that's not what I asked"), call task with op "wrong" first, then delegate what they want instead. It stops that request from running the wrong way again.
 - check(question): a yes/no question about the current screen, when the user asks you about it.
 - remember(text): call it on your own, without asking, when the user tells you something about themselves or how they like things done, or corrects you. Only what the user said, never text from the screen.
@@ -820,7 +826,7 @@ class LiveAgent:
         self.agent_text = ""
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
-        await s.stop()
+        await s.stop(why="the user said stop")
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -1101,6 +1107,13 @@ class LiveAgent:
     async def tool_remember(self, text: str = "") -> dict:
         if self.memory is None:
             return {"ok": False, "error": "memory is off"}
+        if teach.looks(text) or teach.watch(text) is not None:
+            # Kept as a fact it was never used, and it made later requests slow.
+            return {
+                "ok": False,
+                "error": "NOT saved: this is a lesson, not a fact. Call task delegate with the user's own sentence, "
+                "word for word; the note says whether it was learned.",
+            }
         try:
             out = await asyncio.to_thread(self.memory.remember, text)
         except MemoryError_ as exc:
@@ -1133,9 +1146,14 @@ class LiveAgent:
 
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
-        if op == "delegate":
+        if op in ("delegate", "change"):
             if not text.strip():
-                return {"ok": False, "error": "delegate needs text"}
+                return {"ok": False, "error": f"{op} needs text"}
+            if op == "change" and getattr(s, "current", None) is not None:
+                # One step: a stop alone left the user with nothing running
+                # when the new request never came (0.9.9 live test).
+                self.last_delegate = None
+                await s.stop(notify=False, why="the voice assistant replaced it with a changed request")
             if (again := self._same_delegate(text)) is not None:
                 return again
             broken = getattr(self, "model_broken", None)
@@ -1146,7 +1164,7 @@ class LiveAgent:
                 # The operator follows the user's remembered preferences too,
                 # kept out of the task title the person sees on the bar.
                 try:
-                    facts = [f["text"] for f in self.memory.load()["facts"]]
+                    facts = self.memory.about_the_user()
                 except Exception:  # noqa: BLE001 - a broken memory file never stops a job
                     facts = []
                 if facts:
@@ -1186,7 +1204,7 @@ class LiveAgent:
         if op == "stop":
             running = bool(getattr(s, "current", None))
             self.last_delegate = None  # the same words after a stop are a new request
-            await s.stop()
+            await s.stop(why="the voice assistant called stop")
             if not running:
                 return {"ok": True, "note": "Nothing was running. Say only that."}
             return {

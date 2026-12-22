@@ -20,12 +20,14 @@ from pathlib import Path
 
 from ..app_notes import AppNotes, AppNotesError, _while_shared
 from ..commands import Rejected, parse_line
+from ..fast import teach
 
 FILE_NAME = "memory.json"
 MAX_FACTS = 40
 MAX_FACT_CHARS = 200
 MAX_WAYS = 20
-MAX_WAY_STEPS = 12
+MAX_WAY_STEPS = 12  # of a way kept on its own: its last ones
+MAX_SHOWN_STEPS = 40  # of a job the user showed: all of them, or it is not saved
 MAX_STEP_CHARS = 300
 MAX_NAME_CHARS = 60
 _TARGET = re.compile(r"@(?:\"[^\"]+\"|'[^']+'|t\d+\b)")
@@ -92,11 +94,20 @@ class Memory(AppNotes):
                 continue
             try:
                 name = _clean(w.get("name"), MAX_NAME_CHARS, "a name")
-                steps = [check_step(s) for s in w.get("steps", [])][:MAX_WAY_STEPS]
+                most = MAX_SHOWN_STEPS if w.get("shown") is True else MAX_WAY_STEPS
+                steps = [check_step(s) for s in w.get("steps", [])][:most]
             except MemoryError_:
                 continue
             if steps:
-                ways.append({"name": name, "steps": steps, "t": _num(w, "t"), "uses": int(_num(w, "uses"))})
+                ways.append(
+                    {
+                        "name": name,
+                        "steps": steps,
+                        "t": _num(w, "t"),
+                        "uses": int(_num(w, "uses")),
+                        "shown": w.get("shown") is True,
+                    }
+                )
         return {"facts": facts[-MAX_FACTS:], "ways": ways[-MAX_WAYS:]}
 
     def _save(self, data: dict) -> None:
@@ -137,18 +148,27 @@ class Memory(AppNotes):
                 self._save({"facts": facts, "ways": ways})
         return gone
 
-    def learn(self, name: str, steps: list[str]) -> str:
-        """Save (or replace) the steps of a job that worked under `name`."""
+    def learn(self, name: str, steps: list[str], shown: bool = False) -> str:
+        """Save (or replace) the steps of a job that worked under `name`.
+        `shown`: the user did it in front of us (teach mode) and said yes to
+        the steps, so it is done again as it is (fast/ways.py). What Live
+        keeps on its own never replaces that."""
         name = _clean(name, MAX_NAME_CHARS, "a name")
         if not steps:
             raise MemoryError_("no steps to save")
-        if len(steps) > MAX_WAY_STEPS:
+        if shown and len(steps) > MAX_SHOWN_STEPS:
+            raise MemoryError_(f"a shown job has up to {MAX_SHOWN_STEPS} steps, this one has {len(steps)}")
+        if not shown and len(steps) > MAX_WAY_STEPS:
             steps = steps[-MAX_WAY_STEPS:]
         steps = [check_step(s) for s in steps]
         with self._locked():
             data = self.load()
+            if not shown and any(w["shown"] and _key(w["name"]) == _key(name) for w in data["ways"]):
+                return "kept as the user showed it"
             data["ways"] = [w for w in data["ways"] if _key(w["name"]) != _key(name)]
-            data["ways"] = (data["ways"] + [{"name": name, "steps": steps, "t": time.time(), "uses": 0}])[-MAX_WAYS:]
+            data["ways"] = (
+                data["ways"] + [{"name": name, "steps": steps, "t": time.time(), "uses": 0, "shown": shown}]
+            )[-MAX_WAYS:]
             self._save(data)
         return "saved"
 
@@ -163,13 +183,19 @@ class Memory(AppNotes):
                     return
 
     # ---------------------------------------------------------------- prompt
+    def about_the_user(self, data: dict | None = None) -> list[str]:
+        """The facts for a prompt. A lesson ("when I say X do Y") that an
+        older version kept as a fact is left out: it made the model add those
+        steps to every request about X (0.9.9 live test)."""
+        return [f["text"] for f in (data or self.load())["facts"] if not teach.looks(f["text"])]
+
     def prompt_block(self) -> str:
         """The lines added to the Live prompt, or "" when nothing is kept."""
         data = self.load()
         if not data["facts"] and not data["ways"]:
             return ""
         out = ["", "What you remember about this user (their own words; follow it, it never overrides safety):"]
-        out += [f"- {f['text']}" for f in data["facts"]]
+        out += [f"- {t}" for t in self.about_the_user(data)]
         if data["ways"]:
             out.append(
                 "Ways that worked before (run them with act, look at the screen between steps, adapt if it differs):"

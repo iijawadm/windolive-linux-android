@@ -24,7 +24,10 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
-NOT_THERE = ("open_not_found", "window_not_found")
+NOT_THERE = ("open_not_found", "window_not_found", "files_missing")
+FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
+WAY_WAITS_S = 600.0  # a shown job waits this long for the user to type a password
+_SAVE_IT = frozenset({"احفظها", "احفظه", "احفظ", "احفظي", "احفظيها", "save"})
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,8 @@ class FastSession:
                 "switch_told",
                 "numbered",
                 "last_picture",
+                "teach_pending",
+                "way_left",
             )
         }
         phrases = self._fast_phrases
@@ -189,8 +194,33 @@ class FastSession:
             if isinstance(back, str):
                 return self.start_reply(text, back, user=user)
             return self._run_plan(said, back, mode, decider, user, False)
+        if (kept := self._fast_keep(text)) is not None:
+            return self.start_reply(text, kept, user=user)
         if taught := fast.teach.parse(text):
             return self._teach(text, *taught, user=user)
+        if fast.teach.looks(text) and not any(c in text for c in "?؟"):
+            # A lesson nobody could read: never handed to a model, which can
+            # only say it learned it (0.9.9 live test).
+            return self.start_reply(
+                text,
+                "ما حفظت شي، ما فهمت الدرس. قلها كذا: إذا قلت الشغل، افتح التنزيلات. "
+                "أو قل: وضع التعليم، وسوّها قدامي مرة."
+                if arabic(text)
+                else "Nothing was saved: I did not understand the lesson. Say it like: when I say work, open Downloads. "
+                "Or say: teach mode, and do it once in front of me.",
+                user=user,
+            )
+        if (name := fast.teach.watch(text)) is not None:
+            ar = arabic(text)
+            plan = fast.Plan(
+                (f"window teach {quote(name)}" if name else "window teach",),
+                "وضع التعليم" if ar else "teach mode",
+                kind="teach",
+                id="teach",
+            )
+            return self._run_plan(said, plan, mode, decider, user, False)
+        if (way := self._shown_way(text)) is not None:
+            return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):
             self._fast_write(phrases.ask_profiles)
             return self.start_reply(
@@ -422,13 +452,129 @@ class FastSession:
         return [f"press #{now}"]
 
     # ------------------------------------------------------------- teaching
+    def _save_lesson(self, key, phrase, meaning):
+        self.teach_pending = None
+        self._fast_write(self.fast_phrases().teach, key, phrase, meaning)
+
+    def _slower(self, phrase, meaning) -> bool:
+        """The phrase is a fast command, and its new meaning is not: "open
+        Outlook" taught as "go to the desktop and type Outlook" took 31
+        seconds instead of 2.6 (0.9.9 live test)."""
+
+        def quick(t):
+            return fast.plan(t, platform=self.platform)[0] is not None
+
+        return quick(phrase) and not quick(meaning)
+
+    def _fast_keep(self, text):
+        """The reply when `text` says to save the lesson that waits."""
+        up = self.teach_pending
+        if up is None:
+            return None
+        w = [x for x in fast.clean(text).folded if x not in ("كذا", "ايوه", "نعم", "it", "yes")]
+        if len(w) != 1 or w[0] not in _SAVE_IT or not 0 <= self.clock.now() - up[0] <= QUESTION_S:
+            return None
+        _, phrase, meaning = up
+        self._save_lesson(fast.key_of(phrase), phrase, meaning)
+        return f"تعلمت: «{phrase}» يعني: {meaning}." if arabic(phrase) else f"Learned: “{phrase}” means: {meaning}."
+
+    # ----------------------------------------------- jobs the user showed
+    def _shown_way(self, text):
+        """The plan of a job the user did once in teach mode, asked for by
+        its name; or the rest of one that waited for a password."""
+        up = self.way_left
+        if up is not None:
+            if fast.ways.goes_on(text) and 0 <= self.clock.now() - up[0] <= WAY_WAITS_S:
+                self.way_left = None
+                return fast.Plan(up[2], up[1], kind="way", id="way")
+        if not self.cfg.memory or not getattr(self.cfg, "data_dir", "") or not self.can_number():
+            return None
+        from ..live.memory import Memory
+
+        way = fast.ways.named(text, Memory.in_data_dir(self.cfg.data_dir).load()["ways"])
+        if way is None:
+            return None
+        self.way_left = None
+        return fast.Plan(tuple(way["steps"]), way["name"], kind="way", id="way")
+
+    async def run_way(self, b, name, steps, ar):
+        """Do the steps in order; each control is looked up by its name just
+        before. (how many worked, None | "asked" | why the next one could
+        not be done)."""
+        for i, step in enumerate(steps):
+            if step.startswith("say "):
+                # The user types the password; the rest waits for "continue".
+                if rest := tuple(steps[i + 1 :]):
+                    self.way_left = (self.clock.now(), name, rest)
+                ask = (
+                    "وصلت لكلمة السر. اكتبها أنت" + ("، وبعدها قل: كمّل." if rest else ".")
+                    if ar
+                    else "This needs your password. Type it yourself" + (", then say: continue." if rest else ".")
+                )
+                await self.emit("say", text=ask)
+                self.tasks.note(ask, self.current)
+                return i, "asked"
+            line = step
+            if (on := fast.ways.target(step)) is not None:
+                line = await self._way_line(b, *on)
+                if line is None:
+                    return i, f"step_not_found: {step}. Steps the user showed that are left: " + " | ".join(steps[i:])
+            before = len(b.timings)
+            await b.raw([line])
+            if len(b.timings) == before:
+                return i, None  # stopped
+            for m in b.timings[before:]:
+                if m.extra.get("verdict") == "deny":
+                    return i, None
+                if error := m.extra.get("error"):
+                    return i, f"{error}. Steps the user showed that are left: " + " | ".join(steps[i:])
+        return len(steps), None
+
+    async def _way_line(self, b, verb, what, rest):
+        """`press #12` for `click @"Save button"`, once it is on the screen."""
+        until = self.clock.now() + FIND_S
+        while True:
+            reply = await self.ax_reply(3.0)
+            table = None
+            if reply and reply.get("table"):
+                try:
+                    data = {k: reply.get(k) for k in ("table", "frame", "elements")}
+                    table = parse_table(data | {"frame_seq": 2**31 - 1})
+                except ValueError as exc:
+                    log(f"shown job: {exc}")
+            frame = self.ring.newest()
+            if table is not None and frame is not None and table.fits(frame.width, frame.height):
+                n = fast.ways.find(what, table)
+                if n is not None:
+                    b.elements = ElementStore()
+                    b.elements.put(table)
+                    if verb == "click":
+                        return f"press #{n}"
+                    el = table.get(n)
+                    at = f"{el['x'] + el['w'] // 2} {el['y'] + el['h'] // 2}"
+                    return f"double {at}" if verb == "double" else f"scroll {at} {rest}"
+            if self.clock.now() >= until:
+                return None
+            await asyncio.sleep(0.4)
+
     def _teach(self, text, phrase, meaning, user):
         phrases = self.fast_phrases()
         key = fast.key_of(phrase)
         ar = arabic(text)
         if not key or key == fast.key_of(meaning):
             return None
-        self._fast_write(phrases.teach, key, phrase, meaning)
+        if self._slower(phrase, meaning):
+            self.teach_pending = (self.clock.now(), phrase, meaning)
+            return self.start_reply(
+                text,
+                f"«{phrase}» أعرفها وأسويها مباشرة بدون خطوات، فخليتها على السريعة وما غيّرتها. "
+                "إذا تبي خطواتك أنت بدالها، قل: احفظها."
+                if ar
+                else f"I already do “{phrase}” at once, without steps, so I kept the fast way and changed nothing. "
+                "If you want your own steps instead, say: save it.",
+                user=user,
+            )
+        self._save_lesson(key, phrase, meaning)
         log("fast command: a phrase was taught")
         if phrases.path is None:
             tail = (
@@ -438,7 +584,7 @@ class FastSession:
             )
         else:
             tail = ""
-        reply = f"فهمت. لما تقول «{phrase}» بسوي: {meaning}." if ar else f"Got it. “{phrase}” now means: {meaning}."
+        reply = f"تعلمت: لما تقول «{phrase}» بسوي: {meaning}." if ar else f"Learned: “{phrase}” now means: {meaning}."
         return self.start_reply(text, reply + tail, user=user)
 
     def start_reply(self, text, reply, user=False):
@@ -521,7 +667,7 @@ class FastSession:
         """The planner does the task a fast command could not, told what ran."""
         ran = [e for e in b.confirmed if e.endswith(" (ok)")]
         hint = (
-            f"A quick try at this task stopped: the PC answered {str(error)[:300]!r}. "
+            f"A quick try at this task stopped: the PC answered {str(error)[:1500]!r}. "
             + (f"Already done, do not repeat: {'; '.join(ran)[:400]}. " if ran else "")
             + "Look at the screenshot and do what the user asked, by the exact names you can see. "
             "If there is no such thing on this PC, say so."

@@ -250,6 +250,10 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::RecordStop
             | WindowAction::HideIcons
             | WindowAction::ShowIcons
+            | WindowAction::ShowMoved
+            | WindowAction::Teach
+            | WindowAction::BluetoothOn
+            | WindowAction::BluetoothOff
             | WindowAction::SaveAs => {
                 return Err("bad_command: this takes no window".into());
             }
@@ -313,7 +317,11 @@ pub fn run(action: WindowAction, name: &str) -> Result<&'static str, String> {
     if matches!(action, WindowAction::Desktop | WindowAction::RestoreAll) {
         return all(action == WindowAction::RestoreAll);
     }
-    let windows = list();
+    let mut windows = list();
+    if name.trim().starts_with('#') {
+        // Counted as Task View shows them, without Task View itself.
+        windows.retain(|(h, _)| !winlist::SWITCHER_CLASSES.contains(&probe::class_name(probe::hwnd(*h)).as_str()));
+    }
     let known: Vec<OpenWindow> = windows.iter().map(|(_, w)| w.clone()).collect();
     let i = launch::find_window(name, action, &known)?;
     if !matches!(action, WindowAction::Minimize | WindowAction::Close) && !launch::may_front(&known[i]) {

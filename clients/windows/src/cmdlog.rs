@@ -291,7 +291,16 @@ pub fn describe_ar(what: &str) -> String {
             return format!("{ar}: {}", level.trim_matches('"'));
         }
     }
+    for (en, ar) in [("move file", "نقل"), ("copy file", "نسخ")] {
+        if let Some((what, to)) = after(en).and_then(|r| r.rsplit_once(" to ")) {
+            return format!("{ar} {what} إلى {}", to.trim_matches('"'));
+        }
+    }
     match w {
+        "turn Bluetooth on" => return "تشغيل البلوتوث".into(),
+        "turn Bluetooth off" => return "إيقاف البلوتوث".into(),
+        "start teach mode" => return "بدء وضع التعليم".into(),
+        "show where the files went" => return "عرض مكان الملفات اللي نقلتها".into(),
         "mute the sound" => return "كتم الصوت".into(),
         "unmute the sound" => return "إرجاع الصوت".into(),
         "empty the Recycle Bin" => return "تفريغ سلة المحذوفات".into(),

@@ -709,6 +709,48 @@ pub fn split_profile(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// `Edge search WORDS`, `Chrome profile Work search WORDS`: the browser (with
+/// its profile) and the words to look up. None when it names no browser.
+pub fn browser_search(target: &str) -> Option<(&str, &str)> {
+    let (head, words) = target.split_once(" search ")?;
+    let (name, _) = split_profile(head);
+    let words = words.trim();
+    ((is_any_browser(name) || browser_named(name).is_some()) && !words.is_empty()).then_some((head.trim(), words))
+}
+
+/// `Edge search WORDS`, `Edge link https://...`: the browser and the page.
+pub fn browser_page(target: &str) -> Option<Result<(&str, String), String>> {
+    if let Some((head, words)) = browser_search(target) {
+        return Some(Ok((head, web_search_link(words))));
+    }
+    let (head, url) = target.split_once(" link ")?;
+    let (name, _) = split_profile(head);
+    if !(is_any_browser(name) || browser_named(name).is_some()) {
+        return None;
+    }
+    let url = url.trim();
+    let web = url.to_lowercase();
+    Some(match link(url) {
+        Some(Ok(_)) if web.starts_with("https://") || web.starts_with("http://") => Ok((head.trim(), url.to_string())),
+        Some(Err(e)) => Err(e),
+        _ => Err("bad_command: a browser opens https links only".into()),
+    })
+}
+
+/// The web search for `words`. Every byte but plain letters and digits is
+/// encoded, so nothing in it can end the link or start another argument.
+pub fn web_search_link(words: &str) -> String {
+    let mut url = "https://www.google.com/search?q=".to_string();
+    for b in words.bytes() {
+        match b {
+            b if b.is_ascii_alphanumeric() => url.push(b as char),
+            b' ' => url.push('+'),
+            b => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
+}
+
 /// Programs that are web browsers, by their file name.
 const BROWSER_EXES: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen"];
 
@@ -839,6 +881,8 @@ pub enum WindowAction {
     /// The selected files, to one of the user's folders.
     MoveFiles,
     CopyFiles,
+    /// Where the last files that were moved or copied are now.
+    ShowMoved,
     EmptyBin,
     /// The screen, as a video.
     RecordStart,
@@ -848,6 +892,10 @@ pub enum WindowAction {
     ShowIcons,
     /// The document in front, under a name in one of the user's folders.
     SaveAs,
+    BluetoothOn,
+    BluetoothOff,
+    /// Teach mode: the app watches a job the person does.
+    Teach,
 }
 
 impl WindowAction {
@@ -881,6 +929,10 @@ impl WindowAction {
             "hide_icons" => WindowAction::HideIcons,
             "show_icons" => WindowAction::ShowIcons,
             "save_as" => WindowAction::SaveAs,
+            "bluetooth_on" => WindowAction::BluetoothOn,
+            "bluetooth_off" => WindowAction::BluetoothOff,
+            "teach" => WindowAction::Teach,
+            "show_moved" => WindowAction::ShowMoved,
             _ => return None,
         })
     }
@@ -912,6 +964,13 @@ pub struct OpenWindow {
 /// reach anything else.
 pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> Result<usize, String> {
     let missing = || format!("window_not_found: no open window named {name:?}");
+    // `#2`: the second window, counted from the one in front.
+    if let Some(n) = name.trim().strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+        return n
+            .checked_sub(1)
+            .filter(|i| *i < windows.len())
+            .ok_or_else(|| format!("window_not_found: {} windows are open, not {n}", windows.len()));
+    }
     if name.trim().is_empty() && action.sorts() {
         return windows
             .iter()
@@ -1273,6 +1332,62 @@ mod tests {
         assert!(profiles("not json").is_empty());
         let twins = profiles(r#"{"profile":{"info_cache":{"Default":{"name":"A"},"Profile 1":{"name":"A"}}}}"#);
         assert_eq!(twins[1].name, "A (Profile 1)");
+    }
+
+    #[test]
+    fn a_search_in_a_named_browser() {
+        assert_eq!(
+            browser_search("Edge search الطقس في الرياض"),
+            Some(("Edge", "الطقس في الرياض"))
+        );
+        assert_eq!(
+            browser_search("Chrome profile Work search a search engine"),
+            Some(("Chrome profile Work", "a search engine"))
+        );
+        assert_eq!(browser_search("browser search cats"), Some(("browser", "cats")));
+        for other in [
+            "Downloads search CV",
+            "Microsoft Store search WhatsApp",
+            "Edge",
+            "Edge search  ",
+        ] {
+            assert_eq!(browser_search(other), None, "{other}");
+        }
+        assert_eq!(
+            browser_page("Edge link https://example.com/a?b=c"),
+            Some(Ok(("Edge", "https://example.com/a?b=c".into())))
+        );
+        for bad in [
+            "Edge link file:///C:/a",
+            "Edge link --kiosk",
+            "Edge link https://a b",
+            "Edge link https://a\" --x",
+            "Edge link mailto:a@b.c",
+        ] {
+            assert!(browser_page(bad).is_some_and(|r| r.is_err()), "{bad}");
+        }
+        assert_eq!(browser_page("Notepad link https://example.com"), None);
+        assert_eq!(
+            web_search_link("a b\" --x&y=ط"),
+            "https://www.google.com/search?q=a+b%22+%2D%2Dx%26y%3D%D8%B7"
+        );
+    }
+
+    #[test]
+    fn a_window_by_its_place() {
+        let w = |t: &str| OpenWindow {
+            exe: "a.exe".into(),
+            title: t.into(),
+            folder: false,
+            minimized: false,
+        };
+        let open = [w("one"), w("two"), w("three")];
+        assert_eq!(find_window("#2", WindowAction::Front, &open), Ok(1));
+        assert_eq!(find_window("#3", WindowAction::Front, &open), Ok(2));
+        for bad in ["#4", "#0"] {
+            let e = find_window(bad, WindowAction::Front, &open).unwrap_err();
+            assert!(e.starts_with("window_not_found"), "{e}");
+        }
     }
 
     #[test]

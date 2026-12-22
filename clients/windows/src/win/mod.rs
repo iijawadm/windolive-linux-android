@@ -18,6 +18,7 @@ pub mod launch;
 pub mod marks;
 pub mod monitor;
 pub mod probe;
+pub mod radio;
 pub mod record;
 pub mod save;
 pub mod secrets;

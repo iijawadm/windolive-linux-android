@@ -822,6 +822,25 @@ WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # user is watching. Both ask, like a send.
 WINDOWS_SYSTEM_COMBOS = [{"cmd", "r"}, {"cmd", "l"}]
 SYSTEM_REASON = "opens Run or locks the PC"
+# Shut down, restart, sleep and sign out end what the user is doing, and work
+# nobody saved: they ask at any risk score, also with confirmations off. By
+# name on a button or menu item, and by letter in the Win+X menu, where U then
+# S puts the PC to sleep (0.9.9 live test: a guess, with no question).
+POWER_REASON = "turns the PC off, restarts it, puts it to sleep or signs out"
+_POWER_NAMES = re.compile(
+    r"(?:(?:update|install updates) and )?(?:sleep|hibernate|shut ?down|restart|sign ?out|log ?off)"
+    r"|(?:(?:ال)?تحديث و ?)?(?:ايقاف التشغيل|ايقاف تشغيل|اعاده التشغيل|اعاده تشغيل|تسجيل الخروج|(?:وضع )?السكون|سكون|(?:ال)?اسبات)",
+    re.I,
+)
+_MENU_MOVES = {"up", "down", "left", "right", "escape"}
+
+
+def power_name(name: str) -> bool:
+    """A button or menu item that turns the PC off, by its whole name."""
+    name = " ".join(re.sub(r"[ً-ْـ&]", "", name).split()).rstrip(".…")
+    return bool(_POWER_NAMES.fullmatch(re.sub("[أإآ]", "ا", name).replace("ة", "ه")))
+
+
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
 # at any risk score, like deleting, and also with confirmations off (the
@@ -1640,6 +1659,7 @@ class TypedLine:
 
     text: str = ""
     overflow: bool = False
+    power_menu: bool = False  # Win+X is open: a letter picks from it
 
 
 def line_after(text: str) -> str | None:
@@ -2021,7 +2041,33 @@ class SafetyGate:
             return Verdict("confirm", ESCAPED_REASON)
         return None
 
+    def powers(self, cmd: Command, targets: Sequence[dict] = ()) -> bool:
+        """The line may shut the PC down, restart it, put it to sleep or sign
+        out: a choice in the open Win+X menu, or a control with that name."""
+        if self.platform != "windows":
+            return False
+        if self.line.power_menu and (cmd.verb in TEXT_VERBS or cmd.verb == "press"):
+            keys = self.keys_down(cmd)
+            return cmd.verb in TEXT_VERBS or not (keys <= _MENU_MOVES or keys & CHORD_MODIFIERS)
+        if cmd.verb not in ("click", "double", "el_press", "press") or cmd.verb == "press" and not is_focus_key(cmd):
+            return False
+        return any(power_name(n) for el in self._elements(cmd, targets)[:1] for n in element_names(el))
+
+    def track_menu(self, cmd: Command, asked: bool) -> None:
+        """Is the Win+X menu open after this line? The user's yes covers the
+        whole way through it."""
+        if self.platform == "windows" and cmd.verb == "press" and self.keys_down(cmd) == {"cmd", "x"}:
+            self.line.power_menu = True
+        elif self.line.power_menu and (
+            asked
+            or cmd.verb in ("click", "double", "el_press", "open", "window")
+            or (cmd.verb == "press" and (keys := self.keys_down(cmd)) and ("escape" in keys or keys & CHORD_MODIFIERS))
+        ):
+            self.line.power_menu = False
+
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if self.line.power_menu and self.powers(cmd):
+            return Verdict("confirm", POWER_REASON)
         if why := window_closes(cmd):
             return Verdict("confirm", why)
         if cmd.verb == "window" and cmd.args.get("action") == "undo_files":
@@ -2290,6 +2336,8 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        if self.powers(cmd, targets):
+            return Verdict("confirm", POWER_REASON)
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
@@ -2368,6 +2416,8 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action == "confirm" and v.reason == POWER_REASON:
+            return v  # also with confirmations off
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
@@ -2435,6 +2485,7 @@ class SafetyGate:
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
         v = self.ordered_verdict(cmd, v)
+        power = v.reason == POWER_REASON
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -2455,6 +2506,7 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
             self.track_line(cmd)
+            self.track_menu(cmd, power)
         return v
 
 

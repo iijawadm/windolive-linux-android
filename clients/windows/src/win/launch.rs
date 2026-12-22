@@ -452,6 +452,29 @@ fn open_profile(b: &'static Browser, asked: Option<&str>) -> Result<Option<&'sta
     .map(Some)
 }
 
+/// `url` in the browser `head` names ("Edge", "Chrome profile Work"): a new
+/// tab where it is open already, and in the profile asked for.
+fn page_in(head: &str, url: &str) -> Result<&'static str, String> {
+    let (name, profile) = launch::split_profile(head);
+    let id = launch::is_any_browser(name).then(default_browser_id).flatten();
+    let b = match id.as_deref().and_then(launch::browser_by_prog_id) {
+        Some(b) => b,
+        None if launch::is_any_browser(name) => return shell_open(&HSTRING::from(url), "", "open-link", ""),
+        None => launch::browser_named(name).ok_or("open_not_found: no such browser")?,
+    };
+    let all = local_state(b).map(|s| launch::profiles(&s)).unwrap_or_default();
+    let open_now = window::list().iter().any(|(_, w)| w.exe.eq_ignore_ascii_case(b.exe));
+    let dir = launch::pick_profile(b, &all, profile, open_now)?;
+    let exe = browser_exe(b).ok_or_else(|| format!("open_not_found: {} is not installed", b.name))?;
+    // `dir` is one of the browser's own folders, letters and digits only, and
+    // `browser_page` lets no quote or space into `url`.
+    let args = match dir {
+        Some(dir) => format!("--profile-directory=\"{dir}\" \"{url}\""),
+        None => format!("\"{url}\""),
+    };
+    shell_open(&HSTRING::from(exe), &args, "open-link", b.name)
+}
+
 /// The default browser when it is none of `launch::BROWSERS`: its own
 /// program file as Windows registers it, or a blank search page.
 fn open_other_browser(id: Option<String>) -> Result<&'static str, String> {
@@ -492,6 +515,10 @@ pub fn open(target: &str) -> Result<&'static str, String> {
     }
     if let Some(link) = launch::store_search(target) {
         return shell_open(&HSTRING::from(link), "", "open-app", "");
+    }
+    if let Some(page) = launch::browser_page(target) {
+        let (head, url) = page?;
+        return page_in(head, &url);
     }
     if let Some(new) = launch::new_folder(target) {
         let (at, name) = new?;

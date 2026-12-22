@@ -657,6 +657,80 @@ fn the_selected_file_is_moved_and_never_replaces_another() {
     let _ = std::fs::remove_dir_all(&from);
 }
 
+/// "Move X from the desktop to Downloads": that one, whatever is in front,
+/// once; asked again it says where it is and touches nothing.
+#[test]
+fn a_file_is_moved_by_its_name() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let (desktop, downloads) = (home.join("Desktop"), home.join("Downloads"));
+    std::fs::create_dir_all(&desktop).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let name = format!("صور المعرض {id}");
+    let (here, there) = (desktop.join(&name), downloads.join(&name));
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::write(here.join("a.txt"), "a").unwrap();
+    let other = desktop.join(format!("other {id}"));
+    std::fs::create_dir_all(&other).unwrap();
+    let line = format!("Desktop/{name} > Downloads");
+    let start = Instant::now();
+    assert_eq!(b.input.window("move_files", &line).unwrap(), "files-move");
+    eprintln!("move by name: {} ms", start.elapsed().as_millis());
+    assert!(there.join("a.txt").exists() && !here.exists());
+    let e = b.input.window("move_files", &line).unwrap_err();
+    assert!(e.starts_with("files_same"), "{e}");
+    let e = b
+        .input
+        .window("move_files", "Desktop/no such thing > Downloads")
+        .unwrap_err();
+    assert!(e.starts_with("files_missing"), "{e}");
+    assert!(other.exists(), "nothing else was touched");
+    assert_eq!(b.input.window("show_moved", "").unwrap(), "files-shown");
+    let _ = b.input.window("close", "Downloads");
+    std::fs::remove_dir_all(&there).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
+}
+
+/// Asked for twice, Bluetooth stays on. The CI machine has none, and says so.
+#[test]
+fn bluetooth_is_switched_or_said_to_be_missing() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let start = Instant::now();
+    let first = b.input.window("bluetooth_on", "");
+    eprintln!("bluetooth_on: {first:?}, {} ms", start.elapsed().as_millis());
+    match first {
+        Ok(_) => assert_eq!(b.input.window("bluetooth_on", "").unwrap(), "bluetooth-was-so"),
+        Err(e) => assert!(e.starts_with("radio"), "{e}"),
+    }
+}
+
+/// A lesson names the app in front as `open` takes it.
+#[test]
+fn a_lesson_knows_the_app_in_front() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    b.input.open("Notepad").unwrap();
+    let start = Instant::now();
+    while win::teach::app_in_front() != "Notepad" && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(win::teach::app_in_front(), "Notepad");
+    b.input.open(&win::teach::app_in_front()).unwrap();
+    let _ = b.input.window("close", "Notepad");
+}
+
 /// The Recycle Bin is empty afterwards, and an empty one is no error.
 #[test]
 fn the_recycle_bin_is_emptied() {
@@ -1275,4 +1349,84 @@ fn a_document_is_saved_by_name() {
     assert_eq!(saved.unwrap(), "save-as", "{:?}", win::window::list());
     assert!(there);
     assert!(again.unwrap_err().starts_with("save_exists"));
+}
+
+/// "The second window" is the one behind the one in front, also while Task
+/// View is open; and what Task View is, for the log.
+#[test]
+fn a_window_is_picked_by_its_place() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    for f in ["Downloads", "Documents"] {
+        b.input.open(f).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let titles = || {
+        win::window::list()
+            .into_iter()
+            .map(|(h, w)| (h, w.title))
+            .collect::<Vec<_>>()
+    };
+    let before = titles();
+    eprintln!("windows: {before:?}");
+    assert_eq!(b.input.window("front", "#2").unwrap(), "window-front");
+    assert_eq!(win::window::front(), before[1].0, "{:?}", titles());
+    assert!(
+        b.input
+            .window("front", "#90")
+            .unwrap_err()
+            .starts_with("window_not_found")
+    );
+
+    let before = titles();
+    let key = |down: bool, key: &str| match down {
+        true => PlannedEvent::KeyDown { key: key.into() },
+        false => PlannedEvent::KeyUp { key: key.into() },
+    };
+    let task_view = [key(true, "cmd"), key(true, "tab"), key(false, "tab"), key(false, "cmd")];
+    b.input.post(&task_view, Mode::Drive, None).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let front = win::window::front();
+    let class = win::probe::class_name(win::probe::hwnd(front));
+    eprintln!("task view: class {class:?}, list {:?}", titles());
+    b.input.window("front", "#2").unwrap();
+    assert_eq!(win::window::front(), before[1].0, "{:?}", titles());
+    for f in ["Downloads", "Documents"] {
+        let _ = b.input.window("close", f);
+    }
+}
+
+/// "Search for X in Edge": Edge itself opens on the results, whatever the
+/// default browser is.
+#[test]
+fn a_search_opens_in_the_browser_that_was_named() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let edge = || {
+        win::window::list()
+            .into_iter()
+            .filter(|(_, w)| w.exe.eq_ignore_ascii_case("msedge.exe"))
+            .collect::<Vec<_>>()
+    };
+    let before = edge().len();
+    let since = Instant::now();
+    let via = b.input.open("Edge search الطقس في الرياض");
+    eprintln!("Edge search: {via:?} in {} ms", since.elapsed().as_millis());
+    via.unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while edge().len() == before {
+        assert!(Instant::now() < until, "Edge did not open: {:?}", win::window::list());
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    eprintln!("edge windows: {:?}", edge());
+    assert!(b.input.open("Edge link file:///C:/Windows").is_err());
+    let _ = b.input.window("close", "Edge");
 }

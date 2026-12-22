@@ -77,6 +77,8 @@ def _reverse(line: str) -> str | None:
             return "window record_stop"
         if action in LEVEL_ACTIONS:
             return f'window {action} "back"'  # the client knows where it was
+        if action in ("bluetooth_on", "bluetooth_off"):
+            return "window bluetooth_off" if action == "bluetooth_on" else "window bluetooth_on"
         if action in ("mute", "unmute"):
             return "window unmute" if action == "mute" else "window mute"
         if action in ("brighter", "dimmer"):

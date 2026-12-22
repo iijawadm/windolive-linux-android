@@ -192,7 +192,7 @@ const TABLE: &[(&str, &str)] = &[
         "ما وصلتني صورة الشاشة، فما سويت شي. جرب مرة ثانية.",
     ),
     (
-        "Something went wrong. The details are in the log (right-click the icon by the clock).",
+        "Something went wrong. The details are in the fault log (right-click the icon by the clock).",
         "صار خطأ غير متوقع. التفاصيل في السجل (زر يمين على الأيقونة جنب الساعة).",
     ),
     // Tray menu.
@@ -207,7 +207,7 @@ const TABLE: &[(&str, &str)] = &[
         "Settings (key, model, shortcut)…",
         "الإعدادات (المفتاح، الموديل، الاختصار)…",
     ),
-    ("Open the log", "افتح السجل"),
+    ("Fault log (for support)", "سجل الأعطال (للدعم)"),
     ("Quit Windolive", "اقفل Windolive"),
     // Settings window.
     ("Windolive Settings", "إعدادات Windolive"),
@@ -490,6 +490,111 @@ const TABLE: &[(&str, &str)] = &[
         "Name the job you will show me (e.g. weekly ads report), then press Enter.",
         "سمّ المهمة اللي بتوريني ياها (مثلاً تقرير الإعلانات الأسبوعي)، وبعدين اضغط Enter.",
     ),
+    (
+        "You moved the mouse or pressed a key, so I stopped.",
+        "حركت الماوس أو ضغطت زر، فوقفت.",
+    ),
+    ("You stopped it.", "أنت وقفتها."),
+    (
+        "There is no app or folder with that name on this PC.",
+        "ما فيه برنامج أو مجلد بهذا الاسم على جهازك.",
+    ),
+    ("No open window has that name.", "ما فيه نافذة مفتوحة بهذا الاسم."),
+    (
+        "The window did not change. It may be asking you something.",
+        "النافذة ما تغيّرت. يمكن تسألك عن شي.",
+    ),
+    (
+        "There are several, so I am asking which one.",
+        "فيه أكثر من واحد، فبسألك أي واحد.",
+    ),
+    (
+        "No file is selected. Click the file once, then tell me again.",
+        "ما فيه ملف محدد. اضغط على الملف مرة وقل لي من جديد.",
+    ),
+    (
+        "I could not see which file is selected. Click it once, then tell me again.",
+        "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وقل لي من جديد.",
+    ),
+    ("It is in that folder already.", "موجود في هذاك المجلد من قبل."),
+    (
+        "Nothing there has that name, and nothing else was touched.",
+        "ما لقيت شي بهذا الاسم هناك، وما لمست غيره.",
+    ),
+    (
+        "Several things there have that name. Say the whole name.",
+        "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل.",
+    ),
+    (
+        "Windows did not finish it. The file may be open, large or protected.",
+        "ويندوز ما كمّلها. يمكن الملف مفتوح أو كبير أو محمي.",
+    ),
+    (
+        "Files can go to Desktop, Downloads, Documents, Pictures, Music or Videos.",
+        "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو.",
+    ),
+    ("The brightness did not change this time.", "السطوع ما تغيّر هالمرة."),
+    (
+        "Windows found no sound output it can set.",
+        "ويندوز ما لقى سماعة يقدر يضبط صوتها.",
+    ),
+    ("Windows did not empty the Recycle Bin.", "ويندوز ما فرّغ السلة."),
+    (
+        "Windows did not change the desktop icons.",
+        "ويندوز ما غيّر أيقونات سطح المكتب.",
+    ),
+    (
+        "A file with that name is there already, so it was kept.",
+        "فيه ملف بنفس الاسم هناك، وما استبدلته.",
+    ),
+    (
+        "The document is not saved yet. Look whether the program is asking you something.",
+        "المستند لسه ما انحفظ. شوف إذا البرنامج يسألك عن شي.",
+    ),
+    ("Nothing is being recorded now.", "ما فيه تسجيل شغال الحين."),
+    (
+        "Look for the recording box on the screen.",
+        "شوف مربع التسجيل على الشاشة.",
+    ),
+    (
+        "I do not click taskbar icons by guessing.",
+        "ما أضغط أيقونات الشريط بالتخمين.",
+    ),
+    (
+        "Something with that name is there already.",
+        "فيه شي بنفس الاسم هناك من قبل.",
+    ),
+    (
+        "Teach mode did not start. Try it from the icon by the clock.",
+        "وضع التعليم ما بدأ. جربه من الأيقونة جنب الساعة.",
+    ),
+    ("Learning", "أتعلم"),
+    ("Done: show me what you learned", "خلصت: ورّني وش تعلمت"),
+    ("Stop teaching without saving", "وقف التعليم بدون حفظ"),
+    ("This is what I learned for \"{}\":", "هذا اللي تعلمته لـ «{}»:"),
+    ("Learned: \"{}\".", "تعلمت: «{}»."),
+    ("Ask for it by name and I will do it.", "اطلبها باسمها وأسويها."),
+    (
+        "It was not saved, so I did not learn it.",
+        "ما انحفظت، يعني ما تعلمتها.",
+    ),
+    ("Try again.", "جرب مرة ثانية."),
+    (
+        "That was a long job, so nothing was saved.",
+        "المهمة طويلة، فما حفظت شي.",
+    ),
+    ("Teach it to me in smaller parts.", "علّمني إياها على أجزاء أصغر."),
+    (
+        "Watching, and doing nothing myself: do the job now.",
+        "أشوفك بس، وما بسوي شي: سوّ المهمة الحين.",
+    ),
+    ("Save it?", "أحفظها؟"),
+    ("Next time, ask for it by name.", "المرة الجاية اطلبها باسمها."),
+    (
+        "This PC has no Bluetooth that Windows can switch.",
+        "ما لقيت بلوتوث يقدر ويندوز يشغله في هذا الجهاز.",
+    ),
+    ("Windows did not switch Bluetooth.", "ويندوز ما غيّر البلوتوث."),
     ("Nothing to teach without a name.", "لازم تسمّي المهمة."),
     ("Watching: do the job now.", "أشوفك: سوّ المهمة الحين."),
     ("Press Esc twice when you are done.", "اضغط Esc مرتين لما تخلص."),
@@ -612,7 +717,7 @@ const TABLE: &[(&str, &str)] = &[
         "يجلس جنب الساعة، جاهز للاختصار.",
     ),
     ("Show the welcome tour", "اعرض الجولة التعريفية"),
-    ("Open the command log", "افتح سجل الأوامر"),
+    ("See what Windolive did", "شوف وش سوى Windolive"),
     (
         "What Windolive heard and did in this session, in your language.",
         "وش سمع Windolive ووش سوّى في هالجلسة، بلغتك.",
@@ -750,7 +855,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Answer out loud again", "رجّع الرد بالصوت"),
     ("Work silently (answers as text only)", "اشتغل بصمت (الرد كتابة بس)"),
     ("Hide the bar", "أخفِ الشريط"),
-    ("Command log…", "سجل الأوامر…"),
+    ("What Windolive did…", "وش سوى Windolive…"),
     ("Welcome tour", "الجولة التعريفية"),
     (
         "Microphone muted. Windolive does not hear you until you unmute it.",
@@ -759,7 +864,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Microphone on. Talk to me.", "المايك شغّال. كلمني."),
     ("Cancelled: nothing was sent.", "انلغى: ما انرسل شي."),
     ("Stopping now…", "يوقف الحين…"),
-    ("Windolive: command log", "Windolive: سجل الأوامر"),
+    ("Windolive: what it did", "Windolive: وش سوى"),
     ("Copy", "نسخ"),
     ("Clear", "مسح"),
     ("Close", "إغلاق"),
@@ -830,7 +935,7 @@ mod tests {
 
     #[test]
     fn whole_texts_sentences_and_placeholders() {
-        assert_eq!(to_arabic("Open the log"), "افتح السجل");
+        assert_eq!(to_arabic("Fault log (for support)"), "سجل الأعطال (للدعم)");
         assert_eq!(to_arabic("Update now to 0.9.3"), "حدّث الحين إلى 0.9.3");
         assert_eq!(
             to_arabic("Saved. Press Ctrl+Space, talk, then press it again. Voice runs on this PC."),
@@ -1000,6 +1105,7 @@ mod tests {
             recording,
             silent: busy,
             asked: true,
+            teaching: false,
         };
         for s in [
             state(false, false, false, false),
@@ -1009,6 +1115,7 @@ mod tests {
             state(false, false, false, true),
         ] {
             for b in crate::bar::BUTTONS {
+                texts.push(b.tip(&crate::bar::State { teaching: true, ..s }).into());
                 texts.push(b.tip(&s).into());
             }
         }
@@ -1018,12 +1125,26 @@ mod tests {
             Phase::Thinking,
             Phase::Acting,
             Phase::Speaking,
+            Phase::Teaching,
             Phase::Done,
             Phase::Problem,
         ] {
             texts.push(p.word().into());
         }
         use crate::app;
+        texts.extend(app::REFUSALS.iter().map(|(_, t)| t.to_string()));
+        texts.extend(
+            [
+                "This is what I learned for \"x\":",
+                "Save it?",
+                "Next time, ask for it by name.",
+                "Learned: \"x\". Ask for it by name and I will do it.",
+                "It was not saved, so I did not learn it. Try again.",
+                "That was a long job, so nothing was saved. Teach it to me in smaller parts.",
+                "Watching, and doing nothing myself: do the job now. Press Esc twice when you are done.",
+            ]
+            .map(String::from),
+        );
         for p in app::PROVIDERS {
             for (spec, label) in p.models {
                 texts.push(app::model_note(spec).into());
@@ -1047,7 +1168,7 @@ mod tests {
             app::DRIVE_NOTE,
             // win::app's new lines.
             "Version",
-            "Command log…",
+            "What Windolive did…",
             "Welcome tour",
             "Default voice",
             "Microphone muted. Windolive does not hear you until you unmute it.",
@@ -1068,6 +1189,6 @@ mod tests {
     #[test]
     fn english_is_untouched_when_off() {
         set_arabic(false);
-        assert_eq!(tr("Open the log"), "Open the log");
+        assert_eq!(tr("Fault log (for support)"), "Fault log (for support)");
     }
 }

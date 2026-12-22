@@ -15,6 +15,12 @@ from .text import fold
 MAX_PHRASE_WORDS = 6
 MAX_MEANING = 300
 
+# "شوف الآن لما أقول لك ...", "طيب اسمع، إذا قلت ...": how a lesson begins.
+_LEAD = re.compile(
+    r"^\s*(?:(?:شوف|شوفي|شف|اسمع|اسمعي|طيب|تمام|اوكي|أوكي|الحين|الآن|الان|هلا|هلأ|دحين|بعلمك|أعلمك|اعلمك|خليني أعلمك|"
+    r"خليني اعلمك|ركز|انتبه|خلاص|يا?|شي|شيء|معي|معاي|ok|okay|now|look|listen|so|hey|let me teach you)\s*[:،,.]?\s+)+",
+    re.I,
+)
 _START = re.compile(
     r"^\s*(?:(?:تعل[ّ]?م|احفظ|تذكر|learn|remember)\s*[:،,]?\s*(?:إن[ّ]?ه?|ان|that)?\s*)?"
     r"(?:و?(?:إذا|اذا|لما|لمن|لو|كل ?ما|عندما)\s+(?:ا?قلت|أ?قول|اقول|أقول)(?:\s*لك)?|when(?:ever)?\s+i\s+say|if\s+i\s+say)\s*[:،,]?\s*",
@@ -43,6 +49,7 @@ def parse(text: str) -> tuple[str, str] | None:
     """(phrase, meaning) when `text` teaches one, else None."""
     if not isinstance(text, str) or len(text) > 500 or "\n" in text.strip() or "?" in text or "؟" in text:
         return None
+    text = _LEAD.sub("", text)
     m = _START.match(text)
     if not m:
         return None
@@ -66,3 +73,40 @@ def parse(text: str) -> tuple[str, str] | None:
     if not phrase or not meaning or len(phrase.split()) > MAX_PHRASE_WORDS or len(meaning) > MAX_MEANING:
         return None
     return phrase, meaning
+
+
+def looks(text: str) -> bool:
+    """Does `text` begin as a lesson ("when I say ...")? One that `parse` does
+    not read was not saved, and nobody may say it was."""
+    return isinstance(text, str) and bool(_START.match(_LEAD.sub("", text)))
+
+
+# "وضع التعليم", "بعلمك كيف أسوي التقرير", "watch me do the report": the user
+# will do the job while the app watches.
+_WATCH = re.compile(
+    r"^(?:(?:شغل|شغلي|افتح|افتحي|ابدا|فعل|ادخل|روح|start|open|turn on|enter)\s+(?:على |في |the )?)?"
+    r"(?:(?:وضع|نمط|مود)\s+(?:ال)?(?:تعليم|تعلم|تدريب)|(?:teach|teaching|learning)\s+mode)"
+    r"(?:\s+(?:على|حق|ل|لـ|for)?\s*(?P<a>.+))?$"
+    r"|^(?:(?:ابي|ابغى|ابغا|بدي|عايز|حاب|اريد|خليني)\s+)?(?:بعلمك|اعلمك|حعلمك|هعلمك|راح اعلمك|راقبني|شوفني|تعلم مني|"
+    r"let me show you|let me teach you|watch me|i will teach you|i ll teach you)"
+    r"(?:\s+(?:كيف|طريقه|على|اني|وانا|انا|مهمه|شلون|ازاي|how to|how i|do|how))*(?:\s+(?P<b>.+))?$"
+)
+MAX_NAME = 60
+
+
+def watch(text: str) -> str | None:
+    """The job's name ("" when none was said) when `text` asks for teach mode."""
+    if not isinstance(text, str) or len(text) > 160 or "\n" in text.strip() or looks(text):
+        return None
+    said = " ".join(text.replace('"', " ").split()).strip(" .،,!؟?")
+    folded = fold(re.sub(r"[،,.!؟?:]", " ", said))
+    folded = " ".join(folded.split())
+    m = _WATCH.match(folded)
+    if not m:
+        return None
+    name = (m["a"] or m["b"] or "").split()
+    if not name:
+        return ""
+    # The name as it was said, not as it was folded.
+    kept = " ".join(said.split()[-len(name) :]) if len(said.split()) >= len(name) else " ".join(name)
+    return "" if fold(kept) in ("شي", "شيء", "حاجه", "something") else kept[:MAX_NAME]

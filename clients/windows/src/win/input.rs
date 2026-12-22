@@ -387,6 +387,11 @@ impl Input for WinInput {
             WindowAction::MoveFiles | WindowAction::CopyFiles => {
                 return super::files::send(name, action == WindowAction::CopyFiles);
             }
+            WindowAction::ShowMoved => return super::files::show_moved(),
+            WindowAction::BluetoothOn | WindowAction::BluetoothOff => {
+                return super::radio::bluetooth(action == WindowAction::BluetoothOn);
+            }
+            WindowAction::Teach => return super::app::teach_next(name),
             WindowAction::EmptyBin => return super::files::empty_bin(),
             WindowAction::RecordStart | WindowAction::RecordStop => {
                 return super::record::switch(action == WindowAction::RecordStart, |keys| self.chord(keys));

@@ -744,6 +744,30 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
 }
 
 #[test]
+fn using_the_mouse_during_a_wait_is_no_takeover() {
+    let (mut c, mut brain, _h) = drive_session();
+    c.set_user_monitor(monitor(vec![vec![CLICK], vec![], vec![CLICK], vec![], vec![CLICK]]));
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "wait 40")]}));
+    for _ in 0..200 {
+        c.pump(T).unwrap();
+        if !c.results.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let r = brain.expect("computer.command.results")["results"].clone();
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    // A step behind the wait is the agent's: the person comes first.
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c2", "wait 40"), cmd("c3", "press a")]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["cmd_ids"], json!(["c2", "c3"]));
+}
+
+#[test]
 fn escape_twice_mid_batch_stops_before_the_next_command_in_any_mode() {
     // Background: takeover is off, Esc twice still stops the batch at once.
     let (mut c, mut brain, h) = session(Mode::Background, true);

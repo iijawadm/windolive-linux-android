@@ -1004,7 +1004,10 @@ impl<T: Transport> Client<T> {
             self.arbiter.settled();
         }
         let interrupts = !matches!(self.cfg.mode, Mode::DryRun | Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // Waiting touches nothing: the person may use the mouse meanwhile, and
+        // the brain looks again before its next step.
+        let idle = |c: &WireCommand| matches!(lines::parse(&c.line), Ok(Line::Wait { .. }));
+        let busy = interrupts && (!self.queue.iter().all(idle) || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

@@ -127,7 +127,7 @@ pub fn open() {
         let instance = HINSTANCE(INSTANCE.load(Ordering::SeqCst) as _);
         let k = GetDpiForSystem().max(96) as f32 / 96.0;
         let px = |v: i32| (v as f32 * k).round() as i32;
-        let title = wide(&tr("Windolive: command log"));
+        let title = wide(&tr("Windolive: what it did"));
         let ex = if i18n::arabic() {
             WS_EX_LAYOUTRTL
         } else {

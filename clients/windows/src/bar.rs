@@ -18,6 +18,8 @@ pub enum Phase {
     Acting,
     /// Windolive is talking back.
     Speaking,
+    /// Teach mode: the person shows a job, Windolive only watches.
+    Teaching,
     Done,
     Problem,
 }
@@ -31,6 +33,7 @@ impl Phase {
             Phase::Thinking => Rgba::rgb(124, 92, 255),
             Phase::Acting => Rgba::rgb(255, 138, 0),
             Phase::Speaking => Rgba::rgb(0, 214, 200),
+            Phase::Teaching => Rgba::rgb(255, 92, 200),
             Phase::Done => Rgba::rgb(46, 204, 113),
             Phase::Problem => Rgba::rgb(255, 72, 88),
         }
@@ -44,6 +47,7 @@ impl Phase {
             Phase::Thinking => "Thinking",
             Phase::Acting => "Working",
             Phase::Speaking => "Speaking",
+            Phase::Teaching => "Learning",
             Phase::Done => "Done",
             Phase::Problem => "Heads up",
         }
@@ -53,7 +57,7 @@ impl Phase {
     pub fn active(self) -> bool {
         matches!(
             self,
-            Phase::Listening | Phase::Thinking | Phase::Acting | Phase::Speaking
+            Phase::Listening | Phase::Thinking | Phase::Acting | Phase::Speaking | Phase::Teaching
         )
     }
 }
@@ -149,6 +153,8 @@ impl Button {
     /// What the button does, said when the pointer is on it.
     pub fn tip(self, s: &State) -> &'static str {
         match self {
+            Button::Stop if s.teaching => "Done: show me what you learned",
+            Button::End if s.teaching => "Stop teaching without saving",
             Button::Mic if s.live && s.muted => "Unmute the microphone",
             Button::Mic if s.live => "Mute the microphone",
             Button::Mic if s.recording => "Send what I said",
@@ -181,10 +187,15 @@ pub struct State {
     pub silent: bool,
     /// Something was asked since the app started.
     pub asked: bool,
+    /// Teach mode: only "done" and "stop without saving" do something.
+    pub teaching: bool,
 }
 
 /// Whether `b` does something now (a button that cannot is drawn dim).
 pub fn enabled(b: Button, s: &State) -> bool {
+    if s.teaching {
+        return matches!(b, Button::Stop | Button::End);
+    }
     match b {
         Button::Mic => s.live || s.recording || !s.busy,
         Button::Voice => true,
@@ -373,6 +384,7 @@ mod tests {
             Phase::Thinking,
             Phase::Acting,
             Phase::Speaking,
+            Phase::Teaching,
             Phase::Done,
             Phase::Problem,
         ];
@@ -389,6 +401,13 @@ mod tests {
         assert!(enabled(Button::Mic, &idle));
         assert!(!enabled(Button::Stop, &idle));
         assert!(enabled(Button::Type, &idle));
+        let teach = State {
+            teaching: true,
+            asked: true,
+            ..idle
+        };
+        let on: Vec<Button> = BUTTONS.into_iter().filter(|b| enabled(*b, &teach)).collect();
+        assert_eq!(on, [Button::Stop, Button::End], "it only watches");
         let task = State { busy: true, ..idle };
         assert!(!enabled(Button::Mic, &task), "no talking over a running task");
         assert!(enabled(Button::Stop, &task));

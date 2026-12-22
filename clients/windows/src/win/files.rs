@@ -6,6 +6,7 @@
 //! takes it back, and what arrived is looked at afterwards.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
@@ -81,11 +82,107 @@ fn picked() -> Result<Vec<PathBuf>, String> {
     }
 }
 
+/// What the last move or copy put where, for "where is it?".
+static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn place(name: &str) -> Result<PathBuf, String> {
+    let folder = launch::folder(&crate::names::normalize(name))
+        .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
+    Ok(PathBuf::from(super::launch::known_folder(folder)?.to_os_string()))
+}
+
+fn remember(p: Option<PathBuf>) {
+    if let (Some(p), Ok(mut last)) = (p.filter(|p| p.exists()), LAST.lock()) {
+        *last = Some(p);
+    }
+}
+
+/// `window show_moved`: the folder the files went to, with the file selected.
+pub fn show_moved() -> Result<&'static str, String> {
+    let last = LAST.lock().ok().and_then(|l| l.clone()).filter(|p| p.exists());
+    let last = last.ok_or("files_missing: nothing was moved, or it is not there any more")?;
+    if shell::reveal(&last) {
+        Ok("files-shown")
+    } else {
+        Err("files_look: File Explorer did not open the folder".into())
+    }
+}
+
+/// `window move_files "Desktop/NAME > Downloads"`: the one thing in that
+/// folder with that name, whatever is selected or in front. Nothing is moved
+/// when nothing has the name, or several have.
+fn send_named(what: &str, to: &str, copy: bool) -> Result<&'static str, String> {
+    let (from, name) = what
+        .split_once('/')
+        .ok_or("files_place: say which folder it is in: \"Desktop/NAME > Downloads\"")?;
+    let (from, dest) = (place(from)?, place(to)?);
+    if from == dest {
+        return Err("files_same: it is in that folder already".into());
+    }
+    let look = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect()
+    };
+    let found = crate::names::file(name, &look(&from)).map_err(|n| match n {
+        0 if crate::names::file(name, &look(&dest)).is_ok() => {
+            "files_same: it is not there any more, and it is in the other folder already".to_string()
+        }
+        0 => "files_missing: nothing in that folder has that name".to_string(),
+        n => format!("files_choose: {n} things in that folder have that name"),
+    });
+    let file = match found {
+        Ok(f) => f,
+        Err(e) => {
+            if e.starts_with("files_same")
+                && let Ok(there) = crate::names::file(name, &look(&dest))
+            {
+                remember(Some(dest.join(there)));
+            }
+            return Err(e);
+        }
+    };
+    let source = from.join(&file);
+    let before = look(&dest);
+    let (item, folder) = (HSTRING::from(source.as_os_str()), HSTRING::from(dest.as_os_str()));
+    let done = shell::with_shell_for(WORK, move || {
+        // SAFETY: documented shell interfaces, released when dropped.
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&item, None)?;
+            let folder: IShellItem = SHCreateItemFromParsingName(&folder, None)?;
+            let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            work.SetOperationFlags(
+                FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION | FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI,
+            )?;
+            if copy {
+                work.CopyItem(&item, &folder, PCWSTR::null(), None)?;
+            } else {
+                work.MoveItem(&item, &folder, PCWSTR::null(), None)?;
+            }
+            work.PerformOperations()?;
+            Ok(!work.GetAnyOperationsAborted()?.as_bool())
+        }
+    });
+    // A taken name got another one: what is new there is what arrived.
+    let new = look(&dest).into_iter().find(|n| !before.contains(n));
+    match (done, new) {
+        (Some(true), Some(new)) if copy || !source.exists() => {
+            remember(Some(dest.join(new)));
+            Ok(if copy { "files-copy" } else { "files-move" })
+        }
+        _ => Err("files_failed: Windows did not finish it (the file may be open, large or protected)".into()),
+    }
+}
+
 /// `window move_files "desktop"` and `window copy_files "desktop"`.
 pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
-    let to = launch::folder(&crate::names::normalize(to))
-        .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
-    let dest = PathBuf::from(super::launch::known_folder(to)?.to_os_string());
+    if let Some((what, to)) = to.rsplit_once(" > ") {
+        return send_named(what.trim(), to.trim(), copy);
+    }
+    let dest = place(to)?;
     let picked = picked()?;
     if !copy && picked.iter().all(|p| p.parent() == Some(dest.as_path())) {
         return Err("files_same: it is in that folder already".into());
@@ -121,6 +218,7 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
                 .iter()
                 .all(|p| there(p) && (copy || !p.exists() || p.parent() == Some(&dest))) =>
         {
+            remember(picked[0].file_name().map(|n| dest.join(n)));
             Ok(if copy { "files-copy" } else { "files-move" })
         }
         _ => Err("files_failed: Windows did not finish it (the file may be open, large or protected)".into()),

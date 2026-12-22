@@ -65,6 +65,10 @@ pub fn spot(action: WindowAction, f: &Frame) -> Option<(i32, i32)> {
         | WindowAction::RecordStop
         | WindowAction::HideIcons
         | WindowAction::ShowIcons
+        | WindowAction::ShowMoved
+        | WindowAction::Teach
+        | WindowAction::BluetoothOn
+        | WindowAction::BluetoothOff
         | WindowAction::SaveAs => None,
         _ => Some(title),
     }
@@ -127,6 +131,29 @@ pub fn nearest_level(levels: &[u8], percent: u8) -> Option<u8> {
     levels.iter().copied().min_by_key(|l| l.abs_diff(percent))
 }
 
+/// What the screen says after it was told to go from `now` to `to`. Some
+/// drivers round to their own steps, and some fade there over a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    /// Where it was asked to be, or as near as makes no difference.
+    There,
+    /// It moved the right way and stopped short.
+    Short,
+    /// It did not move, or moved the other way.
+    No,
+}
+
+pub fn landed(now: u8, to: u8, read: u8) -> Landed {
+    let right_way = read != now && (read > now) == (to > now);
+    if read == to || (right_way && read.abs_diff(to) <= 5) {
+        Landed::There
+    } else if right_way {
+        Landed::Short
+    } else {
+        Landed::No
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +173,17 @@ mod tests {
         assert_eq!(nearest_level(&all, 50), Some(50));
         assert_eq!(nearest_level(&few, 50), Some(60));
         assert_eq!(nearest_level(&[], 50), None);
+    }
+
+    #[test]
+    fn a_driver_that_rounds_or_fades_still_set_the_brightness() {
+        assert_eq!(landed(60, 10, 10), Landed::There);
+        assert_eq!(landed(60, 10, 11), Landed::There, "rounded to its own steps");
+        assert_eq!(landed(60, 80, 78), Landed::There);
+        assert_eq!(landed(60, 10, 40), Landed::Short, "still on its way");
+        assert_eq!(landed(60, 10, 60), Landed::No);
+        assert_eq!(landed(60, 10, 70), Landed::No, "the wrong way");
+        assert_eq!(landed(12, 10, 12), Landed::No, "near, but nothing moved");
     }
 
     const FRAME: Frame = Frame {

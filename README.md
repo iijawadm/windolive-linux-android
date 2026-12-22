@@ -173,6 +173,8 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **Several jobs in one sentence** ("ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ") run in order, and **"صغّرها" / "minimize it"** is about the window of the last command, also in your next request.
 - **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
 - **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
+- **Teach it by showing:** say "watch me do the weekly report", do it once, and press Esc twice. The bar says *Learning* and the app only watches. It reads the steps back, and once you save them, asking for "the weekly report" does it without a model. Passwords are never kept.
+- **Files by name:** "move the folder Trip from Desktop to Downloads", then "where is it?". **Bluetooth:** "turn on bluetooth". **Windows:** "minimize all windows except Chrome".
 - **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the screen.
 - **"تراجع" / "undo"** right after a command takes it back where Windows can.
 - **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
@@ -307,6 +309,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **يفهم الكلام المتتابع:** "افتح التنزيلات" وبعدها "صغّرها"، أو كل شي في جملة وحدة: "ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ".
 - **يسألك إذا فيه أكثر من خيار:** لو عندك أكثر من بروفايل في كروم يسألك أي واحد. قل "دايم الشغل" وما يسألك مرة ثانية.
 - **تعلّمه بجملة:** "إذا قلت الشغل افتح كروم وجيميل".
+- **تعلّمه بالمشاهدة:** قل "بعلمك كيف أسوي التقرير"، وسوّها قدامه مرة، واضغط Esc مرتين. الشريط يكتب "أتعلم" وهو يشوف بس. يقرأ لك الخطوات، وبعد ما تحفظها اطلبها باسمها ويسويها مباشرة. كلمات السر ما تنحفظ.
+- **الملفات بالاسم:** "انقل مجلد صور الرحلة من سطح المكتب إلى التنزيلات"، وبعدها "وينه؟". **البلوتوث:** "شغل البلوتوث". **النوافذ:** "صغر كل النوافذ إلا كروم".
 - **"ورني الأرقام"** تحط رقم على كل زر في البرنامج اللي قدامك، وتقول **"اضغط 5"** فيضغطه.
 - **"وين أضغط؟"** يرسم لك دائرة أو سهم على المكان في شاشتك.
 - **"تراجع"** ترجّع آخر أمر، وزر **"ما فهمني"** في الشريط يحفظ الأمر اللي غلط فيه على جهازك بس، وتقدر تنسخه أو تحذفه.
