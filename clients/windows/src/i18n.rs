@@ -824,8 +824,15 @@ const TABLE: &[(&str, &str)] = &[
         "Copied. Nothing was sent: paste it wherever you like.",
         "انتسخت. ما انرسل شي: الصقها وين ما تبي.",
     ),
-    ("Copy what it got wrong ({})", "انسخ اللي ما فهمه ({})"),
-    ("Delete what it got wrong", "احذف اللي ما فهمه"),
+    (
+        "Requests you marked \"It got me wrong\": {}, on this PC only",
+        "طلبات ضغطت عليها \"ما فهمني\": {}، في جهازك بس",
+    ),
+    (
+        "Copy these requests (to paste to support yourself)",
+        "انسخ هالطلبات (تلصقها أنت للدعم)",
+    ),
+    ("Delete these requests from this PC", "امسح هالطلبات من جهازك"),
     ("Deleted.", "انحذفت."),
     ("Go", "نفّذ"),
     ("Type a request", "اكتب طلب"),
@@ -1184,7 +1191,9 @@ mod tests {
             "Cancelled: nothing was sent.",
             "Stopping now…",
             "Ending the conversation…",
-            "Copy what it got wrong (3)",
+            "Requests you marked \"It got me wrong\": 3, on this PC only",
+            "Copy these requests (to paste to support yourself)",
+            "Delete these requests from this PC",
             "Conversation ended",
             "Connecting the live conversation…",
         ] {

@@ -180,7 +180,7 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **"تراجع" / "undo"** right after a command takes it back where Windows can.
 - **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
 - **"وين أضغط؟" / "where do I click?"** is answered on the screen: a circle, an arrow or a box drawn over the place, for you to click. Nothing is clicked for you, and the drawing never gets in the way of the mouse.
-- **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy the list or delete it.
+- **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy those requests, to paste to support yourself, or to delete them. Nothing is sent.
 - **How accurate?** `python tests/command_accuracy.py` runs about 600 everyday phrases (Saudi, Egyptian, Levantine, standard Arabic, English) and prints how many ran the right command and how many ran a wrong one. CI runs it on every change.
 
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.

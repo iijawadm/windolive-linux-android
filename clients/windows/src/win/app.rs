@@ -1146,10 +1146,17 @@ fn menu(hwnd: HWND) {
         );
         let missed = crate::missed::count(&crate::missed::read(&missed_path()));
         if missed > 0 {
-            let copy = wide(&tr(&format!("Copy what it got wrong ({missed})")));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            // What the two items below are about (a line, not a choice).
+            let about = wide(&tr(&format!(
+                "Requests you marked \"It got me wrong\": {missed}, on this PC only"
+            )));
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(about.as_ptr()));
+            let copy = wide(&tr("Copy these requests (to paste to support yourself)"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
-            let clear = wide(&tr("Delete what it got wrong"));
+            let clear = wide(&tr("Delete these requests from this PC"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         }
         if let Some(v) = pending_version() {
             let label = wide(&tr(&format!("Update now to {v}")));
