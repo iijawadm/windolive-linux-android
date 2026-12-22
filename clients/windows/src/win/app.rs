@@ -2896,7 +2896,7 @@ fn take_shots(dir: &std::path::Path) {
                 ..Default::default()
             }
         });
-        show("Watching: 3 steps so far. Esc twice when done.", Phase::Teaching);
+        show("Saw 3 steps. Esc twice to finish.", Phase::Teaching);
         shot(bar(), 16, "bar-teaching");
         super::bar::state(|s| {
             *s = barlogic::State {
@@ -3060,16 +3060,10 @@ fn start_teach(name: String) {
         }
     });
     super::bar::state(|s| s.teaching = true);
-    show(
-        "Watching, and doing nothing myself: do the job now. Press Esc twice when you are done.",
-        Phase::Teaching,
-    );
+    show("Watching only: do the job now. Esc twice to finish.", Phase::Teaching);
     std::thread::spawn(move || {
         let result = super::teach::record(|n| {
-            show(
-                &format!("Watching: {n} steps so far. Esc twice when done."),
-                Phase::Teaching,
-            );
+            show(&format!("Saw {n} steps. Esc twice to finish."), Phase::Teaching);
         });
         let (text, phase, ms) = taught(&name, result);
         super::bar::state(|s| s.teaching = false);

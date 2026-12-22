@@ -511,10 +511,12 @@ fn open_item(path: &Path) -> Result<&'static str, String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     if path.is_dir() {
+        // The title is "Trip", "Trip - File Explorer" or "Trip and 1 more tab";
+        // which folder of that name it is, the window itself knows.
         let open = window::list()
             .into_iter()
-            .find(|(_, w)| w.folder && crate::names::normalize(&w.title) == crate::names::normalize(&name));
-        if let Some((h, _)) = open.filter(|(h, _)| shell::shows(*h, path)) {
+            .find(|(h, w)| w.folder && w.title.starts_with(&name) && shell::shows(*h, path));
+        if let Some((h, _)) = open {
             return show_window(h);
         }
         return shell_open(&HSTRING::from(path.as_os_str()), "", "open-folder", "");

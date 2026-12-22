@@ -597,10 +597,7 @@ const TABLE: &[(&str, &str)] = &[
         "المهمة طويلة، فما حفظت شي.",
     ),
     ("Teach it to me in smaller parts.", "علّمني إياها على أجزاء أصغر."),
-    (
-        "Watching, and doing nothing myself: do the job now.",
-        "أشوفك بس، وما بسوي شي: سوّ المهمة الحين.",
-    ),
+    ("Watching only: do the job now.", "أشوفك بس: سوّ المهمة الحين."),
     ("Save it?", "أحفظها؟"),
     ("Next time, ask for it by name.", "المرة الجاية اطلبها باسمها."),
     (
@@ -609,10 +606,8 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Windows did not switch Bluetooth.", "ويندوز ما غيّر البلوتوث."),
     ("Nothing to teach without a name.", "لازم تسمّي المهمة."),
-    ("Watching: do the job now.", "أشوفك: سوّ المهمة الحين."),
-    ("Press Esc twice when you are done.", "اضغط Esc مرتين لما تخلص."),
-    ("Watching: {} steps so far.", "أشوفك: {} خطوات للحين."),
-    ("Esc twice when done.", "Esc مرتين لما تخلص."),
+    ("Saw {} steps.", "شفت {} خطوات."),
+    ("Esc twice to finish.", "خلصت؟ Esc مرتين."),
     (
         "I did not see any clicks or typing, so nothing was saved.",
         "ما شفت أي ضغط أو كتابة، فما حفظت شي.",
@@ -1154,7 +1149,7 @@ mod tests {
                 "Learned: \"x\". Ask for it by name and I will do it.",
                 "It was not saved, so I did not learn it. Try again.",
                 "That was a long job, so nothing was saved. Teach it to me in smaller parts.",
-                "Watching, and doing nothing myself: do the job now. Press Esc twice when you are done.",
+                "Watching only: do the job now. Esc twice to finish.",
             ]
             .map(String::from),
         );

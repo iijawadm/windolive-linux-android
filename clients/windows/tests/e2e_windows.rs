@@ -648,7 +648,10 @@ fn the_selected_file_is_moved_and_never_replaces_another() {
     assert_eq!(ours.len(), 3, "the old one, the copy and the moved one: {ours:?}");
     let e = b.input.window("move_files", "Documents").unwrap_err();
     assert!(e.starts_with("files_none"), "nothing is selected any more: {e}");
+    // A folder that is none of the user's is not found, and a path is refused.
     let e = b.input.window("move_files", "Windows").unwrap_err();
+    assert!(e.starts_with("files_folder"), "{e}");
+    let e = b.input.window("move_files", r"C:\Windows").unwrap_err();
     assert!(e.starts_with("files_place"), "{e}");
     for f in ours {
         std::fs::remove_file(f).unwrap();
@@ -747,6 +750,11 @@ fn files_go_into_a_folder_the_user_made() {
             assert!(Instant::now() < until, "{target}: {:?}", win::window::list());
             std::thread::sleep(Duration::from_millis(100));
         }
+        let showing = win::window::list()
+            .iter()
+            .filter(|(h, w)| w.folder && win::shell::shows(*h, &dir))
+            .count();
+        assert_eq!(showing, 1, "{target}: a folder that is open is shown, not opened again");
         b.input.window("close", &trip).unwrap();
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -1490,6 +1498,43 @@ fn a_window_is_picked_by_its_place() {
     }
 }
 
+/// Why no Edge window came: every window its processes have, how they were
+/// started, the screen, and whether Edge started without Windolive shows one.
+fn edge_evidence() {
+    let windows = |when: &str| {
+        for w in win::probe::raw_windows() {
+            let exe = win::probe::image_path(w.pid).unwrap_or_default();
+            if exe.to_ascii_lowercase().ends_with("msedge.exe") {
+                eprintln!("{when}: {w:?} title {:?}", win::probe::title(w.hwnd));
+            }
+        }
+    };
+    let shell = |script: &str| {
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output();
+        eprintln!(
+            "{}",
+            out.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).to_string())
+        );
+    };
+    let screen = "Add-Type -A System.Windows.Forms,System.Drawing; \
+        $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+        $b=New-Object Drawing.Bitmap $s.Width,$s.Height; \
+        [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); \
+        $m=New-Object IO.MemoryStream; $b.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg); \
+        '=== JPG edge'; [Convert]::ToBase64String($m.ToArray())";
+    windows("stuck");
+    shell(
+        "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | \
+         ForEach-Object { \"$($_.ProcessId) < $($_.ParentProcessId) $($_.CreationDate) $($_.CommandLine)\" }",
+    );
+    shell(screen);
+    shell("Start-Process msedge 'https://example.com'; Start-Sleep 20");
+    windows("started without Windolive");
+    shell(screen);
+}
+
 /// "Search for X in Edge": Edge itself opens on the results, whatever the
 /// default browser is.
 #[test]
@@ -1514,11 +1559,8 @@ fn a_search_opens_in_the_browser_that_was_named() {
     let until = Instant::now() + Duration::from_secs(120);
     while edge().len() == before {
         if Instant::now() > until {
-            let running = Command::new("tasklist")
-                .args(["/v", "/fi", "imagename eq msedge.exe"])
-                .output();
-            let running = running.map(|o| String::from_utf8_lossy(&o.stdout).to_string());
-            panic!("Edge did not open: {:?}\n{running:?}", win::window::list());
+            edge_evidence();
+            panic!("Edge did not open: {:?}", win::window::list());
         }
         std::thread::sleep(Duration::from_millis(300));
     }

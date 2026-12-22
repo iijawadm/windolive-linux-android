@@ -1118,6 +1118,15 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
         [one] => Ok(one),
         // The topmost is the one on screen; closing is not undone, so ask.
         [first, ..] if action != WindowAction::Close => Ok(first),
+        // The same folder open twice: nothing tells them apart, so a question
+        // could not be answered, and closing one loses nothing.
+        [first, ..]
+            if hits
+                .iter()
+                .all(|i| windows[*i].folder && windows[*i].title == windows[first].title) =>
+        {
+            Ok(first)
+        }
         _ => {
             let exact: Vec<usize> = hits
                 .iter()
@@ -1655,6 +1664,14 @@ mod tests {
             Err("choose_window: Gmail - Google Chrome | YouTube - Google Chrome".into())
         );
         assert_eq!(find_window("YouTube - Google Chrome", Close, &w), Ok(1));
+        // One folder open twice is no choice; two documents with one name are.
+        let mut twice = vec![win("notepad.exe", "Trip - Notepad"); 2];
+        twice.iter_mut().for_each(|w| w.folder = false);
+        assert!(find_window("Trip", Close, &twice).is_err());
+        twice.iter_mut().for_each(|w| w.folder = true);
+        assert_eq!(find_window("Trip", Close, &twice), Ok(0));
+        twice[1].title = "Trip 2 - File Explorer".into();
+        assert!(find_window("Trip", Close, &twice).is_err());
         assert_eq!(find_window("chrome", Maximize, &w), Ok(0), "the one on top");
         let mut m = w.clone();
         m[0].minimized = true;
