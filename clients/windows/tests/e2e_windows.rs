@@ -693,7 +693,10 @@ fn a_file_is_moved_by_its_name() {
         .unwrap_err();
     assert!(e.starts_with("files_missing"), "{e}");
     assert!(other.exists(), "nothing else was touched");
-    assert_eq!(b.input.window("show_moved", "").unwrap(), "files-shown");
+    let start = Instant::now();
+    let shown = b.input.window("show_moved", "");
+    eprintln!("show moved: {shown:?} in {} ms", start.elapsed().as_millis());
+    assert_eq!(shown.unwrap(), "files-shown");
     let _ = b.input.window("close", "Downloads");
     std::fs::remove_dir_all(&there).unwrap();
     std::fs::remove_dir_all(&other).unwrap();

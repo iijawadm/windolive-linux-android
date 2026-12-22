@@ -30,7 +30,8 @@ use crate::launch::WindowAction;
 use crate::winlist::FOLDER_CLASSES;
 
 const WAIT: Duration = Duration::from_secs(3);
-/// The first folder window after Windows starts can take over 3 seconds.
+/// How long a folder may take to come up: the first window after Windows
+/// starts is slow.
 const OPEN_WAIT: Duration = Duration::from_secs(8);
 /// How long sorting a folder may take: Explorer is slow right after it opens one.
 const SORT_WAIT: Duration = Duration::from_secs(8);
@@ -281,30 +282,59 @@ pub fn selected_at(x: i32, y: i32) -> bool {
 }
 
 /// Show `path` selected in a File Explorer window of its folder.
+///
+/// Windows' own call for it can stay busy for many seconds after the window
+/// is up (seen with the first folder window of a session), so it runs on its
+/// own and the folder is looked for meanwhile. True once the item is
+/// selected, or the folder is there without it.
 pub fn reveal(path: &std::path::Path) -> bool {
-    let item = path.to_path_buf();
-    let opened = open_at(path);
-    if opened {
-        let _ = with_shell(move || select(&item));
+    let folders = || -> Vec<isize> {
+        super::window::list()
+            .into_iter()
+            .filter(|(_, w)| w.folder)
+            .map(|(h, _)| h)
+            .collect()
+    };
+    let before = folders();
+    let (tx, opened) = std::sync::mpsc::channel();
+    let at = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(open_at(&at));
+    });
+    let until = Instant::now() + OPEN_WAIT;
+    let mut done = None;
+    loop {
+        let item = path.to_path_buf();
+        // One look at a time: a folder that has just come up is read again.
+        if with_shell(move || select(&item)) == Some(true) {
+            return true;
+        }
+        if done.is_none() {
+            done = opened.try_recv().ok();
+        } else {
+            break; // it had its answer, and a look after it
+        }
+        if done == Some(false) || Instant::now() >= until {
+            break;
+        }
     }
-    opened
+    done == Some(true) || folders().iter().any(|h| !before.contains(h))
 }
 
 fn open_at(path: &std::path::Path) -> bool {
     let path = HSTRING::from(path.as_os_str());
-    with_shell_for(OPEN_WAIT, move || {
-        // SAFETY: the list is made from a NUL-ended path and freed once.
-        unsafe {
-            let item = ILCreateFromPathW(&path);
-            if item.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            let shown = SHOpenFolderAndSelectItems(item, None, 0);
-            ILFree(Some(item));
-            shown
+    // SAFETY: a COM apartment for this thread; the list is made from a
+    // NUL-ended path and freed once.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let item = ILCreateFromPathW(&path);
+        if item.is_null() {
+            return false;
         }
-    })
-    .is_some()
+        let shown = SHOpenFolderAndSelectItems(item, None, 0);
+        ILFree(Some(item));
+        shown.is_ok()
+    }
 }
 
 /// The kind of window in front.
