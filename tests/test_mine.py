@@ -110,3 +110,12 @@ def test_a_lesson_with_the_same_words_stays_the_lesson(monkeypatch, tmp_path):
         assert ran and "Notepad++" not in str(ran), ran
 
     play(monkeypatch, script, data_dir=str(tmp_path), memory=True)
+
+
+def test_a_drawing_request_tells_the_planner_how_and_never_to_hand_it_back():
+    from windolive.server.fast_session import freehand_hint
+
+    for said in ("اكتب مصطفى بالقلم في برنامج الرسام", "ارسم شجرة في الرسام", "draw a tree in Paint"):
+        assert "never ask the user" in freehand_hint(said), said
+    for said in ("افتح الرسام", "اكتب مرحبا في المفكرة", "open Paint"):
+        assert freehand_hint(said) is None, said

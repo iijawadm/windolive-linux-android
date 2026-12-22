@@ -64,6 +64,22 @@ def same_element(old: dict, table) -> int | None:
     return like[0][0] if len(like) == 1 and element_name(old) else None
 
 
+# Drawing or handwriting with the mouse (0.9.10: the weak model pressed the
+# pencil button again and again, then asked the person to write it himself).
+_FREEHAND = {"ارسم", "ارسمي", "ارسملي", "بالقلم", "بالفرشاه", "بالريشه", "draw", "sketch", "handwrite", "pencil"}
+FREEHAND_HINT = (
+    "This asks for drawing or handwriting with the mouse. Choose the tool once, then draw with `drag` "
+    "strokes on the canvas: several short drags make a shape or a letter. Never press the same tool again "
+    "when nothing changed, and never ask the user to do the drawing themselves. If you cannot do it, say "
+    "so plainly in one sentence and end."
+)
+
+
+def freehand_hint(text):
+    """For the planner, when the request is to draw or write by hand."""
+    return FREEHAND_HINT if _FREEHAND & set(fast.words(text)) else None
+
+
 class FastSession:
     """Mixed into Session. State: `_fast_phrases`, `last_fast`,
     `fast_runs`, `fast_choice`, `fast_target`, `fast_done`,
@@ -376,6 +392,8 @@ class FastSession:
                 )
         if plan is None:
             log(f"fast command: none ({why})")
+            if (hint := freehand_hint(text)) and not self.mine_hint:
+                self.mine_hint = hint
             return None
         if any(line.startswith("numbers ") for line in plan.lines) and not self.can_number():
             return None
