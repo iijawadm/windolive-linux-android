@@ -13,6 +13,8 @@ from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 
+from websockets.exceptions import ConnectionClosed
+
 
 from .. import draw, fast, instant
 from ..app_notes import AppNotes
@@ -2163,7 +2165,12 @@ class Session(QueueSession, FastSession):
                 self.stop_seq += 1
                 self.stop_confirmed = asyncio.Event()
                 self.stop_pending = False
-                await self.emit("computer.stop", stop_id=self.stop_seq)
+                try:
+                    await self.emit("computer.stop", stop_id=self.stop_seq)
+                except (ConnectionClosed, OSError):
+                    # The app is gone (the session is closing): nothing is
+                    # left there to stop, and the rest of the stop still runs.
+                    self.stop_confirmed.set()
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.

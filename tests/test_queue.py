@@ -96,6 +96,11 @@ class PC:
 
     async def fresh(self):
         """The app's next frame: after a stop nothing acts on an older one."""
+        # A frame of the same clock tick as the stop is not after it, and
+        # Windows ticks every 15.6 ms (Python 3.12's monotonic clock).
+        after = self.s.fresh_after
+        while after is not None and self.s.clock.now() <= after:
+            await asyncio.sleep(0.005)
         seq = self.s.ring.seq + 1
         await self.ws.send(frame(seq, ts=1.0 + seq))
         await send(self.ws, "media.frame.meta", seq=seq, display=7)
