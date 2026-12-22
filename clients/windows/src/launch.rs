@@ -976,6 +976,10 @@ pub enum WindowAction {
     Teach,
     /// The app's own page of what it was taught.
     Lessons,
+    /// The app's own windows: its settings, what it remembers, what failed.
+    OwnSettings,
+    Memory,
+    Problems,
 }
 
 impl WindowAction {
@@ -1013,6 +1017,9 @@ impl WindowAction {
             "bluetooth_off" => WindowAction::BluetoothOff,
             "teach" => WindowAction::Teach,
             "lessons" => WindowAction::Lessons,
+            "settings" => WindowAction::OwnSettings,
+            "memory" => WindowAction::Memory,
+            "problems" => WindowAction::Problems,
             "show_moved" => WindowAction::ShowMoved,
             _ => return None,
         })
@@ -1084,7 +1091,16 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
         if !by_exe.is_empty() {
             by_exe
         } else {
-            all(&|w| want.len() >= 3 && score(&want, &normalize(&w.title)) >= 2)
+            // A name found only in a browser's title is a page in one of
+            // its tabs: closing "ChatGPT" must never close the browser.
+            // (The window's whole title, as a "which one?" answer gives it,
+            // is that window.)
+            let tab = |w: &OpenWindow| {
+                action == WindowAction::Close
+                    && BROWSER_EXES.contains(&w.exe.to_lowercase().trim_end_matches(".exe"))
+                    && normalize(&w.title) != want
+            };
+            all(&|w| want.len() >= 3 && !tab(w) && score(&want, &normalize(&w.title)) >= 2)
         }
     };
     if hits.is_empty() && folder(&want).is_none() {
@@ -1461,6 +1477,23 @@ mod tests {
             web_search_link("a b\" --x&y=ط"),
             "https://www.google.com/search?q=a+b%22+%2D%2Dx%26y%3D%D8%B7"
         );
+    }
+
+    #[test]
+    fn closing_a_program_never_closes_the_browser_showing_its_page() {
+        let tab = [
+            win("chrome.exe", "Chatty - Google Chrome"),
+            win("notepad.exe", "a.txt - Notepad"),
+        ];
+        assert!(
+            find_window("Chatty", WindowAction::Close, &tab)
+                .unwrap_err()
+                .starts_with("window_not_found")
+        );
+        assert_eq!(find_window("Chatty", WindowAction::Front, &tab), Ok(0));
+        let app = [win("chrome.exe", "Chatty - Google Chrome"), win("Chatty.exe", "Chatty")];
+        assert_eq!(find_window("Chatty", WindowAction::Close, &app), Ok(1));
+        assert_eq!(find_window("Chrome", WindowAction::Close, &tab), Ok(0));
     }
 
     #[test]

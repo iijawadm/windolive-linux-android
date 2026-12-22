@@ -225,6 +225,25 @@ class FastSession:
             label = "فتح دروسي" if arabic(text) else "open My lessons"
             plan = fast.Plan(("window lessons",), label, kind="teach", id="lessons")
             return self._run_plan(said, plan, mode, decider, user, False)
+        if (timed := fast.later.split(text)) is not None and (halves := self._timed(timed, app)) is not None:
+            # "شغل البلوتوث دقيقتين ثم قفله": the first half now, the second
+            # on a timer. Nothing waits, and no model plans time.
+            now, then = halves
+            ar = arabic(text)
+            when = fast.later.spoken(timed.seconds, ar)
+            self.later_add(timed.seconds, then, then.label)
+            if now is None:
+                return self.start_reply(
+                    text, f"تمام، بعد {when}: {then.label}." if ar else f"OK, in {when}: {then.label}.", user=user
+                )
+            label = f"{now.label}، وبعد {when}: {then.label}" if ar else f"{now.label}; in {when}: {then.label}"
+            return self._run_plan(said, replace(now, label=label), mode, decider, user, False)
+        if (page := fast.own.page(text)) is not None:
+            # Its own name is its own window, never a program to look for.
+            label = fast.own.LABELS[page][0 if arabic(text) else 1]
+            return self._run_plan(
+                said, fast.Plan((f"window {page}",), label, kind="teach", id=page), mode, decider, user, False
+            )
         if (way := self._shown_way(text)) is not None:
             return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):
@@ -264,6 +283,26 @@ class FastSession:
         if any(line.startswith("numbers ") for line in plan.lines) and not self.can_number():
             return None
         return self._run_plan(said, plan, mode, decider, user, learn)
+
+    def _timed(self, timed, app):
+        """(what runs now or None, what runs later) for a request with a time
+        in it; None when either half is not a command this path knows for
+        sure (the planner is then told it cannot keep time: see `timed_hint`)."""
+
+        def plan(words, last):
+            p, _ = fast.plan(words, platform=self.platform, front_app=app, last=last)
+            return None if p is None or p.scroll or p.kind in ("learned", "numbers") else p
+
+        now = plan(timed.now, self.fast_last()) if timed.now else None
+        if timed.now and now is None:
+            return None
+        if timed.then:
+            then = plan(timed.then, (now.target if now else None) or self.fast_last())
+        else:
+            back = fast.later.opposite(now.lines) or fast.undo.reverse(now.lines)
+            label = fast.speak.step(back[0], True) if back and len(back) == 1 else "إرجاعه"
+            then = fast.Plan(tuple(back), label, kind="undo", id="later") if back else None
+        return None if then is None else (now, then)
 
     def _run_plan(self, text, plan, mode, decider, user, learn):
         lines = fast.choices.with_saved(plan.lines, self.fast_phrases().profiles())

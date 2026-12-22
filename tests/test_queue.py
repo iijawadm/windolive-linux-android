@@ -401,3 +401,14 @@ def test_a_changed_request_keeps_what_waits_and_stop_says_what_was_dropped():
     a, asked, _ = voice({})
     out = asyncio.run(a.tool_task("stop"))
     assert "2 request(s) that waited were dropped" in out["note"]
+
+
+# ------------------------------------------------ what waits keeps its meaning
+def test_a_request_about_it_keeps_the_window_it_meant():
+    from windolive.server.queue_session import _in_front
+
+    assert _in_front("window minimize", "Notepad") == 'window minimize "Notepad"'
+    assert _in_front('window minimize "Word"', "Notepad") == 'window minimize "Word"'
+    assert _in_front("window minimize", None) == "window minimize"
+    assert _in_front('window volume "50"', "Notepad") == 'window volume "50"'
+    assert _in_front("press cmd+d", "Notepad") == "press cmd+d"

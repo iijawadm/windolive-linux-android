@@ -32,10 +32,10 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import fast
-from ..commands import Command, parse_line
+from ..commands import Command, parse_line, quote
 from .fast_session import arabic
 
 CAPABILITY = "queue"
@@ -91,6 +91,18 @@ def beside(lines) -> bool:
     return True
 
 
+_ON_FRONT = frozenset({"minimize", "maximize", "close", "restore", "left", "right"})
+
+
+def _in_front(line: str, front: str | None) -> str:
+    """`window close` (the window in front) with that window named, so the
+    line still means it later; unchanged when it names one already."""
+    if front is None or not line.startswith("window "):
+        return line
+    action = line.removeprefix("window ").strip()
+    return f"window {action} {quote(front)}" if action in _ON_FRONT else line
+
+
 @dataclass
 class Waiting:
     text: str
@@ -98,6 +110,8 @@ class Waiting:
     context: str = ""
     learn: bool | None = None
     pointer: dict | None = None
+    # A command kept for later whose time has come: its lines, ready to run.
+    plan: object | None = None
     # Told the task it became (`Session.describe`), or why it never started.
     started: Callable[[dict], None] | None = None
     dropped: Callable[[str], None] | None = None
@@ -114,6 +128,8 @@ class QueueSession:
         self._hold_timer = None
         self._job_task = None  # the task the newest job belongs to
         self._beside_n = 0
+        self._cleared = 0  # counts every emptying: a request being started then is not
+        self._later: list = []  # [timer, plan, words]: commands kept for a time
         self.beside_ids: set[str] = set()
         self._beside_tasks: set = set()
 
@@ -170,14 +186,22 @@ class QueueSession:
     async def _next(self) -> None:
         try:
             while self.waiting and not self.turn_busy() and self._hold_until is None:
-                item = self.waiting.popleft()
+                item, cleared = self.waiting.popleft(), self._cleared
                 await self._tell_queue()
+                if cleared != self._cleared:
+                    # "وقف" landed while this one was being taken: it was
+                    # waiting when he said it, so it goes with the rest.
+                    self._drop(item, "stopped")
+                    continue
                 if self.guard_tripped():
                     self._drop(item, "the screen guard stopped the session")
                     continue
                 self.request_pointer = item.pointer
                 try:
-                    t = await self.start(item.text, user=item.user, context=item.context, learn=item.learn)
+                    if item.plan is not None:
+                        t = self._run_plan(item.text, item.plan, None, None, False, False)
+                    else:
+                        t = await self.start(item.text, user=item.user, context=item.context, learn=item.learn)
                 except Exception as exc:  # noqa: BLE001 - one request that cannot start never blocks the rest
                     log(f"queue: a waiting request did not start ({type(exc).__name__})")
                     self._drop(item, str(exc))
@@ -207,15 +231,53 @@ class QueueSession:
         nxt = " ".join(self.waiting[0].text.split())[:TITLE_CHARS] if self.waiting else ""
         await self.emit("queue.updated", count=len(self.waiting), next=nxt)
 
+    # ------------------------------------------------------------ for later
+    def later_add(self, seconds: float, plan, said: str) -> None:
+        """Run `plan` when `seconds` have passed ("بعد دقيقتين"): it takes its
+        turn like any request, after whatever is running then."""
+        loop = asyncio.get_running_loop()
+        entry: list = [None, plan, said]
+        entry[0] = loop.call_later(seconds, self._later_due, entry)
+        self._later.append(entry)
+        log(f"later: one command kept for {seconds:.0f} s ({len(self._later)} kept)")
+
+    def _later_due(self, entry) -> None:
+        if entry not in self._later:
+            return
+        self._later.remove(entry)
+        if self.guard_tripped() or len(self.waiting) >= MAX_WAITING:
+            log("later: a kept command was dropped (no room, or the screen guard)")
+            return
+        log("later: a kept command is due")
+        self.waiting.append(Waiting(entry[2], plan=entry[1]))
+        self._advance()
+
+    def later_count(self) -> int:
+        return len(self._later)
+
+    def later_clear(self) -> int:
+        """Forget every command kept for later. How many there were."""
+        kept, self._later = self._later, []
+        for entry in kept:
+            entry[0].cancel()
+        if kept:
+            log(f"later: {len(kept)} kept command(s) dropped")
+        return len(kept)
+
     def clear_queue(self, why: str = "stopped") -> int:
-        """Drop everything that waits. How many there were."""
+        """Drop everything that waits, and everything kept for later. How
+        many there were."""
         self._unhold()
+        self._cleared += 1
+        later = self.later_clear()
         dropped, self.waiting = list(self.waiting), deque()
+        if later and not dropped:
+            return later
         for item in dropped:
             self._drop(item, why)
         if dropped:
             log(f"queue: {len(dropped)} waiting request(s) dropped ({why})")
-        return len(dropped)
+        return len(dropped) + later
 
     def _same(self, text: str) -> int | None:
         """0 when `text` is the running request, its place when it waits
@@ -276,12 +338,38 @@ class QueueSession:
             return {"queued": place, "count": len(self.waiting), "same": True}
         if len(self.waiting) >= MAX_WAITING:
             raise ValueError(f"busy: {MAX_WAITING} requests are waiting already")
-        self.waiting.append(Waiting(text, user, context, learn, self.request_pointer, started, dropped))
+        item = Waiting(text, user, context, learn, self.request_pointer, started, dropped)
+        item.plan = self._meant_now(text)
+        self.waiting.append(item)
         log(f"queue: a request waits ({len(self.waiting)} waiting)")
         await self._tell_queue()
         if not busy:
             self._advance()
         return {"queued": len(self.waiting), "count": len(self.waiting)}
+
+    def _meant_now(self, text: str):
+        """The plan of a request about "it" ("صغّرها", "سكرها"), fixed while
+        the window he means is still the one it is about: by the time its
+        turn comes another window is in front. None for every request that
+        names what it wants, which is read when its turn comes."""
+        if self.mode != "drive" or self.local or not self.fast_windows():
+            return None
+        front = self.state.get("frontmost_app")
+        front = front if isinstance(front, str) and front.strip() else None
+        last = self.fast_last()
+
+        def plan(about):
+            p, _ = fast.plan(text, platform=self.platform, phrases=self.fast_phrases(), front_app=front, last=about)
+            return p
+
+        with_it, alone = plan(last), plan(None)
+        if with_it is None or with_it.kind in ("learned", "several") or with_it.scroll:
+            return None
+        if alone is not None and alone.lines == with_it.lines:
+            # Named, or about the window in front: name that window now.
+            lines = tuple(_in_front(line, front) for line in with_it.lines)
+            return None if lines == with_it.lines else replace(with_it, lines=lines)
+        return with_it  # about the last thing done: these lines name it
 
     def _running_title(self) -> str:
         t = self.tasks.get(self.current) if self.current is not None else None

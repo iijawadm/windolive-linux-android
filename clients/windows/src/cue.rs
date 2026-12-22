@@ -67,6 +67,10 @@ pub fn spot(action: WindowAction, f: &Frame) -> Option<(i32, i32)> {
         | WindowAction::ShowIcons
         | WindowAction::ShowMoved
         | WindowAction::Teach
+        | WindowAction::Lessons
+        | WindowAction::OwnSettings
+        | WindowAction::Memory
+        | WindowAction::Problems
         | WindowAction::BluetoothOn
         | WindowAction::BluetoothOff
         | WindowAction::SaveAs => None,

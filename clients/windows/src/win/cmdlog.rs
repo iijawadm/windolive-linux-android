@@ -91,9 +91,14 @@ pub fn today() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
-/// The last request and what was done for it (`crate::missed`).
-pub fn last_request() -> Option<String> {
-    crate::missed::last_request(&LOG.lock().ok()?.entries(), i18n::arabic())
+/// Where the last request starts in the log (`crate::missed`).
+pub fn last_start() -> Option<usize> {
+    crate::missed::last_start(&LOG.lock().ok()?.entries())
+}
+
+/// The request that starts there and what was done for it.
+pub fn request_at(from: usize) -> Option<String> {
+    crate::missed::request_at(&LOG.lock().ok()?.entries(), from, i18n::arabic())
 }
 
 fn text() -> String {

@@ -68,6 +68,16 @@ MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
 
 
+# A request with a time in it that the timer path could not take (0.9.10:
+# on, off three seconds later, and "it will go off in two minutes").
+TIMED_HINT = (
+    "This request has a time in it (after or for some minutes). You cannot wait that long and you cannot "
+    "schedule anything: `wait` is for a few seconds only. Do only the part that is done now. Never do the later "
+    "part early, and never say it will happen later: end with `say` telling the user plainly which part you did "
+    "and that they have to ask for the other part when the time comes."
+)
+
+
 def memory_hint(text):
     """The user's memory as one planner hint: capped, fenced between markers
     and labelled untrusted data. The markers are removed from the text so it
@@ -1300,6 +1310,8 @@ class Session(QueueSession, FastSession):
         except Exception:
             self.mode = previous
             raise
+        if not b.cfg.guide and fast.later.split(text) is not None:
+            b.hints.append(TIMED_HINT)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)

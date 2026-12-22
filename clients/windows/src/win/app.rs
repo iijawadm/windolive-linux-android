@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -74,6 +74,7 @@ const TIMER_TALK: usize = 1;
 const TIMER_HIDE: usize = 2;
 /// Quit asked during a task: quit now even if the task has not ended.
 const TIMER_QUIT: usize = 3;
+const TIMER_MISSED: usize = 4;
 
 const ID_TYPE: usize = 10;
 const ID_DRIVE: usize = 11;
@@ -914,6 +915,29 @@ fn say_into_live(t: Typed) {
     }
 }
 
+/// Where the request marked "it got me wrong" starts in the command log,
+/// until it is written down; NONE_MISSED when none waits.
+static MISSED_AT: AtomicUsize = AtomicUsize::new(NONE_MISSED);
+static MISSED_DONE: AtomicUsize = AtomicUsize::new(NONE_MISSED);
+const NONE_MISSED: usize = usize::MAX;
+const MISSED_AFTER_MS: u32 = 2500;
+
+/// Write the marked request down now (its timer, a new mark, or quitting).
+fn keep_missed() {
+    let at = MISSED_AT.swap(NONE_MISSED, Ordering::SeqCst);
+    if at == NONE_MISSED {
+        return;
+    }
+    let Some(one) = super::cmdlog::request_at(at) else {
+        return;
+    };
+    MISSED_DONE.store(at, Ordering::SeqCst);
+    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
+        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
+        Err(e) => log(&e),
+    }
+}
+
 fn missed_path() -> PathBuf {
     log_path().with_file_name("missed.txt")
 }
@@ -922,12 +946,23 @@ fn missed_path() -> PathBuf {
 /// (never sent anywhere), it does not run that way again, and the person is
 /// asked for it in other words.
 fn got_me_wrong() {
-    let Some(one) = super::cmdlog::last_request() else {
+    let Some(at) = super::cmdlog::last_start() else {
         return;
     };
-    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
-        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
-        Err(e) => log(&e),
+    // Written down a moment later, with the step it is about: the button is
+    // often pressed before that step has come back.
+    // Pressed twice for one request: still one record.
+    if MISSED_AT.load(Ordering::SeqCst) != at {
+        keep_missed();
+    }
+    if MISSED_DONE.load(Ordering::SeqCst) != at {
+        MISSED_AT.store(at, Ordering::SeqCst);
+    }
+    if let Some(&main) = MAIN.get() {
+        // SAFETY: a timer on our own window.
+        unsafe {
+            SetTimer(Some(HWND(main as _)), TIMER_MISSED, MISSED_AFTER_MS, None);
+        }
     }
     let again = "Noted, on this PC only. Say it another way, or type it.";
     if LIVE_ON.load(Ordering::SeqCst) {
@@ -1257,7 +1292,10 @@ fn command(hwnd: HWND, id: usize) {
         ID_MEMORY => open_memory(),
         ID_CMDLOG => open_command_log(),
         ID_LESSONS => super::lessons::open(lessons_on_disk()),
-        ID_MISSED_COPY => copy_missed(hwnd),
+        ID_MISSED_COPY => {
+            keep_missed();
+            copy_missed(hwnd)
+        }
         ID_MISSED_CLEAR => {
             if let Err(e) = std::fs::remove_file(missed_path()) {
                 log(&format!("got me wrong: could not delete the list: {e}"));
@@ -1312,13 +1350,7 @@ fn command(hwnd: HWND, id: usize) {
             }
         }
         ID_SETTINGS => show_settings(),
-        ID_LOG => {
-            let path = wide(&log_path().to_string_lossy());
-            // SAFETY: strings live for the call.
-            unsafe {
-                ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
-            }
-        }
+        ID_LOG => open_problems(),
         ID_QUIT => match crate::stop::on_quit(BUSY.load(Ordering::SeqCst)) {
             crate::stop::Quit::Now => {
                 // SAFETY: our own window.
@@ -1572,6 +1604,14 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_MISSED => {
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_MISSED);
+            }
+            keep_missed();
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_HIDE => {
             // SAFETY: our own timer.
             unsafe {
@@ -1633,7 +1673,12 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LESSONS => {
-            super::lessons::open(lessons_on_disk());
+            match wparam.0 {
+                1 => show_settings(),
+                2 => open_memory(),
+                3 => open_problems(),
+                _ => super::lessons::open(lessons_on_disk()),
+            }
             LRESULT(0)
         }
         WM_TAUGHT => {
@@ -1719,6 +1764,7 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_DESTROY => {
+            keep_missed();
             tray(NIM_DELETE, false);
             // A video that is not finished cannot be played.
             let _ = super::film::stop();
@@ -3169,16 +3215,31 @@ pub fn lessons_on_disk() -> Vec<crate::lessons::Lesson> {
     crate::lessons::read(&read(&path), &read(&path.with_file_name("fast-phrases.json")))
 }
 
-/// `window lessons`, from the brain: "وريني دروسي".
-pub fn open_lessons() -> Result<&'static str, String> {
+/// The app's own pages the brain can open by name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Lessons = 0,
+    Settings = 1,
+    Memory = 2,
+    Problems = 3,
+}
+
+/// `window lessons|settings|memory|problems`, from the brain: "وريني دروسي",
+/// "افتح ويندو لايف".
+pub fn open_page(page: Page) -> Result<&'static str, String> {
     let Some(&main) = MAIN.get() else {
         return Err("lessons: only the Windolive app has this page".into());
     };
     // SAFETY: posting to our own window; the UI thread opens the page.
     unsafe {
-        PostMessageW(Some(HWND(main as _)), WM_LESSONS, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())?;
+        PostMessageW(Some(HWND(main as _)), WM_LESSONS, WPARAM(page as usize), LPARAM(0)).map_err(|e| e.to_string())?;
     }
-    Ok("lessons")
+    Ok(match page {
+        Page::Lessons => "lessons",
+        Page::Settings => "settings",
+        Page::Memory => "memory",
+        Page::Problems => "problems",
+    })
 }
 
 /// A yes or no question about a lesson, over its page. Enter is No.
@@ -3216,6 +3277,15 @@ pub fn run_lesson(name: String) -> bool {
     }
     submit(Request::Text(name));
     true
+}
+
+/// What went wrong lately, for the person to read.
+fn open_problems() {
+    let path = wide(&log_path().to_string_lossy());
+    // SAFETY: strings live for the call.
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
 }
 
 /// Open what Windolive remembers in Notepad, to read, edit or delete from it:

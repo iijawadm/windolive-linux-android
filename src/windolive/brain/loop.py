@@ -574,6 +574,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._run_verbs: set[str] = set()  # every verb of the run, for "did it do anything?"
         self._turn_unseen: set[str] = set()  # this turn's verbs whose result nobody has seen
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
@@ -1396,6 +1397,7 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        self._run_verbs.add(cmd.verb)
         if nobody_saw(cmd):
             self._turn_unseen.add(cmd.verb)
         if self.refuses(cmd):
@@ -2100,6 +2102,13 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _asked_then_done(self) -> bool:
+        """The whole run only put a question to the user and wrote `done`."""
+        if "say" not in self._turn_verbs or not self._run_verbs <= {"say", "note", "task", "done"}:
+            return False
+        said = (self.said[-1] if self.said else "").strip()
+        return said.endswith(("?", "؟"))
+
     def _pressed_enough(self, cmd: Command) -> bool:
         """True when a key whose effect the screenshot does not show (the
         volume) or that only goes on and off (win+a, mute) was already
@@ -2642,6 +2651,15 @@ class Brain:
                 # the refusals as feedback.
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            if self._done_summary is not None and self._asked_then_done():
+                # A question to the user and `done` in one breath, with no
+                # step: nothing was done, and the voice must not say it was
+                # ("قفل تطبيق ChatGPT", 0.9.10: asked what he meant, then
+                # "قفلت لك التطبيق").
+                self._done_summary = None
+                result.status, result.summary = "asked", self.said[-1]
+                self._log("asked", turn=turn, said=self.said[-1], with_done=True)
                 break
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another

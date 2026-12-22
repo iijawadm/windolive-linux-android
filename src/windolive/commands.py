@@ -123,7 +123,7 @@ WINDOW_ACTIONS = (
     "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
     "undo_files", "brighter", "dimmer", "volume", "brightness", "mute", "unmute",
     "move_files", "copy_files", "empty_bin", "record_start", "record_stop",
-    "hide_icons", "show_icons", "save_as", "teach", "lessons", "show_moved", "bluetooth_on", "bluetooth_off",
+    "hide_icons", "show_icons", "save_as", "teach", "lessons", "settings", "memory", "problems", "show_moved", "bluetooth_on", "bluetooth_off",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
 FILE_ACTIONS = ("move_files", "copy_files")  # the selected files; the name is where they go

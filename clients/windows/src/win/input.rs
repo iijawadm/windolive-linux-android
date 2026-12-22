@@ -402,7 +402,10 @@ impl Input for WinInput {
                 return super::radio::bluetooth(action == WindowAction::BluetoothOn);
             }
             WindowAction::Teach => return super::app::teach_next(name),
-            WindowAction::Lessons => return super::app::open_lessons(),
+            WindowAction::Lessons => return super::app::open_page(super::app::Page::Lessons),
+            WindowAction::OwnSettings => return super::app::open_page(super::app::Page::Settings),
+            WindowAction::Memory => return super::app::open_page(super::app::Page::Memory),
+            WindowAction::Problems => return super::app::open_page(super::app::Page::Problems),
             WindowAction::EmptyBin => return super::files::empty_bin(),
             WindowAction::RecordStart | WindowAction::RecordStop => {
                 return super::record::switch(action == WindowAction::RecordStart, |keys| self.chord(keys));

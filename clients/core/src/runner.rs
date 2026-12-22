@@ -624,6 +624,9 @@ pub fn describe_line(line: &str) -> String {
         "window" if nums.first() == Some(&"bluetooth_off") => "turn Bluetooth off".into(),
         "window" if nums.first() == Some(&"teach") => "start teach mode".into(),
         "window" if nums.first() == Some(&"lessons") => "open My lessons".into(),
+        "window" if nums.first() == Some(&"settings") => "open Windolive's settings".into(),
+        "window" if nums.first() == Some(&"memory") => "open My memory".into(),
+        "window" if nums.first() == Some(&"problems") => "open Latest problems".into(),
         "window" if nums.first() == Some(&"show_moved") => "show where the files went".into(),
         "window" if matches!(nums.first(), Some(&"move_files" | &"copy_files")) && rest.contains(" > ") => {
             let (action, what) = rest.split_once(' ').unwrap_or((rest, ""));

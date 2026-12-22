@@ -17,7 +17,7 @@ Windows only: the catalogue's keys are Windows shortcuts.
 from __future__ import annotations
 
 from ..platforms import resolve_platform
-from . import buttons, choices, files, levels, named, numbers, speak, teach, undo, ways
+from . import buttons, choices, files, later, levels, named, numbers, own, speak, teach, undo, ways
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
