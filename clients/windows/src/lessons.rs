@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(l[0].what, What::Said("افتح التنزيلات".into()));
         assert_eq!(about(&l[0], true), "يعني: افتح التنزيلات");
         assert_eq!(about(&l[1], true), "خطوتين: أفتح Chrome، أضغط Enter");
-        assert_eq!(about(&l[1], false), "2 steps: Open Chrome, Press return");
+        assert_eq!(about(&l[1], false), "2 steps: Open Chrome, Press Enter");
         for broken in ["", "[]", "{", r#"{"ways": 3, "taught": {}}"#] {
             assert!(read(broken, broken).is_empty());
         }
