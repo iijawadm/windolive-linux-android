@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from ..commands import parse_line, quote
 from . import catalog
+from .files import browser_search
 from .matcher import clean, split
 from .text import fold, is_arabic, near, stem
 
@@ -183,8 +184,11 @@ def line_for(c: Choice, option: str) -> str:
     """The refused line again, with the option named exactly."""
     p = parse_line(c.line)
     if c.kind == "profile":
-        browser = c.browser or str(p.args["text"]).partition(" profile ")[0]
-        return f"open {quote(f'{browser} profile {option}')}"
+        text = str(p.args["text"])
+        found = browser_search(text)
+        browser = c.browser or (found[0] if found else text).partition(" profile ")[0]
+        tail = f" search {found[1]}" if found else ""
+        return f"open {quote(f'{browser} profile {option}{tail}')}"
     if c.kind == "window" and p is not None and getattr(p, "verb", "") == "window":
         return f"window {p.args['action']} {quote(option)}"
     return f"open {quote(option)}"
@@ -204,6 +208,11 @@ def with_saved(lines, prefs: dict[str, str]) -> tuple[str, ...]:
     """The lines with the user's saved profile where a line would ask."""
     out = []
     for line in lines:
+        p = parse_line(line)
+        found = browser_search(str(p.args["text"])) if getattr(p, "verb", "") == "open" else None
+        if found and " profile " not in found[0] and (saved := prefs.get(found[0].lower())):
+            out.append(f"open {quote(f'{found[0]} profile {saved} search {found[1]}')}")
+            continue
         key = browser_key(line)
         saved = prefs.get(key) if key else None
         if saved:

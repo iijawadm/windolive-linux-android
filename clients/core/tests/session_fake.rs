@@ -321,6 +321,32 @@ fn background_refuses_focus_stealing_element_lines_and_says_why() {
     assert!(acted.iter().all(|(_, a)| *a != AxAction::Focus));
 }
 
+/// Word's page takes text from the keyboard only: the text is typed there
+/// when the agent has the screen, and nowhere else.
+#[test]
+fn text_for_a_word_processors_page_is_typed() {
+    for (mode, typed) in [(Mode::Drive, true), (Mode::Background, false)] {
+        let (mut c, mut brain, h) = session(mode, true);
+        c.cfg.drive_consent = typed;
+        let mut page = button("Page 1 content", [100, 100, 600, 400], true);
+        page.role = "document".into();
+        h.tree.borrow_mut().push(page);
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements");
+        let name = if typed { "drive" } else { "background" };
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([{"cmd_id": "c1", "line": r#"type #1 "a\nb""#, "frame_seq": 1, "mode": name,
+                    "element": {"table": "t1", "n": 1}}]),
+        );
+        assert_eq!(r[0]["ok"], json!(typed), "{r:?}");
+        assert_eq!(!h.posted.borrow().is_empty(), typed);
+    }
+}
+
 #[test]
 fn private_capture_stops_for_good_when_the_pid_is_reused() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
@@ -715,6 +741,30 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
         ["key_down shift", "key_up shift"],
         "c2 and c3 never posted, shift let go"
     );
+}
+
+#[test]
+fn using_the_mouse_during_a_wait_is_no_takeover() {
+    let (mut c, mut brain, _h) = drive_session();
+    c.set_user_monitor(monitor(vec![vec![CLICK], vec![], vec![CLICK], vec![], vec![CLICK]]));
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "wait 40")]}));
+    for _ in 0..200 {
+        c.pump(T).unwrap();
+        if !c.results.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let r = brain.expect("computer.command.results")["results"].clone();
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    // A step behind the wait is the agent's: the person comes first.
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c2", "wait 40"), cmd("c3", "press a")]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["cmd_ids"], json!(["c2", "c3"]));
 }
 
 #[test]

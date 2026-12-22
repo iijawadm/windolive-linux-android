@@ -949,6 +949,19 @@ pub fn overlay_line(progress: &str) -> Option<String> {
     Some(fit(&text))
 }
 
+/// [`overlay_line`] for the bar. In Arabic a step reads as the list of what
+/// was done has it, with why it failed, never as "something went wrong".
+pub fn bar_line(progress: &str, arabic: bool) -> Option<String> {
+    if arabic
+        && let Some((kind, rest)) = progress.split_once(": ")
+        && kind.starts_with("step ")
+        && plain_problem(rest) != PROBLEM_ADMIN
+    {
+        return Some(fit(&crate::cmdlog::step(rest.trim(), true).1));
+    }
+    overlay_line(progress)
+}
+
 /// The overlay's last line for a finished run.
 pub fn finished_line(result: &Result<(), String>, drive: bool) -> String {
     match result {
@@ -1023,7 +1036,71 @@ pub const PROBLEM_NOT_SEEN: &str = "I could not see that it worked. Look at the 
 pub const PROBLEM_UNFINISHED: &str = "I tried many steps and did not finish. Say it another way, or in smaller parts.";
 pub const PROBLEM_WORKING: &str = "Still working on the last task. Say stop first, or wait a moment.";
 pub const PROBLEM_NO_SCREEN: &str = "The screen did not reach me, so nothing was done. Try again.";
-pub const PROBLEM_OTHER: &str = "Something went wrong. The details are in the log (right-click the icon by the clock).";
+pub const PROBLEM_OTHER: &str =
+    "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
+
+/// The client's own refusals, by the code they begin with.
+pub const REFUSALS: [(&str, &str); 29] = [
+    (
+        "bad_command: interrupted by the user",
+        "You moved the mouse or pressed a key, so I stopped.",
+    ),
+    ("bad_command: stopped by the user", "You stopped it."),
+    ("open_not_found", "There is no app or folder with that name on this PC."),
+    ("window_not_found", "No open window has that name."),
+    (
+        "window_unchanged",
+        "The window did not change. It may be asking you something.",
+    ),
+    ("choose_", "There are several, so I am asking which one."),
+    (
+        "files_none",
+        "No file is selected. Click the file once, then tell me again.",
+    ),
+    (
+        "files_look",
+        "I could not see which file is selected. Click it once, then tell me again.",
+    ),
+    ("files_same", "It is in that folder already."),
+    (
+        "files_missing",
+        "Nothing there has that name, and nothing else was touched.",
+    ),
+    (
+        "files_choose",
+        "Several things there have that name. Say the whole name.",
+    ),
+    (
+        "files_failed",
+        "Windows did not finish it. The file may be open, large or protected.",
+    ),
+    (
+        "files_place",
+        "I did not understand which folder. Say its name, like: the folder Trip on the desktop.",
+    ),
+    ("files_folder", "I found no folder with that name in your folders."),
+    ("brightness", "The brightness did not change this time."),
+    ("volume", "Windows found no sound output it can set."),
+    ("radio_none", "This PC has no Bluetooth that Windows can switch."),
+    ("radio", "Windows did not switch Bluetooth."),
+    ("bin:", "Windows did not empty the Recycle Bin."),
+    ("icons", "Windows did not change the desktop icons."),
+    ("save_exists", "A file with that name is there already, so it was kept."),
+    (
+        "save_",
+        "The document is not saved yet. Look whether the program is asking you something.",
+    ),
+    ("recording_none", "Nothing is being recorded now."),
+    (
+        "recording_other",
+        "Windows' own recorder is open. Stop it with its own Stop button.",
+    ),
+    ("recording_failed", "The recording did not work, and there is no video."),
+    ("recording_", "Look for the recording box on the screen."),
+    ("taskbar_click", "I do not click taskbar icons by guessing."),
+    ("folder_exists", "Something with that name is there already."),
+    ("teach", "Teach mode did not start. Try it from the icon by the clock."),
+];
 
 /// A raw error in words the person can act on, or the error itself when
 /// none fits. The full text stays in app.log.
@@ -1032,7 +1109,9 @@ pub fn plain_problem(error: &str) -> String {
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
     let code =
         |c: &str| e.contains(&format!("http {c}")) || e.contains(&format!("({c})")) || e.contains(&format!(" {c} "));
-    if has(&["sendinput was blocked", "secure desktop", "uipi"]) {
+    if let Some((_, plain)) = REFUSALS.iter().find(|(code, _)| e.trim_start().starts_with(code)) {
+        (*plain).into()
+    } else if has(&["sendinput was blocked", "secure desktop", "uipi"]) {
         PROBLEM_ADMIN.into()
     } else if has(&["address already in use", "only one usage of each socket"]) {
         PROBLEM_PORT.into()

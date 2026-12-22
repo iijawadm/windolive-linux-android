@@ -71,6 +71,7 @@ _WHY = {
     GONE: ("كل اللي فيها ينحذف وما يرجع.", "Everything in it is deleted for good."),
     FILES: ("ممكن يكون تغيير سويته أنت قبل.", "It may be a change you made yourself earlier."),
     ENTER: ("إذا هذي محادثة، راح ينرسل.", "If this is a chat, it will be sent."),
+    PC: ("أي شي ما انحفظ ممكن يضيع.", "Anything not saved may be lost."),
     CLOSE: ("أي شي ما انحفظ فيه ممكن يضيع.", "Anything not saved there may be lost."),
 }
 _ROLES_AR = {
@@ -191,6 +192,12 @@ def question(
                 say(f"أضغط {combo}؟ يفتح «تشغيل» أو يقفل الجهاز.", f"Press {combo}? It opens Run or locks the PC."),
                 PC,
             )
+        elif reason.startswith("turns the PC off"):
+            ask = say(
+                f"أضغط {combo} في قائمة ويندوز؟ ممكن يطفي الجهاز أو ينوّمه أو يسجّل خروجك.",
+                f"Press {combo} in the Windows menu? It may turn the PC off, put it to sleep or sign you out.",
+            )
+            kind = PC
         elif typed and "Enter" in combo:
             if kind_of(request) == SEND or reason.startswith("sends"):
                 ask, kind = say(f"أرسل «{typed}»{inside}؟", f"Send “{typed}”{inside}?"), None
@@ -204,6 +211,9 @@ def question(
             ask = say(f"أضغط «{name}»{inside}؟", f"Press “{name}”{inside}?")
         else:
             ask = say(f"أضغط {combo}{inside}؟", f"Press {combo}{inside}?")
+    elif reason.startswith("turns the PC off"):
+        ask = say(f"أضغط «{name}»؟ هذا يوقف شغل الجهاز.", f"Press “{name}”? It ends what the PC is doing.")
+        kind = PC
     elif name:
         role = m["role"].strip() if m else ""
         word = _ROLES_AR.get(role, "") if ar else {"menuitem": "item"}.get(role, role)

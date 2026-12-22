@@ -48,7 +48,7 @@
 
 Download **`Windolive-windows-x64.msi`** from the [latest release](https://github.com/mustafabushra/WINDOLIVE/releases/latest) and run it. It installs:
 
-- the **WINDOLIVE app** with its icon in the Start menu: it sits next to the clock, no console window
+- the **WINDOLIVE app** with a shortcut on the desktop and in the Start menu: it sits next to the clock, no console window. The installer opens it when it finishes
 - the WINDOLIVE brain with its own signed python.org Python (nothing else to install)
 - `windolive-windows`, the command line client, on your PATH
 
@@ -80,7 +80,7 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 
 ## Quick start
 
-**1. Start WINDOLIVE** from the Start menu. The first time, its **Settings** window opens:
+**1. Start WINDOLIVE**: the installer opens it when it finishes, and later it is on the desktop and in the Start menu. The first time, its **Settings** window opens:
 
 - pick the AI company (Google Gemini, OpenAI, OpenRouter, Anthropic or DeepSeek), click **Get a key**, and paste it. No PowerShell, no `setx`. The key is kept encrypted for your Windows account on this PC.
 - pick the model (the recommended one is first; Gemini 4 Carbon for a Gemini key, Claude Sonnet 5.5 for an OpenRouter or Anthropic key)
@@ -173,11 +173,15 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **Several jobs in one sentence** ("ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ") run in order, and **"صغّرها" / "minimize it"** is about the window of the last command, also in your next request.
 - **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
 - **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
-- **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the screen.
+- **Teach it by showing:** say "watch me do the weekly report", do it once, and press Esc twice. The bar says *Learning* and the app only watches. **Pause** on the bar stops the watching until you go on, the button beside it forgets the last step, and the bar shows the step it saw last. It reads the steps back, and once you save them, asking for "the weekly report" does it without a model. Passwords are never kept.
+- **My lessons:** say "show my lessons" or right-click the icon. A card for each thing you taught, with buttons to run it, edit it step by step, rename it or delete it.
+- **Files by name, in any folder of yours:** "move the file budget to the folder Trip", "open the folder Trip", then "where is it?". **Bluetooth:** "turn on bluetooth". **Windows:** "minimize all windows except Chrome".
+- **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the whole screen (no sound) into your Videos folder, and "سجل الشاشة 10 ثواني" stops by itself. It says it recorded only when the video is there.
+- **"وش تعلمت مني؟" / "what did you learn?"** lists what it learned, and "انسى أمر الشغل" / "forget the phrase work" removes it.
 - **"تراجع" / "undo"** right after a command takes it back where Windows can.
 - **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
 - **"وين أضغط؟" / "where do I click?"** is answered on the screen: a circle, an arrow or a box drawn over the place, for you to click. Nothing is clicked for you, and the drawing never gets in the way of the mouse.
-- **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy the list or delete it.
+- **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy those requests, to paste to support yourself, or to delete them. Nothing is sent.
 - **How accurate?** `python tests/command_accuracy.py` runs about 600 everyday phrases (Saudi, Egyptian, Levantine, standard Arabic, English) and prints how many ran the right command and how many ran a wrong one. CI runs it on every change.
 
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
@@ -208,7 +212,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 press #N            type #N "text"      focus #N             (UI Automation element N)
 open "Notepad"      say "short reply"   done "summary"
-window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer   window move_files "Desktop"   window empty_bin   window record_start
+window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer   window move_files "Desktop"   window empty_bin   window record_start   window hide_icons   window save_as "Desktop/Report"
 point X Y ["label"] circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H   (Guide mode)
 ```
 
@@ -284,6 +288,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Commands by name: installed apps, windows, follow-ups, several jobs at once, asking when several things fit, and an accuracy figure for every version (0.9.7)
 - [x] Says which part of a request did not happen and why, points at what it is about to change, and comes back by itself when the live connection drops (0.9.8)
 - [x] Sets the volume and a laptop's brightness to the exact level you say, and reads it back (0.9.9)
+- [x] Never calls a step done that nobody saw; saves a document by name, hides the desktop icons and searches the Microsoft Store in one line; finds, opens and fills your own folders by name, and records the screen itself (0.9.10)
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
@@ -306,8 +311,11 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **يفهم الكلام المتتابع:** "افتح التنزيلات" وبعدها "صغّرها"، أو كل شي في جملة وحدة: "ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ".
 - **يسألك إذا فيه أكثر من خيار:** لو عندك أكثر من بروفايل في كروم يسألك أي واحد. قل "دايم الشغل" وما يسألك مرة ثانية.
 - **تعلّمه بجملة:** "إذا قلت الشغل افتح كروم وجيميل".
+- **تعلّمه بالمشاهدة:** قل "بعلمك كيف أسوي التقرير"، وسوّها قدامه مرة، واضغط Esc مرتين. الشريط يكتب "أتعلم" وهو يشوف بس. يقرأ لك الخطوات، وبعد ما تحفظها اطلبها باسمها ويسويها مباشرة. كلمات السر ما تنحفظ.
+- **الملفات بالاسم وفي أي مجلد سويته:** "انقل ملف الميزانية إلى مجلد الرحلة"، "افتح مجلد الرحلة"، وبعدها "وينه؟". **تسجيل الشاشة:** "سجل الشاشة 10 ثواني". **"وش تعلمت مني؟"** يعدد لك اللي تعلمه، و"انسى أمر الشغل" يحذفه. **البلوتوث:** "شغل البلوتوث". **النوافذ:** "صغر كل النوافذ إلا كروم".
 - **"ورني الأرقام"** تحط رقم على كل زر في البرنامج اللي قدامك، وتقول **"اضغط 5"** فيضغطه.
 - **"وين أضغط؟"** يرسم لك دائرة أو سهم على المكان في شاشتك.
+- **"دروسي":** قل "وريني دروسي" أو افتحها من الأيقونة. كل درس علمته له بطاقة بأزرارها: شغّل، عدّل خطوة خطوة، غيّر الاسم، احذف. وأنت تعلّمه تقدر تضغط "وقفة" أو "امسح آخر خطوة" من الشريط.
 - **"تراجع"** ترجّع آخر أمر، وزر **"ما فهمني"** في الشريط يحفظ الأمر اللي غلط فيه على جهازك بس، وتقدر تنسخه أو تحذفه.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).
@@ -324,7 +332,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 بعد التثبيت:
 
-1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
+1. **WINDOLIVE** يفتح لحاله أول ما يخلص التثبيت، وبعدها تلقاه على سطح المكتب وفي قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
    - **الضغط مع الكلام (Push to talk) يشتغل مع أي مفتاح:** لو عندك مفتاح Claude أو OpenRouter بس، يحوّل صوتك لنص على جهازك نفسه (Whisper، حوالي 250 ميجا ينزل مرة وحدة أول ما تتكلم، وتقدر تكتب لين يخلص). **المحادثة الحيّة اللي يرد عليك فيها بصوت تحتاج مفتاح Gemini (مجاني) أو OpenAI.** أضف مفتاح Gemini مع مفتاح Claude، وClaude يكمّل الشغل.
 2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
 3. اضغط **Ctrl+Space** مرة وتكلّم، واضغطه مرة ثانية لما تخلص. (لو تبي الطريقة القديمة: اختر Push to talk في الإعدادات، واضغط مع الاستمرار وتكلّم.) أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.

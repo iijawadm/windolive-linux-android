@@ -302,6 +302,16 @@ impl WinInput {
         if target.is_none() && keys::press_points(events, cursor).iter().any(|p| on_taskbar(p.0, p.1)) {
             return Err("taskbar_click: the taskbar's icons are not clicked by position".into());
         }
+        // Pressing a selected file once more starts renaming it, and whatever
+        // is typed next becomes its name (0.9.9 live test).
+        if target.is_none()
+            && self.held.is_empty()
+            && keys::is_one_click(events)
+            && let Some(&(x, y)) = keys::press_points(events, cursor).first()
+            && super::shell::selected_at(x.floor() as i32, y.floor() as i32)
+        {
+            return Ok("selected-already");
+        }
         // Full screen: the pointer glides where it goes, so the person sees
         // it move. Private mode keeps the exact path checked above.
         let glided;
@@ -387,10 +397,20 @@ impl Input for WinInput {
             WindowAction::MoveFiles | WindowAction::CopyFiles => {
                 return super::files::send(name, action == WindowAction::CopyFiles);
             }
+            WindowAction::ShowMoved => return super::files::show_moved(),
+            WindowAction::BluetoothOn | WindowAction::BluetoothOff => {
+                return super::radio::bluetooth(action == WindowAction::BluetoothOn);
+            }
+            WindowAction::Teach => return super::app::teach_next(name),
+            WindowAction::Lessons => return super::app::open_lessons(),
             WindowAction::EmptyBin => return super::files::empty_bin(),
             WindowAction::RecordStart | WindowAction::RecordStop => {
-                return super::record::switch(action == WindowAction::RecordStart, || self.record_keys());
+                return super::record::switch(action == WindowAction::RecordStart, |keys| self.chord(keys));
             }
+            WindowAction::HideIcons | WindowAction::ShowIcons => {
+                return super::shell::icons(action == WindowAction::ShowIcons);
+            }
+            WindowAction::SaveAs => return super::save::save_as(name, |keys| self.chord(keys)),
             _ => {}
         }
         if action.of_the_pc() {
@@ -439,11 +459,10 @@ impl Input for WinInput {
 }
 
 impl WinInput {
-    /// Win+Alt+R, once.
-    fn record_keys(&mut self) -> Result<&'static str, String> {
-        let keys = ["cmd", "option", "r"].map(String::from);
-        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.clone() });
-        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.clone() });
+    /// One shortcut, pressed once.
+    fn chord(&mut self, keys: &[&str]) -> Result<&'static str, String> {
+        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.to_string() });
+        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.to_string() });
         self.drive(&down.chain(up).collect::<Vec<_>>(), None)
     }
 

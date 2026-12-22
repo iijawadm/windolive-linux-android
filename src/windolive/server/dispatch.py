@@ -13,6 +13,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import (
+    FILE_ACTIONS,
     COORD_VERBS,
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
@@ -27,8 +28,11 @@ from ..commands import (
     quote,
 )
 from ..elements import _clean_text
-from ..fast import buttons, files
+from ..fast import buttons, files, named, speak
 from ..fast.matcher import clean
+from ..fast.matcher import match as match_fast
+from ..fast.plan import closes_as_said, finishes, longer_name, named_browser
+from ..fast.text import fold, is_arabic
 from ..instant import is_browser
 from ..picture import Picture
 from ..platforms import resolve_platform
@@ -231,11 +235,17 @@ class WireGate(SafetyGate):
 
     def _ordered_verdict(self, cmd, v):
         v = super()._ordered_verdict(cmd, v)
-        if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.asked_for:
+        if v.action == "confirm" and window_closes(cmd) and (cmd.raw in self.asked_for or self._told_to_close(cmd)):
             # "Close Chrome" is the yes. The window is asked to close as its X
             # does (never killed), so an app with unsaved work still asks.
             return Verdict("allow", "the user asked to close it", v.risk, v.decision_ms, v.backend)
         return v
+
+    def _told_to_close(self, cmd) -> bool:
+        """The model writes it, but the request itself says "close Edge"."""
+        key = getattr(self.s, "current", None)
+        task = self.s.tasks.get(key) if key else None
+        return task is not None and closes_as_said(task.title, str(cmd.args.get("text") or ""))
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -428,6 +438,12 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
+# The user means the PC's own power, not a window or an app.
+POWER_WORDS = frozenset(
+    fold(w)
+    for w in "طفي اطفي طفيه اطفئ اطفاء ايقاف التشغيل تشغيل السكون سكون نوم نومه اسبات الخروج خروج "
+    "shutdown shut restart reboot sleep hibernate sign logout log off quick".split()
+)
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
 RECOVERY_HINTS = {
@@ -463,30 +479,58 @@ RECOVERY_HINTS |= {
 RECOVERY_HINTS |= {
     "brightness": "this screen's brightness cannot be changed from Windows (an external screen). Tell the user to "
     "use the buttons on the screen itself.",
+    "brightness_same": "Windows took the new brightness but the screen still says the old one. Say that it did not "
+    "change this time. Never say that this screen does not support it.",
+    "brightness_short": "the brightness changed but stopped short of the level asked for. Say so.",
     "volume": "Windows found no sound output it can set, or the output did not take the level. Tell the user so.",
     "taskbar_click": 'taskbar icons are never clicked: they look alike. Write open "Name" for an app, '
     'window volume "50" for the sound, press win+a for quick settings, win+n for notifications.',
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
-    "files_none": "no file is selected in the folder in front. Press the file once (press #N) so it is selected, then "
+    "files_missing": "nothing in that folder has that name, and nothing was moved. Look at the folder for its exact "
+    "name, or ask the user. Never move another one.",
+    "files_choose": "several things there have that name. Write the line again with the whole name and its ending.",
+    "files_none": "no file is selected in the folder in front. If an earlier request already moved it, open the "
+    "folder it went to and look there. Press the file once (press #N) so it is selected, then "
     "write the same line again.",
     "files_look": "File Explorer did not say what is selected. Look at the screen and write the same line once more; "
     "if it fails again, tell the user so. Never drag the file instead.",
-    "files_same": "the file is in that folder already. Tell the user so.",
+    "files_same": "it was in the folder named here before this, and nothing was moved. If that is where the user wants "
+    "it, tell them it is there already. If they named another folder, write the line again with that one.",
+    "files_folder": "none of the user's folders has that name. Look for its exact name, or ask the user which folder. "
+    "Never put the file somewhere else instead.",
     "files_failed": "Windows did not move it: it may be open in a program, large or protected. Look at the folder "
     "before you say anything about it, and never drag it instead.",
-    "files_place": "files go to Desktop, Downloads, Documents, Pictures, Music or Videos with this line.",
+    "files_place": "that is no folder's name. Write one of the user's folders: Desktop, Downloads, Documents, Pictures, "
+    'Music, Videos, one inside them ("Desktop/NAME"), or "Files/NAME" for a folder of that name wherever it is.',
+    "radio_none": "this PC has no Bluetooth that Windows can switch. Tell the user so.",
+    "radio": "Windows did not switch Bluetooth. Tell the user so.",
     "bin": "Windows did not empty the Recycle Bin. Tell the user so.",
     "recording_unseen": "the recording shortcut was pressed once and is not pressed again: a second press takes it "
     "back. Look for the recording box on the screen and say what you see. Windows records an app, not the desktop.",
-    "recording_none": "nothing is being recorded now. Tell the user so.",
+    "recording_pick": "Windows' recorder is open and waits for the user: say with say that they mark the part of the "
+    "screen to record and press Start, then stop. Press nothing yourself.",
+    "icons": "Windows did not change the desktop icons. Tell the user so.",
+    "save_app": "this program's Save as is not known. Bring the document to the front if it is not, else save it "
+    "through the program's own menu, one step at a time, looking after each.",
+    "save_exists": "a file with that name is there already and was not replaced. Tell the user with say, and ask for "
+    "another name.",
+    "save_unseen": "the program did not open its Save as window. Look at the screen for what is in the way.",
+    "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
+    "user answers that. Never say it was saved.",
+    "field_no_text": "this field does not take text that way. Press it once, then write a plain type line.",
+    "recording_none": "nothing is being recorded now, so nothing was stopped. Tell the user so.",
+    "recording_other": "Windows' Snipping Tool is open, and only its own Stop button ends its recording. Tell the user "
+    "so. Never say that it was stopped.",
+    "recording_failed": "the recording did not work and there is no video. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
-    "taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_none", "files_look", "files_same", "files_failed", "files_place", "bin", "recording_unseen", "recording_none",
+    "taskbar_click", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
+    "files_missing", "files_choose", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
+    "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
@@ -515,7 +559,7 @@ def client_reason(error: str) -> str:
     """A refusal for the planner: its code, and for a lookup the names the
     client found (app, window and profile names: untrusted text, one line)."""
     code = error.split(":")[0].strip()
-    if code not in CHOICE_ERRORS + NOT_FOUND_ERRORS:
+    if code not in CHOICE_ERRORS + NOT_FOUND_ERRORS and not code.startswith("files_"):
         return code
     return " ".join("".join(c if c.isprintable() else " " for c in error).split())[:500]
 
@@ -540,8 +584,11 @@ class SessionBrain(Brain):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.refusals: list[Command] = []  # every refused line, for the report of the job
+        self._owed: tuple[str, str] | None = None  # (action, what happened) of a refused step the task is about
+        self._did: list[Command] = []  # what this turn ran, and it worked
         self._just_ran = ""  # the last line that worked, see _ran_already
         self._again = 0
+        self._told_type_into = False
         self._planned = False  # a model writes the lines
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
@@ -713,6 +760,8 @@ class SessionBrain(Brain):
             _, _, reason = (self.confirmed[-1] if self.confirmed else "").rpartition(" (denied: ")
             self.refused = (cmd, str(error or ""), "" if error else reason)
             self.refusals.append(cmd)
+            if (action := self._settles(cmd)) and not str(error).startswith("files_same"):
+                self._owed = (action, f"{cmd.raw} did not run ({client_reason(str(error or 'not allowed'))})")
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
@@ -734,12 +783,42 @@ class SessionBrain(Brain):
             if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
                 s.last_picture = (s.clock.now(),)
             self._recoveries = 0
+            self._did.append(cmd)
+            if self._owed is not None and self._makes_up_for(cmd, self._owed[0]):
+                self._owed = None
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    @staticmethod
+    def _settles(cmd) -> str:
+        """The action of a line whose result is what a task is about: when it
+        fails, nothing else on the screen shows that."""
+        action = cmd.args.get("action") if cmd.verb == "window" else ""
+        return action if action in (*FILE_ACTIONS, "save_as", "record_start", "record_stop") else ""
+
+    def _makes_up_for(self, cmd, action) -> bool:
+        """May this line, which worked, have done what the refused one did not?"""
+        if self._settles(cmd):
+            return self._settles(cmd) == action
+        if action in FILE_ACTIONS:
+            return cmd.verb == "press" and {"control", "v"} <= set(cmd.args["keys"])
+        return action == "save_as" and cmd.verb in ("press", "el_press", "click")
+
+    def _owes(self):
+        return self._owed[1] if self._owed is not None and self.on_windows() else None
+
+    def _finished_by(self):
+        did, self._did = self._did, []
+        if not did or did[-1].verb != "window" or self._owed is not None or not self._planned or not self.on_windows():
+            return None
+        if not finishes(self.task, did[-1].args["action"]):
+            return None
+        ar = any(is_arabic(w) for w in self.task.split())
+        return f"{'تم' if ar else 'Done:'} {speak.step(did[-1], ar)}"
 
     def on_windows(self) -> bool:
         """The user's own PC, not a session bound to one app."""
@@ -778,6 +857,16 @@ class SessionBrain(Brain):
         words = clean(self.task).folded
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
+            if keys == {"cmd", "x"} and not POWER_WORDS & set(words):
+                return (
+                    "a letter in that menu can shut the PC down or put it to sleep, and the user did not ask for that. "
+                    "Do it another way; if it is not clear what the user wants, ask with say"
+                )
+            if keys == {"cmd", "shift", "r"}:
+                return (
+                    "that only opens a tool where the user has to mark an area and press Start. Write window "
+                    "record_start: it records the whole screen by itself, and window record_stop ends it"
+                )
             if keys == {"cmd", "option", "r"}:
                 return (
                     "it is a switch: a second press stops the recording. Write window record_start to begin, or "
@@ -788,12 +877,65 @@ class SessionBrain(Brain):
                     "the user wants the picture that was taken already, not a new one. It is on the clipboard: open the "
                     "app it goes to, press its message box, then press ctrl+v and look that the picture is there"
                 )
+        if cmd.verb == "open":
+            name = str(cmd.args["text"])
+            if (whole := longer_name(words, name)) is not None:
+                return f'the user said {whole}, which is another program than {name}. Write the line with "{whole}"'
+            if files.in_store(words) and "store" not in name.lower():
+                return (
+                    'the user asked for it in the Microsoft Store. Write open "Microsoft Store search NAME" with the '
+                    "app's name: it opens the Store on that search"
+                )
+            if re.match(r"https?://", name) and (browser := named_browser(words)):
+                return (
+                    f"a plain link opens in the default browser, and the user said {browser}. Write "
+                    f'open "{browser} search WORDS" to look something up, or open "{browser} link https://..." for a page'
+                )
+            if files.is_browser(name) and not files.about_the_web(words):
+                return (
+                    "the user did not ask for a browser, and an empty one shows nothing. For a web page write open "
+                    '"https://..."; for a setting or an app, open it by its own name; else ask the user with say'
+                )
+        if (
+            cmd.verb == "type"
+            and "\n" in cmd.args["text"].strip()
+            and not self._told_type_into
+            and self.elements is not None
+            and (table := self.elements.latest) is not None
+            and (pages := [n for n, e in table.elements.items() if e.get("role") == "document"])
+        ):
+            self._told_type_into = True
+            return (
+                f"text of several lines is written into its document or field by number, all at once: type #{pages[0]} "
+                '"..." if that is the one. Only if it is refused, write the plain type line'
+            )
+        if cmd.verb == "window" and (whole := longer_name(words, str(cmd.args.get("text") or ""))) is not None:
+            return f'the user said {whole}, which is another program. Write the line with "{whole}"'
+        if cmd.verb == "window" and cmd.args.get("action") in FILE_ACTIONS:
+            if (put := named.moves(clean(self.task))) is not None:
+                what, _, to = put[1].rpartition(" > ")
+                line = str(cmd.args["text"])
+                if what and " > " not in line:
+                    # Whatever is selected may be something else.
+                    return (
+                        f'the user named what to move. Write window {put[0]} "{put[1]}", with its exact '
+                        "name as you see it there: that one is moved, and nothing else"
+                    )
+                if not named.same_folder(to, line.rpartition(" > ")[2]):
+                    # Moved to where it was already, and called done (0.9.9).
+                    return f'the user said where it goes: "{to}". Write that folder in the line'
         if cmd.verb == "drag" and files.moves_files(words) and not {"اسحب", "drag"} & set(words):
             return (
                 "a drag drops a file wherever it lands. Select the file with one press, then write window move_files "
                 '"Desktop" or window copy_files "Desktop" (Downloads, Documents, Pictures, Music and Videos too)'
             )
         el = command_element(cmd) if cmd.verb == "el_press" else None
+        if (radio := files.bluetooth(words)) is not None and cmd.verb in ("el_press", "click", "double"):
+            # A switch pressed again goes back: it went on, off and on (0.9.9).
+            return f"a second press of a switch turns it back. Write window {radio[0]}: it reads what it is first"
+        if cmd.verb == "window" and cmd.args.get("action") == "volume" and str(cmd.args["text"]) == "0":
+            if (m := match_fast(self.task)[0]) is not None and m.lines == ("window mute",):
+                return "the user asked to mute, and at zero the old level is lost. Write window mute"
         if el and el.get("role") == "button" and buttons.wrong(words, element_names(el)):
             table = self.elements.latest if self.elements is not None else None
             names = {n: element_names(e) for n, e in table.elements.items()} if table is not None else {}

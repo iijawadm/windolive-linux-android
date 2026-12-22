@@ -310,29 +310,153 @@ pub fn file_search(target: &str) -> Option<(Option<KnownFolder>, &str)> {
     (!words.is_empty() && words.chars().count() <= 200 && !words.chars().any(char::is_control)).then_some((at, words))
 }
 
-/// `Desktop new folder Trip`: where, and the new folder's name. None when
-/// `target` is about something else; an error when Windows takes no such name.
-pub fn new_folder(target: &str) -> Option<Result<(KnownFolder, &str), String>> {
-    let (place, name) = target.split_once(" new folder ")?;
-    let at = folder(&normalize(place))?;
+/// A folder of the user's: `Desktop`, `Desktop/Trip/Photos` (inside one of
+/// the known ones), or `Files/Trip` for one of that name in any of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// None: in whichever known folder it is.
+    pub root: Option<KnownFolder>,
+    /// The folders on the way, as they were written.
+    pub inside: Vec<String>,
+}
+
+impl From<KnownFolder> for Place {
+    fn from(f: KnownFolder) -> Place {
+        Place {
+            root: Some(f),
+            inside: Vec::new(),
+        }
+    }
+}
+
+/// The folder `target` names. The words may be apart by a space as well
+/// ("Desktop Trip"). Never a path: `..`, drives and backslashes are refused.
+pub fn place(target: &str) -> Result<Place, String> {
+    let mut parts: Vec<&str> = target.trim().trim_end_matches('/').split('/').map(str::trim).collect();
+    let first = parts[0];
+    let mut root = folder(&normalize(first));
+    if root.is_some() || normalize(first) == "files" {
+        parts.remove(0);
+    } else if let Some((f, rest)) = after_known(first) {
+        root = Some(f);
+        parts[0] = rest;
+    }
+    if (root.is_none() && parts.is_empty()) || parts.len() > 8 || !parts.iter().all(|p| takes_name(p)) {
+        return Err(
+            "files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos, or to a \
+                    folder in one of them: \"Desktop/Trip\""
+                .into(),
+        );
+    }
+    Ok(Place {
+        root,
+        inside: parts.into_iter().map(String::from).collect(),
+    })
+}
+
+/// `Desktop Trip`: the known folder, and the rest as it was written.
+fn after_known(name: &str) -> Option<(KnownFolder, &str)> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    (1..words.len().min(4)).rev().find_map(|n| {
+        let f = folder(&normalize(&words[..n].join(" ")))?;
+        let at = words[n].as_ptr() as usize - name.as_ptr() as usize;
+        Some((f, name[at..].trim_end()))
+    })
+}
+
+/// Does `open target` name something inside the user's folders?
+pub fn inside_folder(target: &str) -> bool {
+    target.split_once('/').is_some_and(|(first, rest)| {
+        let first = normalize(first);
+        !rest.trim().is_empty() && (first == "files" || folder(&first).is_some())
+    })
+}
+
+/// A document that opens in its own program. Programs, scripts, shortcuts
+/// and everything unknown are not opened by their file.
+pub fn is_document(name: &str) -> bool {
+    const KINDS: [&str; 38] = [
+        "doc", "docx", "odt", "rtf", "txt", "md", "pdf", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub",
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff", "psd", "ai", "mp4", "mov", "mkv", "avi",
+        "webm", "wmv", "mp3", "wav", "m4a", "flac", "ogg", "zip",
+    ];
+    name.rsplit_once('.')
+        .is_some_and(|(_, ending)| KINDS.contains(&ending.trim().to_ascii_lowercase().as_str()))
+}
+
+/// `Desktop new folder Trip`, `Desktop/Work new folder Trip`: where, and the
+/// new folder's name. None when `target` is about something else; an error
+/// when Windows takes no such name.
+pub fn new_folder(target: &str) -> Option<Result<(Place, &str), String>> {
+    let (at, name) = target.split_once(" new folder ")?;
+    if folder(&normalize(at)).is_none() && !inside_folder(at) {
+        return None;
+    }
     let name = name.trim();
+    Some(place(at).and_then(|at| {
+        if takes_name(name) {
+            Ok((at, name))
+        } else {
+            Err(format!("folder_name: Windows takes no folder named {name:?}"))
+        }
+    }))
+}
+
+/// Does Windows take a file or folder with this name?
+fn takes_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.as_bytes()[3].is_ascii_digit());
-    let bad = name.is_empty()
+    !(name.is_empty()
         || name.chars().count() > 100
         || name.ends_with('.')
         || device
         || name
             .chars()
-            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c));
-    Some(if bad {
-        Err(format!("folder_name: Windows takes no folder named {name:?}"))
-    } else {
+            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c)))
+}
+
+/// `Desktop/Report` of `window save_as`: where, and the file's name.
+pub fn save_name(target: &str) -> Result<(Place, &str), String> {
+    let (at, name) = target.rsplit_once('/').ok_or("bad_command: a folder and a name")?;
+    let at = place(at)?;
+    let name = name.trim();
+    if takes_name(name) {
         Ok((at, name))
-    })
+    } else {
+        Err(format!("folder_name: Windows takes no file named {name:?}"))
+    }
+}
+
+/// The shortcut that opens "Save as" in a program that is known to have one.
+/// In any other the same keys may do something else: None.
+pub fn save_keys(exe: &str) -> Option<&'static [&'static str]> {
+    match exe.to_ascii_lowercase().trim_end_matches(".exe") {
+        "winword" | "excel" | "powerpnt" | "mspaint" => Some(&["f12"]),
+        "notepad" => Some(&["control", "shift", "s"]),
+        "notepad++" => Some(&["control", "option", "s"]),
+        _ => None,
+    }
+}
+
+/// A program for writing, where Return on its page is a new line and never
+/// sends: the only kind `type #N` may write into with keys (`win/ax.rs`).
+pub fn writes(exe: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    matches!(exe.trim_end_matches(".exe"), "winword" | "wordpad" | "notepad")
+}
+
+/// `Microsoft Store search WhatsApp`: what to look for in the Store.
+pub fn store_search(target: &str) -> Option<String> {
+    let (place, words) = target.split_once(" search ")?;
+    let words = words.trim();
+    let ok = ["microsoft store", "store"].contains(&normalize(place).as_str())
+        && !words.is_empty()
+        && words.chars().count() <= 100
+        && !words.chars().any(char::is_control);
+    ok.then(|| format!("ms-windows-store://search/?query={}", encode(words)))
 }
 
 /// Do `events` press Ctrl+Z or Ctrl+Y? In File Explorer that takes back (or
@@ -358,18 +482,19 @@ pub fn undoes(events: &[PlannedEvent], held: &[String]) -> bool {
 /// File Explorer's own link for a search in `path`. Everything but letters
 /// and digits is encoded, so the words can add nothing to the link.
 pub fn search_link(path: &str, words: &str) -> String {
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| {
-                if b.is_ascii_alphanumeric() {
-                    (b as char).to_string()
-                } else {
-                    format!("%{b:02X}")
-                }
-            })
-            .collect()
-    };
-    format!("search-ms:query={}&crumb=location:{}", enc(words), enc(path))
+    format!("search-ms:query={}&crumb=location:{}", encode(words), encode(path))
+}
+
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// The known folder `name` (normalized) means.
@@ -662,6 +787,48 @@ pub fn split_profile(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// `Edge search WORDS`, `Chrome profile Work search WORDS`: the browser (with
+/// its profile) and the words to look up. None when it names no browser.
+pub fn browser_search(target: &str) -> Option<(&str, &str)> {
+    let (head, words) = target.split_once(" search ")?;
+    let (name, _) = split_profile(head);
+    let words = words.trim();
+    ((is_any_browser(name) || browser_named(name).is_some()) && !words.is_empty()).then_some((head.trim(), words))
+}
+
+/// `Edge search WORDS`, `Edge link https://...`: the browser and the page.
+pub fn browser_page(target: &str) -> Option<Result<(&str, String), String>> {
+    if let Some((head, words)) = browser_search(target) {
+        return Some(Ok((head, web_search_link(words))));
+    }
+    let (head, url) = target.split_once(" link ")?;
+    let (name, _) = split_profile(head);
+    if !(is_any_browser(name) || browser_named(name).is_some()) {
+        return None;
+    }
+    let url = url.trim();
+    let web = url.to_lowercase();
+    Some(match link(url) {
+        Some(Ok(_)) if web.starts_with("https://") || web.starts_with("http://") => Ok((head.trim(), url.to_string())),
+        Some(Err(e)) => Err(e),
+        _ => Err("bad_command: a browser opens https links only".into()),
+    })
+}
+
+/// The web search for `words`. Every byte but plain letters and digits is
+/// encoded, so nothing in it can end the link or start another argument.
+pub fn web_search_link(words: &str) -> String {
+    let mut url = "https://www.google.com/search?q=".to_string();
+    for b in words.bytes() {
+        match b {
+            b if b.is_ascii_alphanumeric() => url.push(b as char),
+            b' ' => url.push('+'),
+            b => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
+}
+
 /// Programs that are web browsers, by their file name.
 const BROWSER_EXES: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen"];
 
@@ -792,10 +959,23 @@ pub enum WindowAction {
     /// The selected files, to one of the user's folders.
     MoveFiles,
     CopyFiles,
+    /// Where the last files that were moved or copied are now.
+    ShowMoved,
     EmptyBin,
     /// The screen, as a video.
     RecordStart,
     RecordStop,
+    /// The icons on the desktop.
+    HideIcons,
+    ShowIcons,
+    /// The document in front, under a name in one of the user's folders.
+    SaveAs,
+    BluetoothOn,
+    BluetoothOff,
+    /// Teach mode: the app watches a job the person does.
+    Teach,
+    /// The app's own page of what it was taught.
+    Lessons,
 }
 
 impl WindowAction {
@@ -826,6 +1006,14 @@ impl WindowAction {
             "empty_bin" => WindowAction::EmptyBin,
             "record_start" => WindowAction::RecordStart,
             "record_stop" => WindowAction::RecordStop,
+            "hide_icons" => WindowAction::HideIcons,
+            "show_icons" => WindowAction::ShowIcons,
+            "save_as" => WindowAction::SaveAs,
+            "bluetooth_on" => WindowAction::BluetoothOn,
+            "bluetooth_off" => WindowAction::BluetoothOff,
+            "teach" => WindowAction::Teach,
+            "lessons" => WindowAction::Lessons,
+            "show_moved" => WindowAction::ShowMoved,
             _ => return None,
         })
     }
@@ -857,6 +1045,13 @@ pub struct OpenWindow {
 /// reach anything else.
 pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> Result<usize, String> {
     let missing = || format!("window_not_found: no open window named {name:?}");
+    // `#2`: the second window, counted from the one in front.
+    if let Some(n) = name.trim().strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+        return n
+            .checked_sub(1)
+            .filter(|i| *i < windows.len())
+            .ok_or_else(|| format!("window_not_found: {} windows are open, not {n}", windows.len()));
+    }
     if name.trim().is_empty() && action.sorts() {
         return windows
             .iter()
@@ -926,6 +1121,15 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
         [one] => Ok(one),
         // The topmost is the one on screen; closing is not undone, so ask.
         [first, ..] if action != WindowAction::Close => Ok(first),
+        // The same folder open twice: nothing tells them apart, so a question
+        // could not be answered, and closing one loses nothing.
+        [first, ..]
+            if hits
+                .iter()
+                .all(|i| windows[*i].folder && windows[*i].title == windows[first].title) =>
+        {
+            Ok(first)
+        }
         _ => {
             let exact: Vec<usize> = hits
                 .iter()
@@ -1221,6 +1425,62 @@ mod tests {
     }
 
     #[test]
+    fn a_search_in_a_named_browser() {
+        assert_eq!(
+            browser_search("Edge search الطقس في الرياض"),
+            Some(("Edge", "الطقس في الرياض"))
+        );
+        assert_eq!(
+            browser_search("Chrome profile Work search a search engine"),
+            Some(("Chrome profile Work", "a search engine"))
+        );
+        assert_eq!(browser_search("browser search cats"), Some(("browser", "cats")));
+        for other in [
+            "Downloads search CV",
+            "Microsoft Store search WhatsApp",
+            "Edge",
+            "Edge search  ",
+        ] {
+            assert_eq!(browser_search(other), None, "{other}");
+        }
+        assert_eq!(
+            browser_page("Edge link https://example.com/a?b=c"),
+            Some(Ok(("Edge", "https://example.com/a?b=c".into())))
+        );
+        for bad in [
+            "Edge link file:///C:/a",
+            "Edge link --kiosk",
+            "Edge link https://a b",
+            "Edge link https://a\" --x",
+            "Edge link mailto:someone",
+        ] {
+            assert!(browser_page(bad).is_some_and(|r| r.is_err()), "{bad}");
+        }
+        assert_eq!(browser_page("Notepad link https://example.com"), None);
+        assert_eq!(
+            web_search_link("a b\" --x&y=ط"),
+            "https://www.google.com/search?q=a+b%22+%2D%2Dx%26y%3D%D8%B7"
+        );
+    }
+
+    #[test]
+    fn a_window_by_its_place() {
+        let w = |t: &str| OpenWindow {
+            exe: "a.exe".into(),
+            title: t.into(),
+            folder: false,
+            minimized: false,
+        };
+        let open = [w("one"), w("two"), w("three")];
+        assert_eq!(find_window("#2", WindowAction::Front, &open), Ok(1));
+        assert_eq!(find_window("#3", WindowAction::Front, &open), Ok(2));
+        for bad in ["#4", "#0"] {
+            let e = find_window(bad, WindowAction::Front, &open).unwrap_err();
+            assert!(e.starts_with("window_not_found"), "{e}");
+        }
+    }
+
+    #[test]
     fn profile_requests_and_default_browsers() {
         assert_eq!(split_profile("Chrome profile Mustafa"), ("Chrome", Some("Mustafa")));
         assert_eq!(split_profile("browser profile ?"), ("browser", Some("?")));
@@ -1303,17 +1563,76 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_the_user_made_is_a_place_too() {
+        let at = |root, inside: &[&str]| {
+            Ok(Place {
+                root,
+                inside: inside.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        let desktop = Some(KnownFolder::Desktop);
+        assert_eq!(place("Desktop"), at(desktop, &[]));
+        assert_eq!(place("سطح المكتب"), at(desktop, &[]));
+        assert_eq!(place("Desktop/أعمال سطح المكتب"), at(desktop, &["أعمال سطح المكتب"]));
+        assert_eq!(place("Desktop أعمال سطح المكتب"), at(desktop, &["أعمال سطح المكتب"]));
+        assert_eq!(place("Desktop/Trip/Photos"), at(desktop, &["Trip", "Photos"]));
+        assert_eq!(place("Files/Trip"), at(None, &["Trip"]));
+        assert_eq!(place("Trip"), at(None, &["Trip"]));
+        for bad in [
+            "",
+            "files",
+            "Desktop/..",
+            "Desktop/../x",
+            "C:/Windows",
+            "Desktop/a\\b",
+            "../x",
+            "Desktop//x",
+        ] {
+            assert!(place(bad).unwrap_err().starts_with("files_place"), "{bad}");
+        }
+        assert!(inside_folder("Desktop/Trip") && inside_folder("Files/Trip"));
+        assert!(!inside_folder("google.com/maps") && !inside_folder("Desktop") && !inside_folder("Desktop/"));
+        assert_eq!(
+            new_folder("Desktop/Work new folder Trip"),
+            Some(Ok((place("Desktop/Work").unwrap(), "Trip")))
+        );
+        assert_eq!(
+            save_name("Desktop/Work/Report"),
+            Ok((place("Desktop/Work").unwrap(), "Report"))
+        );
+        assert!(is_document("a.DOCX") && is_document("x y.pdf"));
+        for no in ["a.exe", "a.lnk", "a.bat", "a.docm", "a.js", "a", "a.pdf.scr", "a.url"] {
+            assert!(!is_document(no), "{no}");
+        }
+    }
+
+    #[test]
     fn a_new_folder_has_a_known_place_and_a_name_windows_takes() {
         assert_eq!(
             new_folder("Desktop new folder تجربة"),
-            Some(Ok((KnownFolder::Desktop, "تجربة")))
+            Some(Ok((KnownFolder::Desktop.into(), "تجربة")))
         );
         assert_eq!(
             new_folder("Downloads new folder Trip 2026"),
-            Some(Ok((KnownFolder::Downloads, "Trip 2026")))
+            Some(Ok((KnownFolder::Downloads.into(), "Trip 2026")))
         );
         assert_eq!(new_folder("Downloads"), None);
         assert_eq!(new_folder("Chrome new folder x"), None, "not a folder of the user's");
+        assert_eq!(
+            save_name("Desktop/قصيدة الطالب"),
+            Ok((KnownFolder::Desktop.into(), "قصيدة الطالب"))
+        );
+        assert!(save_name("Desktop/a/").unwrap_err().starts_with("folder_name"));
+        assert!(save_name("../a").unwrap_err().starts_with("files_place"));
+        assert_eq!(save_keys("WINWORD.EXE"), Some(&["f12"][..]));
+        assert_eq!(save_keys("chrome.exe"), None);
+        assert!(writes("WINWORD.EXE") && writes("notepad.exe"));
+        assert!(!writes("chrome.exe") && !writes("notepad++.exe") && !writes("slack.exe"));
+        assert_eq!(
+            store_search("Microsoft Store search Claude AI").as_deref(),
+            Some("ms-windows-store://search/?query=Claude%20AI")
+        );
+        assert_eq!(store_search("Downloads search x"), None);
         for bad in [r"..\x", "a/b", "c:x", "con", "LPT1.txt", "x.", "a\u{202e}b", ".."] {
             let line = format!("Desktop new folder {bad}");
             let r = new_folder(&line);
@@ -1348,6 +1667,14 @@ mod tests {
             Err("choose_window: Gmail - Google Chrome | YouTube - Google Chrome".into())
         );
         assert_eq!(find_window("YouTube - Google Chrome", Close, &w), Ok(1));
+        // One folder open twice is no choice; two documents with one name are.
+        let mut twice = vec![win("notepad.exe", "Trip - Notepad"); 2];
+        twice.iter_mut().for_each(|w| w.folder = false);
+        assert!(find_window("Trip", Close, &twice).is_err());
+        twice.iter_mut().for_each(|w| w.folder = true);
+        assert_eq!(find_window("Trip", Close, &twice), Ok(0));
+        twice[1].title = "Trip 2 - File Explorer".into();
+        assert!(find_window("Trip", Close, &twice).is_err());
         assert_eq!(find_window("chrome", Maximize, &w), Ok(0), "the one on top");
         let mut m = w.clone();
         m[0].minimized = true;

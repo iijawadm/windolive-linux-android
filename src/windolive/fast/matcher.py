@@ -160,6 +160,10 @@ _NOUNS = {
         "خذ": "اخذ التقاط",
         "رتب": "ترتيب فرز",
         "انشئ": "انشاء",
+        "سجل": "تسجيل",
+        "انقل": "نقل",
+        "انسخ": "نسخ",
+        "احفظ": "حفظ",
     }.items()
     for noun in nouns.split()
 }
@@ -433,8 +437,8 @@ def _bare(words: list[str]) -> list[str]:
     words = ["مجلد" if stem(w) == "فولدر" else w for w in words]
     while words and words[0] in catalog.OPEN_LINKS:
         words = words[1:]
-    if len(words) > 1 and stem(words[0]) == "متصفح" and stem(words[1]) in ("كروم", "ايدج", "فايرفوكس"):
-        words = words[1:]  # "متصفح كروم"
+    if len(words) > 1 and stem(words[0]) == "متصفح" and stem(words[-1]) in ("كروم", "ايدج", "فايرفوكس"):
+        words = words[1:]  # "متصفح كروم", "متصفح جوجل كروم"
     return words
 
 

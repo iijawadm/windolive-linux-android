@@ -13,7 +13,9 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use windolive_client_core::backend::{Accessibility, AxAction};
+use std::path::Path;
+
+use windolive_client_core::backend::{Accessibility, AxAction, TYPE_KEYS};
 use windolive_client_core::privacy::{AxNode, TargetBinding};
 use windolive_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -30,6 +32,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::BSTR;
 
 use super::probe;
+use crate::launch;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -76,7 +79,41 @@ pub struct WinAx {
     last: Vec<UiaElement>,
 }
 
+/// Typed one key at a time, more would outlast the brain's wait.
+const TYPE_MOST: usize = 1000;
+
 impl WinAx {
+    /// The keyboard goes to a page or text box of `target`.
+    fn page_has_focus(&self, target: TargetBinding) -> bool {
+        // SAFETY: reads of the focused element, which may be gone (an error).
+        unsafe {
+            self.uia.GetFocusedElement().is_ok_and(|f| {
+                f.CurrentProcessId().is_ok_and(|p| p as u32 == target.pid)
+                    && f.CurrentControlType()
+                        .is_ok_and(|t| matches!(uia::role(t.0), "document" | "field"))
+            })
+        }
+    }
+
+    /// The answer to an insert into a word processor's page that takes text
+    /// from the keyboard only: the session types it, once the page has the
+    /// keyboard focus. Nothing was changed.
+    fn by_keys(&self, live: &IUIAutomationElement, target: TargetBinding, action: &AxAction) -> String {
+        if matches!(action, AxAction::Insert(t) if t.chars().count() > TYPE_MOST) {
+            return format!("field_no_text: at most {TYPE_MOST} characters at a time here");
+        }
+        // SAFETY: a live element of the bound target. Word may refuse the
+        // focus its page already has.
+        unsafe {
+            let _ = live.SetFocus();
+        }
+        if self.page_has_focus(target) {
+            TYPE_KEYS.into()
+        } else {
+            "field_no_text: the page does not have the keyboard focus".into()
+        }
+    }
+
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
@@ -259,6 +296,16 @@ impl Accessibility for WinAx {
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
         let mut e = found;
         e.patterns = Self::patterns(&live);
+        // Word's page: its text cannot be set, and it may refuse the focus it
+        // already has.
+        let page = !self.background
+            && !e.is_password
+            && uia::role(e.control_type) == "document"
+            && probe::image_path(target.pid).is_some_and(|p| {
+                Path::new(&p)
+                    .file_name()
+                    .is_some_and(|n| launch::writes(&n.to_string_lossy()))
+            });
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
         let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
@@ -270,6 +317,9 @@ impl Accessibility for WinAx {
                 if let Some(p) = &p
                     && p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true)
                 {
+                    if page {
+                        return Err(self.by_keys(&live, target, action));
+                    }
                     return Err("bad_command: the field is read-only".into());
                 }
                 p.and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string())
@@ -277,9 +327,12 @@ impl Accessibility for WinAx {
         } else {
             None
         };
-        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        let act = match uia::plan_act(&e, action, current.as_deref(), self.background) {
+            Err(_) if page && matches!(action, AxAction::Insert(_)) => return Err(self.by_keys(&live, target, action)),
+            act => act?,
+        };
         // SAFETY: pattern calls on a live element of the bound target.
-        unsafe {
+        let done = unsafe {
             match &act {
                 UiaAct::Invoke => live
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -301,8 +354,19 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
+        };
+        if done.is_err() && page {
+            match &act {
+                UiaAct::SetValue(_) => return Err(self.by_keys(&live, target, action)),
+                UiaAct::Focus if self.page_has_focus(target) => return Ok(act.via()),
+                _ => {}
+            }
         }
-        .map_err(err("act"))?;
+        done.map_err(|e| match &act {
+            // Word's page has a value and does not let it be set.
+            UiaAct::SetValue(_) => format!("field_no_text: this field takes typed text only ({:#010x})", e.code().0),
+            _ => err("act")(e),
+        })?;
         Ok(act.via())
     }
 }

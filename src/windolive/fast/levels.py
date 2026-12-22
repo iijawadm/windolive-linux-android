@@ -119,6 +119,10 @@ def _amount(rest: list[str]) -> int | None:
     return n if n is not None and 0 <= n <= 100 else None
 
 
+def about_word(word: str) -> bool:
+    return word in _SOUND or word in _BRIGHT
+
+
 def label(what: str, said: str) -> str:
     name = NAMES[what][0]
     if said.startswith(("+", "-")):
@@ -141,4 +145,4 @@ def about(lines) -> str | None:
     return None
 
 
-__all__ = ["about", "label", "level"]
+__all__ = ["about", "about_word", "label", "level"]

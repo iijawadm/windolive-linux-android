@@ -119,11 +119,25 @@ OPEN_STARTING = (
 # Asked for one more look when done came with lines whose result nobody saw.
 LOOK_BEFORE_DONE = (
     "You wrote done in the same reply as an action, before seeing its result. This screenshot shows the result. "
-    "If the task is complete, reply with done alone; if not, correct it."
+    "Find on it the thing that proves the task is complete. You see it: reply with done alone, naming it. You do not "
+    "see it: it did not happen, so correct it, or say with say what is not there. Never write done on a guess."
 )
 # Lines that can miss: the click lands beside its target, the text goes to
 # another field. `open` and `window` are checked by the client itself.
 CAN_MISS = frozenset({"click", "double", "drag", "type", "el_press", "el_type", "el_focus"})
+LOOKS = 2  # after lines that can miss; a shortcut gets one look
+# Shortcuts whose effect a screenshot does not show, or that cannot fail.
+SHOWS_NOTHING = frozenset({"printscreen", "volumeup", "volumedown", "mute", "playpause", "nexttrack", "prevtrack"})
+
+
+def nobody_saw(cmd: Command) -> bool:
+    """A line that may have done nothing, or something else, without anyone
+    knowing: the client posts it and cannot tell what the app made of it."""
+    if cmd.verb == "press":
+        keys = set(cmd.args["keys"])
+        return keys != {"cmd"} and not keys & SHOWS_NOTHING
+    return cmd.verb in CAN_MISS
+
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -371,6 +385,9 @@ class RunResult:
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
+    # status "done", but the last steps ran after the last look: nobody has
+    # seen their result, and nobody may call it a success.
+    unseen: bool = False
     # status "error": the provider's name ("openai:gpt-6-luna") when the model
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
@@ -557,6 +574,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._turn_unseen: set[str] = set()  # this turn's verbs whose result nobody has seen
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1378,6 +1396,8 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        if nobody_saw(cmd):
+            self._turn_unseen.add(cmd.verb)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -2393,6 +2413,16 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def _owes(self) -> str | None:
+        """A step the task is about that Windows refused, and nothing did
+        since: then done is not true, whatever the model says."""
+        return None
+
+    def _finished_by(self) -> str | None:
+        """What was done, when the lines of this turn did the whole task and
+        the client checked the result itself: no model has to look again."""
+        return None
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2462,6 +2492,7 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
+        told_owed = False  # done was refused once because a step had failed
         looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
@@ -2506,6 +2537,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
+            self._turn_unseen = set()
             self._turn_actions, self._repeat_blocked = [], []
             self._told_enough |= self._told_now
             changes0 = getattr(self.ring, "changes", None)
@@ -2618,17 +2650,33 @@ class Brain:
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
+            if self._done_summary is None and not self.cfg.dry_run and (did := self._finished_by()) is not None:
+                self._log("done_check", ok=True, reason="the client checked the only step")
+                result.status, result.summary = "done", did
+                break
+            if self._done_summary is not None and not self.cfg.dry_run and (owed := self._owes()) is not None:
+                self._log("done_check", ok=False, reason="done after its step failed")
+                if told_owed or turn >= self.cfg.max_turns:
+                    result.status, result.summary = "unverified", ""
+                    result.error = f"model said done after {owed}"
+                    break
+                told_owed = True
+                self.feedback.append(
+                    f"You wrote done, but {owed}, so what the user asked for did not happen. Do it another way, or "
+                    "say with say, in the user's language, that it did not work and why. Never say it is done."
+                )
+                self._done_summary = None
+                continue
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (
-                    looked < 2
-                    and self.cfg.verify_done
+                blind = (
+                    self.cfg.verify_done
                     and not self.cfg.dry_run
-                    and self._turn_verbs & CAN_MISS
-                    and turn < self.cfg.max_turns
+                    and bool(self._turn_unseen)
                     and getattr(self.decider, "name", "") == "local"
-                ):
+                )
+                if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
                     looked += 1
@@ -2690,6 +2738,7 @@ class Brain:
                     )
                     break
                 result.status, result.summary = "done", summary
+                result.unseen = blind
                 break
             # Let the screen react before the next observation.
             await self._settle()

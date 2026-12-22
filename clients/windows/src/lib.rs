@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod keys;
 pub mod launch;
+pub mod lessons;
 pub mod marks;
 pub mod missed;
 pub mod names;

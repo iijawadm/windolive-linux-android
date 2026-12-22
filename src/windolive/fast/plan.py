@@ -23,14 +23,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
-from ..commands import parse_line, quote
-from . import catalog, files, levels, numbers, undo
+from ..commands import MAX_WAIT_MS, parse_line, quote
+from . import catalog, files, levels, named, numbers, undo
 from .matcher import (
     Match,
     Words,
     _name_key,
     _site_at,
     clean,
+    find_app,
     guarded,
     key_of,
     split,
@@ -43,6 +44,7 @@ MAX_NAME_WORDS = 3
 NUMBERS = "numbers show"
 NO_NUMBERS = "numbers hide"
 NEXT = "wait 60"  # between two parts that open nothing
+PAUSE = "wait 2000"  # between a step and taking it back in one request
 SETTLE = "wait 400"  # between two parts: the first one's window is drawn
 
 
@@ -75,13 +77,16 @@ class Plan:
     tries: bool = False
     fallback: tuple[str, ...] = field(default=())  # when the window is not open
     site_named: bool = True  # search: see matcher.Match
+    seconds: int = 0  # what the lines wait for on purpose, on top of the usual limit
 
 
 # ------------------------------------------------------------------ words
 
 _MIN = _f("صغر صغري صغرلي تصغر تصغرلي اخفي خفي تخفي minimize minimise hide")
 _MAX = _f("كبر كبري كبرلي تكبر تكبرلي وسع maximize maximise enlarge")
-_CLOSE = _f("سكر سكري سكرلي تسكر تسكرلي اقفل اقفلي تقفل قفل اغلق اغلقي تغلق بند بندي تبند طفي اطفي close quit")
+_CLOSE = _f(
+    "سكر سكري سكرلي تسكر تسكرلي اقفل اقفلي تقفل قفل قفلي قفلو قفللي قفليلي سكرو اغلق اغلقي تغلق بند بندي تبند طفي اطفي close quit"
+)
 _RESTORE = _f("استعد restore")
 _FRONT = _f("switch انتقل ارجع رجعني رجع رجعلي")
 _GO = _f("روح روحي رح ودني وديني خذني خدني go")
@@ -213,6 +218,8 @@ def _named(words: list[str]) -> catalog.App | None:
         words.pop(0)
     while words and words[-1] in _OBJECTS:
         words.pop()
+    if len(words) > 1 and stem(words[0]) == "متصفح" and _BROWSER_LINES.get(stem(words[-1])):
+        words = words[1:]  # "متصفح إيدج"
     if not words:
         return None
     if app := _APPS.get(" ".join(_stems(words))):
@@ -223,6 +230,30 @@ def _named(words: list[str]) -> catalog.App | None:
     return None
 
 
+def match_all_but(w: Words, key: str) -> Plan | None:
+    """ "صغر كل النوافذ إلا كروم": all of them away, then that one in front,
+    opened when it was not open."""
+    if not w.folded or _VERBS.get(w.folded[0]) != "minimize" or (at := files.all_but(w.folded)) is None:
+        return None
+    app = _named(w.folded[at:])
+    if app is not None:
+        t = target_of(app)
+    else:
+        name = _raw_name(w, at, len(w))
+        t = Target(name, f"open {quote(name)}") if name else None
+    if t is None or t.web:
+        return None
+    return Plan(
+        ("window desktop", f"window front {quote(t.window)}"),
+        f"تصغير كل النوافذ إلا {t.window}",
+        kind="window",
+        id="all_but",
+        key=key,
+        target=t,
+        fallback=(t.open,) if t.open else (),
+    )
+
+
 def _raw_name(w: Words, start: int, end: int) -> str:
     """A program's name as said, for the client to look up; "" when these
     words are not a program's name."""
@@ -231,6 +262,8 @@ def _raw_name(w: Words, start: int, end: int) -> str:
     words = w.folded[start:end]
     if not words or len(words) > MAX_NAME_WORDS:
         return ""
+    if all(stem(x) in {stem(n) for n in _NTH} for x in words):
+        return ""  # "سكر النافذة الثانية": a place, not a name
     if any(stem(x) in NOT_APPS or x in _LINKS or x in _EVERY or x in _OR for x in words):
         return ""
     if sum(len(x) for x in words) < 3 or any(x in _VERBS or x in catalog.SEARCH_VERBS for x in words):
@@ -439,11 +472,16 @@ def match_new_folder(w: Words, key: str) -> Plan | None:
         return None
     if n > i:
         # "... في سطح المكتب اسمه تجربة": the place, then the name.
-        place, name = _folder_place(f[i:n]), w.source(n + 1, len(f))
+        place, name = _folder_place(f[i:n]) or named.folder(w, i, n), w.source(n + 1, len(f))
     else:
-        # "... اسمه تجربة في سطح المكتب": the last "in" is about the place.
-        at = max((k for k in range(n + 2, len(f)) if f[k] in _PLACE_WORDS), default=0)
-        place, name = (_folder_place(f[at:]), w.source(n + 1, at)) if at else ("", "")
+        # "... اسمه تجربة في سطح المكتب": the first "in" with a folder after it.
+        found = (
+            (_folder_place(f[k:]) or named.folder(w, k, len(f)), k)
+            for k in range(n + 2, len(f))
+            if f[k] in _PLACE_WORDS
+        )
+        place, at = next((x for x in found if x[0]), ("", 0))
+        name = w.source(n + 1, at) if at else ""
     if not place or not name or len(name) > 60 or _BAD_NAME.search(name):
         return None
     return Plan(
@@ -468,7 +506,11 @@ def _folder_place(words: list[str]) -> str:
 
 def match_level(w: Words, key: str, about: str | None = None) -> Plan | None:
     """ "خلي الصوت 50", "ارفع السطوع إلى 80": see levels.py."""
-    if (found := levels.level(w.folded, about)) is None:
+    f = w.folded
+    if len(f) >= 3 and f[0] in catalog.OPEN_VERBS and levels.about_word(f[1]):
+        # "تفتح الصوت تخليه 100": the second verb is the one that counts.
+        f = [f[2].removeprefix("و").removeprefix("ت"), f[1], *f[3:]]
+    if (found := levels.level(f, about)) is None:
         return None
     what, said = found
     return Plan((f"window {what} {quote(said)}",), levels.label(what, said), id=what, key=key)
@@ -480,12 +522,96 @@ def match_pc(w: Words, key: str) -> Plan | None:
         action, place = put
         said = ("نسخ" if action == "copy_files" else "نقل") + f" الملف المحدد إلى {place}"
         return Plan((f"window {action} {quote(place)}",), said, kind="files", id=action, key=key)
+    if (put := named.moves(w)) is not None:
+        action, line = put
+        what, _, place = line.rpartition(" > ")
+        what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
+        said = f"{'نسخ' if action == 'copy_files' else 'نقل'} {what} إلى {place.removeprefix('Files/')}"
+        return Plan((f"window {action} {quote(line)}",), said, kind="files", id=action, key=key)
+    if (radio := files.bluetooth(w.folded)) is not None:
+        action, there = radio
+        lines = ('open "bluetooth settings"', SETTLE) if there else ()
+        said = "تشغيل البلوتوث" if action == "bluetooth_on" else "إيقاف البلوتوث"
+        return Plan((*lines, f"window {action}"), said, id=action, key=key)
+    if words := named.note_text(w):
+        line = 'open "Notepad"'
+        note = Target("Notepad", line)
+        lines = (line, SETTLE, "press control+n", SETTLE, f"type {quote(words)}")
+        return Plan(lines, "كتابة ملاحظة في المفكرة", kind="open", id="note", key=key, target=note)
+    if files.last_recording(w.folded):
+        return _recording(key)
+    if files.new_note(w.folded):
+        line = 'open "Notepad"'
+        note = Target("Notepad", line)
+        return Plan((line, SETTLE, "press control+n"), "مفكرة جديدة", kind="open", id="note", key=key, target=note)
     if files.empties_bin(w.folded):
         return Plan(("window empty_bin",), "تفريغ سلة المحذوفات", kind="files", id="empty_bin", key=key)
+    if (action := files.icons(w.folded)) is not None:
+        return _icons(action, key)
+    if words := files.store_search(w.folded, w.written):
+        line = f"open {quote(f'Microsoft Store search {words}')}"
+        target = Target("Microsoft Store", 'open "Microsoft Store"')
+        return Plan((line,), f"بحث في متجر مايكروسوفت: {words}", kind="search", id="store", key=key, target=target)
+    if (saved := files.save_as(w.folded, w.source, lambda i, j: named.folder(w, i, j))) is not None:
+        line = f"window save_as {quote('/'.join(saved))}"
+        return Plan((line,), f"حفظ «{saved[1]}» في {saved[0]}", kind="files", id="save_as", key=key)
+    if (browser := _refreshed(w.folded)) is not None:
+        lines = (f"window front {quote(browser)}", SETTLE, "press f5")
+        return Plan(lines, f"تحديث صفحة {browser}", id="refresh", key=key, target=Target(browser))
+    if _screen_up(w.folded):
+        return Plan(("window brighter",), "رفع السطوع", id="brighter", key=key)
+    if (secs := named.records_for(w.folded, files.records)) is not None:
+        rest, waits = secs * 1000, []
+        while rest > 0:
+            waits.append(f"wait {min(rest, MAX_WAIT_MS)}")
+            rest -= MAX_WAIT_MS
+        lines = ("window record_start", *waits, "window record_stop")
+        return Plan(lines, f"تسجيل الشاشة {secs} ثانية", id="record_for", key=key, seconds=secs)
     if (action := files.records(w.folded)) is not None:
         label = "بدء تسجيل الشاشة" if action == "record_start" else "إيقاف تسجيل الشاشة"
         return Plan((f"window {action}",), label, id=action, key=key)
     return None
+
+
+def match_named(w: Words, key: str) -> Plan | None:
+    """ "افتح مجلد الرحلة": that folder of the user's, wherever it is. One the
+    client does not find is the planner's job."""
+    if _named(w.folded[1:]) is not None or not (what := named.opens(w)):
+        return None
+    line, name = f"open {quote(what)}", what.rpartition("/")[2]
+    return Plan((line,), f"فتح {name}", kind="open", id=what, key=key, target=Target(name, line), tries=True)
+
+
+def _recording(key: str) -> Plan:
+    line = 'open "last recording"'
+    return Plan((line,), "آخر تسجيل للشاشة", kind="open", id="last recording", key=key)
+
+
+def _icons(action: str, key: str) -> Plan:
+    label = "إخفاء أيقونات سطح المكتب" if action == "hide_icons" else "إظهار أيقونات سطح المكتب"
+    return Plan((f"window {action}",), label, id=action, key=key)
+
+
+_REFRESH = _f("حدث حدثي تحديث بتحديث رفرش ريفرش refresh reload")
+_PAGE = _f("صفحه الصفحه هذه هذي هذا الحاليه الموقع موقع في the page this in on tab")
+
+
+def _refreshed(f: list[str]) -> str | None:
+    """ "حدث صفحة كروم": which browser's page to load again."""
+    f = f[1:] if f[:1] == ["قم"] else f
+    if not 2 <= len(f) <= 6 or f[0] not in _REFRESH or not set(f[1:]) & _PAGE:
+        return None  # "حدث كروم" is updating the program
+    named = {_BROWSER_LINES.get(stem(x), "") for x in f[1:] if x not in _PAGE}
+    return named.pop() if len(named) == 1 and named <= {"Chrome", "Edge"} else None
+
+
+_SCREEN = _f("الشاشه شاشه شاشتي screen")
+_BIT = _f("شوي شويه شوية كمان اكثر اكتر")
+
+
+def _screen_up(f: list[str]) -> bool:
+    """ "علي الشاشة": brighter. "كبر الشاشة" is about the window."""
+    return 2 <= len(f) <= 3 and f[0] in _f("علي عل زيد زود زيدي") and f[1] in _SCREEN and set(f[2:]) <= _BIT
 
 
 _AGAIN = _f("ثاني ثانيه تاني كمان again مره")
@@ -504,9 +630,24 @@ def match_desktop_again(w: Words, key: str) -> Plan | None:
 _SHOW = catalog.OPEN_VERBS | _f("اظهر اظهري تظهر وريني ورني show")
 
 
-def again(text: str, about: str | None) -> Plan | None:
-    """ "خليه 50" right after a command about the sound or the brightness."""
+def again(text: str, about: str | None, last_lines: tuple[str, ...] = ()) -> Plan | None:
+    """ "خليه 50" right after a command about the sound or the brightness,
+    "أظهرها" right after the desktop icons were hidden."""
     w = clean(text)
+    if (action := files.icons_again(w.folded, last_lines)) is not None:
+        return _icons(action, key_of(text))
+    if last_lines and set(w.folded[:1]) and (put := _moves_what_was_opened(text, tuple(last_lines))) is not None:
+        first = w.folded[0]
+        if _pronoun(first) is not None:  # "انقله للمستندات", not "انقل الملف المحدد"
+            return put
+    if files.last_recording(w.folded, last_lines):
+        return _recording(key_of(text))
+    if files.where_is_it(split(text).folded, last_lines):
+        return Plan(("window show_moved",), "وين راح الملف", kind="files", id="show_moved", key=key_of(text))
+    f = w.folded
+    if about == "brightness" and 2 <= len(f) <= 3 and f[1] in _SCREEN and set(f[2:]) <= _BIT:
+        if f[0] in _f("وطي نزل خفض خفف قلل نقص"):
+            return Plan(("window dimmer",), "خفض السطوع", id="dimmer", key=key_of(text))
     return None if about is None or guarded(text, w) else match_level(w, key_of(text), about)
 
 
@@ -600,6 +741,219 @@ def match_site_on(w: Words, key: str) -> Plan | None:
     return Plan((line,), f"بحث {site.label}: {query}", kind="search", id=site.label, key=key, clears_target=True)
 
 
+# ------------------------------------------- a search in a browser by name
+
+_IN = _f("في ب على in on using with")
+_ENTER = _f("ادخل ادخلي روح روحي use")
+
+
+def _browser_at(f: list[str], i: int) -> tuple[str, int]:
+    """The browser named at f[i:] ("في متصفح ايدج", "مايكروسوفت ايدج") and the
+    words it takes; ("", 0) for anything else."""
+    j = i + 1 if i < len(f) and f[i] in _IN else i
+    for n in (3, 2, 1):
+        said = f[j : j + n]
+        if len(said) < n or n == 1 and stem(said[0]) not in _BROWSER_LINES:
+            continue
+        app = find_app(said)
+        name = target_of(app).window if app is not None and target_of(app) else ""
+        if name in ("Chrome", "Edge", "browser"):
+            return name, j + n - i
+    return "", 0
+
+
+def match_browser_search(w: Words, key: str) -> Plan | None:
+    """ "افتح في متصفح إيدج وابحث عن الطقس", "ابحث في كروم عن قطط", "ابحث عن
+    قطط في إيدج": looked up in that browser, in one line. The words after
+    "ابحث عن" are the search, whole."""
+    f = w.folded
+    if len(f) < 4 or "?" in w.text or "؟" in w.text or any(x in catalog.NEGATIONS for x in f):
+        return None
+    name = ""
+    at = 0
+    if f[0] in catalog.OPEN_VERBS | _ENTER:
+        name, n = _browser_at(f, 1)
+        if not name and f[1] not in catalog.SEARCH_VERBS:
+            return None
+        at = 1 + n  # "افتحي ابحثي عن ... في ايدج": corrected while speaking
+        while at < len(f) and f[at] in _f("و ثم بعدين وبعدين and then"):
+            at += 1
+    if at >= len(f):
+        return None
+    verb = f[at].removeprefix("و") if at and is_arabic(f[at]) else f[at]
+    if verb not in catalog.SEARCH_VERBS or verb == "look":
+        return None
+    start, end = at + 1, len(f)
+    if not name:
+        name, n = _browser_at(f, start)
+        start += n
+    if start < end and f[start] in catalog.SEARCH_LINKS:
+        start += 1
+    if not name:
+        for k in range(max(start + 1, end - 4), end):
+            if f[k] in _IN and k + (found := _browser_at(f, k))[1] == end and found[0]:
+                name, end = found[0], k
+                break
+    query = w.source(start, end)
+    # A second job after the search is the planner's: it needs the page.
+    if not name or not query or len(query) > 120 or any(q in query for q in '"“”«»\n') or len(parts(query)) > 1:
+        return None
+    if _site_at(f, start)[0] is not None and f[start] in _IN:
+        return None  # "ابحث في يوتيوب ..." inside that browser
+    if any(stem(x) in catalog.LOCAL_WORDS for x in f[start:end]):
+        return None
+    line = f"open {quote(f'{name} search {query}')}"
+    return Plan((line,), f"بحث في {name}: {query}", kind="search", id="browser", key=key, target=Target(name))
+
+
+# -------------------------------------------------- windows by their place
+
+_WINDOW_WORD = _f("نافذه النافذه شباك الشباك window")
+_PICK = _f(
+    "اختار اختاري اختر افتح افتحي روح روحي انتقل حول بدل وريني ورني اظهر رجعني ارجع choose pick select open go switch show"
+)
+_NTH = {
+    word: i
+    for i, words in enumerate(
+        (
+            "اول الاولى الاولي first",
+            "ثاني الثانيه تاني التانيه second",
+            "ثالث الثالثه تالت التالته third",
+            "رابع الرابعه fourth",
+            "خامس الخامسه fifth",
+            "سادس السادسه sixth",
+        ),
+        1,
+    )  # fmt: skip
+    for word in _f(words)
+}
+_BACK = _f("ارجع ارجعي رجعني رجعيني رجع روح go switch back")
+_SAME = _f("نفس السابقه الماضيه previous last قبل")
+_WAS = _f("back كنت كنا فاتحها فاتحه فاتحتها مفتوحه فيها عليها انا اللي الي هي قبل شوي قبلها i was in on")
+
+
+def match_place(w: Words, key: str) -> Plan | None:
+    """ "اختار ثاني نافذة", "النافذة الثالثة": that one, counted as Task View
+    shows them. "نافذة ثانية" is another window, not the second."""
+    f = [x for x in w.folded if x not in _LINKS and x != "the"]
+    f = [x[1:] if x.startswith("لل") else x for x in f]
+    f = ["ال" + x[1:] if x.startswith("لن") else x for x in f]  # "للنافذه"
+    if f and f[0] in _PICK:
+        f = f[1:]
+    if len(f) != 2:
+        return None
+    before = f[0] in _NTH and f[1] in _WINDOW_WORD and not f[0].startswith("ال") and not f[1].startswith("ال")
+    after = f[0] in _f("النافذه الشباك") and f[1] in _NTH and f[1].startswith("ال")
+    if not (before or after):
+        return None
+    n = _NTH[f[0] if before else f[1]]
+    line = f'window front "#{n}"'
+    return Plan((line,), f"النافذة رقم {n}", kind="window", id="front", key=key, clears_target=True)
+
+
+def match_previous(w: Words, key: str) -> Plan | None:
+    """ "رجعني لنفس النافذة كنت فاتحها": the window before this one; with a
+    name after it ("اللي هي كلاود كود"), that program's."""
+    f = w.folded
+    if len(f) < 3 or f[0] not in _BACK:
+        return None
+    window = [i for i, x in enumerate(f) if x.removeprefix("ل").removeprefix("ل") in ("نافذه", "النافذه", "window")]
+    if len(window) != 1 or not any(x.removeprefix("ل") in _SAME for x in f):
+        return None
+    left = [
+        x for i, x in enumerate(f) if i and i not in window and x not in _WAS | _LINKS | _f("the my")
+        and x.removeprefix("ل") not in _SAME
+    ]  # fmt: skip
+    if not left:
+        return Plan(("press alt+tab",), "الرجوع للنافذة السابقة", id="switch_window", key=key, clears_target=True)
+    app = _named(left)
+    t = target_of(app) if app else None
+    return _window("front", t, key, fallback=(t.open,) if t.open else ()) if t is not None and not t.web else None
+
+
+def named_browser(folded: list[str]) -> str:
+    """Chrome or Edge, when the request names one of them and not the other."""
+    named = {_BROWSER_LINES.get(stem(x[1:] if x[:1] in "لب" and len(x) >= 5 else x), "") for x in folded}
+    named &= {"Chrome", "Edge"}
+    return named.pop() if len(named) == 1 else ""
+
+
+def closes_as_said(text: str, name: str) -> bool:
+    """Did the user themselves ask to close `name`, by that name? Then the
+    model's `window close "Name"` is no surprise and is not asked about."""
+    for piece in [text, *parts(split(text).text)]:
+        w = drop_place(clean(piece))
+        if "?" in piece or "؟" in piece or guarded(piece, w) is not None:
+            continue
+        p = match_window(w, "")
+        if p is not None and p.id == "close" and p.target is None and p.lines:
+            said = parse_line(p.lines[0]).args["text"]
+            if said and said.lower() == re.sub(r"^(microsoft|google)\s+", "", name.strip().lower()):
+                return True
+    return False
+
+
+def longer_name(folded: list[str], opened: str) -> str | None:
+    """The user said "كلاود كود" and the line names "Claude": the program they
+    said, when its name only starts with the one in the line."""
+    name = opened.partition(" profile ")[0].strip().lower()
+    if not name:
+        return None
+    said = _stems([x[1:] if x[:1] in "لب" and len(x) >= 5 else x for x in folded])
+    plain = _stems(folded)
+    for names, app in _APPS.items():
+        t = target_of(app)
+        if t is None or not t.window.lower().startswith(name + " "):
+            continue
+        words = names.split()
+        for among in (plain, said):
+            if any(list(among[i : i + len(words)]) == words for i in range(len(among))):
+                return t.window
+    return None
+
+
+def names_it(words: list[str], opened: str) -> bool:
+    """Do the words of a request name what an `open` or `window` line names:
+    its own words, a name the catalogue has for it, or a link's site?"""
+    plain = _stems(words)
+    name = opened.partition(" profile ")[0].rpartition("/")[2] if "://" not in opened else ""
+    if "://" in opened:
+        host = opened.partition("://")[2].partition("/")[0].lower().removeprefix("www.")
+        if any(x == part for x in plain for part in host.split(".")[:-1] if len(part) > 3):
+            return True
+    elif (own := _stems(split(name).folded)) and all(x in plain for x in own):
+        return True
+    for i in range(len(words)):
+        for j in range(i + 1, min(len(words), i + 4) + 1):
+            app = _APPS.get(_name_key(" ".join(words[i:j])))
+            if app is None or len(app.lines) != 1:
+                continue
+            said = _open_text(app.lines[0]).removesuffix(" profile ?")
+            if "://" in said and "://" in opened:
+                if said.partition("://")[2].partition("/")[0] == opened.partition("://")[2].partition("/")[0]:
+                    return True
+            elif said and said.lower() == name.lower():
+                return True
+    return False
+
+
+def finishes(text: str, action: str) -> bool:
+    """Is `text` one request that this one `window` line, done and checked by
+    the client, does in full? Then no model has to look at it again."""
+    w = clean(text)
+    if not w.folded or len(parts(split(text).text)) > 1 and named.moves(w) is None:
+        return False
+    if action in ("move_files", "copy_files"):
+        if (put := named.moves(w) or files.place_files(w.folded)) is not None:
+            return put[0] == action
+        # One file, said another way. "أ وب" are two, and so is "الملفات".
+        one_job = not any(x.startswith("و") for x in w.folded) and not set(w.folded) & (named._SEVERAL | _EVERY)
+        return one_job and files.moves_files(w.folded) and guarded(text, w) is None
+    if action in ("record_start", "record_stop"):
+        return files.records(w.folded) == action
+    return len(w) <= 5 and _VERBS.get(w.folded[0]) == action and guarded(text, w) is None
+
+
 # --------------------------------------------------------- browser profiles
 
 _PROFILE = _f("ببروفايل بالبروفايل بروفايل البروفايل بروفيل بروفايلي حساب profile")
@@ -681,6 +1035,10 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
     key = key_of(text)
     if ("?" not in text and "؟" not in text or guarded(text, w) != "question") and (p := match_pc(whole, key)):
         return p, "ok"  # "قص الملف وحطه على سطح المكتب" is one job
+    if p := match_browser_search(whole, key):
+        return p, "ok"
+    if p := match_named(whole, key):
+        return p, "ok"  # a name may hold "لا" or "من"
     if why := guarded(text, w):
         # "افتح يوتيوب وابحث عن قطط" is one search: matcher reads it whole.
         m, _ = find(text)
@@ -690,6 +1048,9 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
         match_desktop_again(whole, key),
         match_new_folder(whole, key),  # "على سطح المكتب" is where it goes
         match_file_search(w, key),
+        match_place(w, key),
+        match_previous(w, key),
+        match_all_but(whole, key),
         match_it(w, key, last),
         match_sort(w, key, last),
         match_profile(w, key),
@@ -741,7 +1102,7 @@ _JOB_VERBS = (
     | _SORT
     | catalog.SEARCH_VERBS
     | _f(
-        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم فرغ افرغ انقل انسخ قص سجل empty record undo show hide mute"
+        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم فرغ افرغ انقل انسخ قص سجل احفظ حدث save empty record undo show hide mute"
     )
 )
 
@@ -773,6 +1134,10 @@ def parts(text: str) -> list[str]:
     return [p.strip() for p in out if p.strip()]
 
 
+_THE_FOLDER = _f("المجلد مجلد الفولدر folder the it و")
+_BACK_IT = _f("رجعه رجعها ارجعه ارجعها رجعيه رجعيها رجعهم")
+
+
 def _special(piece: str, before: tuple[str, ...]) -> Plan | None:
     """The parts of a sentence that are not commands of their own: the numbers
     on the buttons, and "تراجع" about the part said just before it."""
@@ -780,9 +1145,40 @@ def _special(piece: str, before: tuple[str, ...]) -> Plan | None:
         return Plan((NUMBERS,), "أرقام الأزرار", kind="numbers", id="show")
     if numbers.hide(piece):
         return Plan((NO_NUMBERS,), "إخفاء الأرقام", kind="numbers", id="hide")
+    again = clean(piece).folded
+    if before and len(again) == 1 and again[0] in _BACK_IT and (back := undo.reverse(before)) is not None:
+        # Long enough to notice: "اكتم الصوت وبعدها رجعه".
+        return Plan((PAUSE, *back), "إرجاعه", kind="undo", id="undo")
+    if any(x.startswith(("window move_files", "window copy_files")) for x in before) and len(again) > 1:
+        if again[0] in catalog.OPEN_VERBS and set(again[1:]) <= _THE_FOLDER:
+            return Plan(("window show_moved",), "عرض مكان الملف", kind="files", id="show_moved")
+    if before and (put := _moves_what_was_opened(piece, before)) is not None:
+        return put
     if before and undo.bare(piece) and (back := undo.reverse(before)) is not None:
         return Plan(back, "تراجع", kind="undo", id="undo")
     return None
+
+
+def _moves_what_was_opened(piece: str, before: tuple[str, ...]) -> Plan | None:
+    """ "افتح مجلد الرحلة وانقله للمستندات": the thing the part before named,
+    never whatever happens to be selected."""
+    p = parse_line(before[-1])
+    verb, item = getattr(p, "verb", ""), str(p.args.get("text") or "") if hasattr(p, "args") else ""
+    if verb == "window" and p.args["action"] in ("move_files", "copy_files") and " > " in item:
+        what, _, to = item.rpartition(" > ")  # it is there now
+        item = f"{to}/{what.rpartition('/')[2]}"
+    elif verb != "open":
+        return None
+    if "/" not in item or ":" in item:
+        return None
+    w = clean(piece)
+    if len(w.folded) < 2 or (put := files.place_files(w.folded) or named.moves(w)) is None or ">" in put[1]:
+        return None
+    line = f"window {put[0]} {quote(f'{item} > {put[1]}')}"
+    said = (
+        f"{'نسخ' if put[0] == 'copy_files' else 'نقل'} «{item.rpartition('/')[2]}» إلى {put[1].removeprefix('Files/')}"
+    )
+    return Plan((line,), said, kind="files", id=put[0])
 
 
 def jobs(text: str) -> list[str]:
@@ -863,4 +1259,17 @@ def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | N
     ), "ok"
 
 
-__all__ = ["NO_NUMBERS", "NUMBERS", "Plan", "Target", "again", "attempt", "jobs", "parts", "plan"]
+__all__ = [
+    "NO_NUMBERS",
+    "NUMBERS",
+    "Plan",
+    "Target",
+    "again",
+    "attempt",
+    "closes_as_said",
+    "jobs",
+    "longer_name",
+    "named_browser",
+    "parts",
+    "plan",
+]

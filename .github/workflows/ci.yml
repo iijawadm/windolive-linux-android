@@ -127,15 +127,21 @@ jobs:
         # once per process (src/lib.rs). Building them a second time in one
         # process is not supported yet.
         run: |
+          # A new Edge first shows its welcome pages instead of the page asked
+          # for; the people who use Windolive are past them.
+          MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v HideFirstRunExperience /t REG_DWORD /d 1 /f
           e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p windolive-windows --test e2e_windows -- "$@"; }
           tests=$(e2e --list --format terse | sed -n 's/: test$//p')
           [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
+          # All of them run, so one failure does not hide the next; any fails the job.
+          failed=""
           for t in $tests; do
             echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
           done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
       - name: Pictures of the app's windows (Settings, control bar, tour, command log) for review
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         timeout-minutes: 5
         # The app takes them from the runner's screen and exits. Printed as
         # base64 so they can be read from the log; nothing is uploaded.

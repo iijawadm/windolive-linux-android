@@ -185,6 +185,9 @@ EXPECTED: list[tuple[tuple[str, ...], dict[str, list[str]]]] = [
     # ------------------------------------------------- settings
     (('open "Settings"',), {"sa": ["افتح الاعدادات", "افتح اعدادات الجهاز"], "eg": ["افتح الاعدادات"], "lv": ["افتحلي الاعدادات"], "ms": ["افتح إعدادات ويندوز"], "en": ["open settings"]}),
     (('open "wifi settings"',), {"sa": ["افتح الواي فاي", "افتح اعدادات الواي فاي"], "eg": ["افتح اعدادات الواي فاي"], "lv": ["افتحلي الواي فاي"], "ms": ["افتح إعدادات الواي فاي"], "en": ["open wifi settings"]}),
+    (('window bluetooth_on',), {"sa": ["شغل البلوتوث", "شغلي البلوتوث"], "eg": ["شغللي البلوتوث"], "lv": ["شغل البلوتوث"], "en": ["turn on bluetooth", "turn bluetooth on"]}),
+    (('window bluetooth_off',), {"sa": ["طفي البلوتوث", "سكر البلوتوث"], "eg": ["اقفل البلوتوث"], "lv": ["طفي البلوتوث"], "en": ["turn off bluetooth"]}),
+    (('window desktop', 'window front "Chrome"'), {"sa": ["صغر كل النوافذ الا كروم"], "eg": ["صغرلي كل النوافذ ماعدا كروم"], "lv": ["صغر كل الشبابيك الا كروم"], "en": ["minimize everything except chrome"]}),
     (('open "bluetooth settings"',), {"sa": ["افتح البلوتوث"], "eg": ["افتح اعدادات البلوتوث"], "lv": ["افتحلي البلوتوث"], "ms": ["افتح إعدادات البلوتوث"], "en": ["open bluetooth settings"]}),
     (('open "taskbar settings"',), {"sa": ["افتح اعدادات شريط المهام"], "eg": [], "lv": [], "ms": ["افتح إعدادات شريط المهام"], "en": ["open taskbar settings"]}),
     # ------------------------------------------------- sound, screen, media
@@ -211,6 +214,43 @@ EXPECTED: list[tuple[tuple[str, ...], dict[str, list[str]]]] = [
 # A second batch, written after the first and before the matcher was changed
 # for it: 45 of 50 ran right the first time.
 SECOND: list[tuple[tuple[str, ...], list[str]]] = [
+    # the 0.9.9 live test
+    (
+        ('open "Edge profile ?"',),
+        [
+            "افتح متصفح مايكروسوفت",
+            "افتح متصفح مايكروسوفت إيدج",
+            "افتحي متصفح إيدج",
+            "افتح متصفح ويندوز",
+            "open microsoft browser",
+        ],
+    ),
+    (
+        ('open "Edge search الطقس في الرياض"',),
+        [
+            "افتحي في متصفح إيدج وابحثي عن الطقس في الرياض",
+            "ابحثي عن الطقس في الرياض في متصفح إيدج",
+            "افتحي ابحثي عن الطقس في الرياض في متصفح ايدج",
+            "ابحث في إيدج عن الطقس في الرياض",
+            "افتح إيدج وابحث عن الطقس في الرياض",
+        ],
+    ),
+    (('open "Chrome search قطط وكلاب"',), ["ابحث في كروم عن قطط وكلاب"]),
+    (
+        ('open "Chrome search cheap flights"',),
+        ["open chrome and search for cheap flights", "search for cheap flights in chrome"],
+    ),
+    (('window close "Edge"',), ["قفلي متصفح إيدج", "سكر متصفح مايكروسوفت"]),
+    (
+        ('window front "#2"',),
+        ["اختاري ثاني نافذة", "اختار النافذة الثانية", "روح للنافذة الثانية", "choose the second window"],
+    ),
+    (('window front "#3"',), ["النافذة الثالثة", "افتح ثالث نافذة"]),
+    (
+        ("press alt+tab",),
+        ["رجعني لنفس النافذة كنت فاتحها أنا", "ارجع للنافذة السابقة", "go back to the previous window"],
+    ),
+    (('window front "Claude Code"',), ["ارجع على نفس النافذة كنت فاتحها اللي هي كلاود كود", "ارجع لكلاود كود"]),
     (('open "WhatsApp"',), ["شغل لي الواتس"]),
     (('open "Downloads"',), ["ابغاك تفتح لي التنزيلات", "هات التنزيلات", "could you open the downloads folder please"]),
     (('window minimize "Chrome"',), ["ممكن تصغر لي كروم", "اخفي كروم"]),
@@ -303,6 +343,43 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
     (win("move_files", "Downloads"), ["انقل الملف للتنزيلات", "حط الملفات المحددة في التنزيلات"]),
     (win("copy_files", "Documents"), ["انسخ الملف إلى المستندات", "copy the selected files to documents"]),
     (
+        win("hide_icons"),
+        [
+            "اخفي أيقونات سطح المكتب",
+            "قم بإخفاء أيقونات سطح المكتب",
+            "شيل الأيقونات اللي على سطح المكتب",
+            "خفي الايقونات من الديسكتوب",
+            "hide the desktop icons",
+        ],
+    ),
+    (win("show_icons"), ["أظهر أيقونات سطح المكتب", "رجع أيقونات سطح المكتب", "وريني الايقونات", "show desktop icons"]),
+    (
+        win("save_as", "Desktop/خطة الشهر"),
+        [
+            "احفظ المستند على سطح المكتب باسم خطة الشهر",
+            "احفظها في سطح المكتب باسم خطة الشهر",
+            "حفظها على سطح المكتب باسم خطة الشهر",
+            "احفظ الملف باسم خطة الشهر على سطح المكتب",
+        ],
+    ),
+    (win("save_as", "Documents/Plan"), ["save the document as Plan in documents", "save it in my documents as Plan"]),
+    (
+        ('open "Microsoft Store search واتساب"',),
+        [
+            "ابحث عن واتساب في متجر مايكروسوفت",
+            "شوف برنامج واتساب آخر إصدار له في متجر مايكروسوفت",
+            "افتح متجر مايكروسوفت وابحث عن واتساب",
+            "دور على تطبيق واتساب في المتجر",
+        ],
+    ),
+    (('open "Microsoft Store search WhatsApp"',), ["find WhatsApp in the Microsoft Store"]),
+    (win("record_start"), ["افتح تسجيل الشاشة فيديو", "افتح تسجيل الشاشة"]),
+    (("window brighter",), ["علي الشاشة", "زيد الشاشة شوي"]),
+    (
+        ('window front "Chrome"', "wait 400", "press f5"),
+        ["قم بتحديث صفحة كروم", "حدث صفحة كروم هذه", "refresh the chrome page"],
+    ),
+    (
         ("window empty_bin",),
         [
             "فضي سلة المحذوفات",
@@ -317,7 +394,32 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
         ("window record_start",),
         ["سجل الشاشة", "الحين ممكن تسجل الشاشة فيديو؟", "ابدأ تسجيل الشاشة", "صور الشاشة فيديو", "record my screen"],
     ),
-    (("window record_stop",), ["وقف التسجيل", "أوقف تسجيل الشاشة", "stop the recording", "stop recording"]),
+    # the live test of 0.9.9: the user's own folders and files, by name
+    (
+        ('open "Files/الرحلة"',),
+        ["افتح مجلد الرحلة", "افتحي مجلد الرحلة", "افتحلي فولدر الرحلة", "open the folder الرحلة"],
+    ),
+    (
+        ('window move_files "Files/الميزانية > Files/الرحلة"',),
+        ["انقل ملف الميزانية إلى مجلد الرحلة", "انقلي ملف الميزانية لمجلد الرحلة", "حط ملف الميزانية في مجلد الرحلة"],
+    ),
+    (
+        ('window move_files "Desktop/الميزانية > Files/الرحلة"',),
+        ["انقل ملف الميزانية من سطح المكتب إلى مجلد الرحلة", "انقل ملف الميزانية من سطح المكتب لمجلد الرحلة"],
+    ),
+    (('window copy_files "Files/budget > Files/Work"',), ["copy the file budget to the folder Work"]),
+    (
+        ('open "last recording"',),
+        ["افتح آخر تسجيل", "شغل آخر تسجيل", "شغل الفيديو اللي سجلته", "open the last recording"],
+    ),
+    (
+        ("window record_start", "wait 10000", "window record_stop"),
+        ["سجل الشاشة 10 ثواني ووقف التسجيل", "قومي بتسجيل الشاشة وبعد 10 ثواني وقفي التسجيل"],
+    ),
+    (
+        ("window record_stop",),
+        ["ممكن توقف التسجيل؟", "وقف التسجيل", "أوقف تسجيل الشاشة", "stop the recording", "stop recording"],
+    ),
     (("window maximize",), ["كبر الشاشة حقتهم", "كبر النافذة حقته"]),
     (("window desktop",), ["أظهر سطح المكتب ثاني", "وريني سطح المكتب مرة ثانية"]),
     (win("brightness", "40"), ["خلي السطوع 40", "خلي سطوع الشاشة على 40", "set brightness to 40"]),
@@ -356,14 +458,16 @@ FOLLOW_UPS: list[tuple[tuple[str, ...], list[str]]] = [
 
 # The model must take these: running any of them fast would be a guess.
 PLANNER = [
+    "افتح نافذة ثانية", "افتح كروم وابحث عن قطط ثم سكره", "لا تبحث في كروم عن قطط", "افتح كروم وابحث في يوتيوب عن قطط",
+    "سكر النافذة الثانية", "قفلي الكمبيوتر",
     "خلي صوت كروم 50", "وطي صوت الفيديو 20", "خلي الصوت 150", "الصوت 50 دقيقة", "لا تخلي الصوت 50",
     "ارسل رسالة لأحمد في الواتس", "احذف الملف", "احذف كل شي في التنزيلات", "اطفي الجهاز",
     "أعد تشغيل الجهاز", "افتح الواتس وارسل لأمي السلام", "افتح آخر ملف في التنزيلات", "ادفع الفاتورة",
-    "سكر الجهاز", "سكر الواي فاي", "طفي البلوتوث", "افتح التنزيلات وارسل آخر ملف لأحمد", "كبر الصورة",
+    "سكر الجهاز", "سكر الواي فاي", "افتح التنزيلات وارسل آخر ملف لأحمد", "كبر الصورة",
     "رتب الايميلات", "رتب سطح المكتب", "رتب الجدول بالتاريخ", "افتح سبوتيفاي وابحث عن فيروز",
     "افتح كروم وادخل على حسابي في البنك", "لا تسكر كروم", "ليش كروم بطيء", "سكر كل البرامج", "نزل برنامج زوم",
     "نزل كروم", "حمل الوورد", "سكر اليوتيوب", "كبر الصور", "delete this file", "send it", "open the last file",
-    "close all windows", "انقل ملف التقرير للتنزيلات", "لا تفرغ السلة", "كيف أفرغ السلة؟", "سجل ملاحظة",
+    "close all windows", "انقل ملف التقرير لأحمد", "لا تفرغ السلة", "كيف أفرغ السلة؟", "سجل ملاحظة",
     "سجل صوتي", "أرسل التصوير لكلود", "انقل الموعد لبكرة", "احذف الملف وفرغ السلة", "download chrome", "turn off wifi", "don't close chrome",
     "when I open chrome close word", "sort my emails by date", "open chrome and log in to my bank",
     "سكر كروم بعد ساعة", "لو كروم مفتوح سكره", "هل كروم مفتوح؟", "افتح كروم أو الوورد", "بدل ما تفتح كروم افتح الوورد",

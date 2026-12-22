@@ -123,6 +123,7 @@ WINDOW_ACTIONS = (
     "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
     "undo_files", "brighter", "dimmer", "volume", "brightness", "mute", "unmute",
     "move_files", "copy_files", "empty_bin", "record_start", "record_stop",
+    "hide_icons", "show_icons", "save_as", "teach", "lessons", "show_moved", "bluetooth_on", "bluetooth_off",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
 FILE_ACTIONS = ("move_files", "copy_files")  # the selected files; the name is where they go
@@ -426,6 +427,10 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
         )
     if action in FILE_ACTIONS and not name:
         return Rejected(raw=raw, reason=f'window {action} needs a folder: window {action} "Desktop"', index=index)
+    if action == "save_as" and not all(x.strip() for x in (name.partition("/")[0], name.partition("/")[2])):
+        return Rejected(
+            raw=raw, reason='window save_as needs a folder and a name: window save_as "Desktop/Report"', index=index
+        )
     line = f"window {action}" + (f" {quote(name)}" if name else "")
     return Command("window", {"action": action, "text": name}, line, index, source=raw if raw != line else None)
 
@@ -625,7 +630,7 @@ def parse_line(
                 return bad("task add needs text")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
-            tid = tail.strip().strip('"')
+            tid = tail.strip().strip('"').removeprefix("#")
             if not re.fullmatch(r"[0-9]{1,18}", tid):
                 return bad(f"task {sub} needs a numeric ID")
             return Command("task", {"op": sub, "id": int(tid)}, raw, index)

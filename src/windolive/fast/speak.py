@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..commands import LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
+from .files import browser_search
 
 _WINDOW = {
     "minimize": ("تصغير", "minimize"),
@@ -20,6 +21,7 @@ _WINDOW = {
     "right": ("وضع على اليمين", "move to the right"),
     "move_files": ("نقل الملف إلى", "move the file to"),
     "copy_files": ("نسخ الملف إلى", "copy the file to"),
+    "save_as": ("حفظ الملف باسم", "save the file as"),
     "sort_name": ("ترتيب بالاسم", "sort by name"),
     "sort_date": ("ترتيب بالتاريخ", "sort by date"),
     "sort_size": ("ترتيب بالحجم", "sort by size"),
@@ -36,6 +38,13 @@ _WHOLE = {
     "brightness": ("ضبط السطوع", "set the brightness"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
     "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
+    "hide_icons": ("إخفاء أيقونات سطح المكتب", "hide the desktop icons"),
+    "show_icons": ("إظهار أيقونات سطح المكتب", "show the desktop icons"),
+    "bluetooth_on": ("تشغيل البلوتوث", "turn Bluetooth on"),
+    "bluetooth_off": ("إيقاف البلوتوث", "turn Bluetooth off"),
+    "teach": ("وضع التعليم", "teach mode"),
+    "lessons": ("فتح دروسي", "open My lessons"),
+    "show_moved": ("عرض مكان الملف", "show where the file went"),
     "record_start": ("بدء تسجيل الشاشة", "start recording the screen"),
     "record_stop": ("إيقاف تسجيل الشاشة", "stop recording the screen"),
 }
@@ -71,6 +80,14 @@ _WHY = {
         "هذه الشاشة ما تخلي ويندوز يغيّر سطوعها، غيّره من أزرار الشاشة نفسها",
         "this screen does not let Windows change its brightness; use the buttons on the screen itself",
     ),
+    "brightness_same": (
+        "ويندوز قبل التغيير بس الشاشة ما تحركت. جرب مرة ثانية",
+        "Windows took the change but the screen did not move; try once more",
+    ),
+    "brightness_short": (
+        "السطوع تغيّر بس ما وصل للرقم اللي طلبته",
+        "the brightness changed but did not reach the level you asked for",
+    ),
     "volume": (
         "ويندوز ما لقى سماعة يقدر يضبط صوتها",
         "Windows found no sound output it can set",
@@ -83,21 +100,52 @@ _WHY = {
         "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وحدة وقل لي من جديد",
         "I could not see which file is selected; click it once and tell me again",
     ),
+    "files_missing": (
+        "ما لقيت شي بهذا الاسم هناك، وما نقلت غيره",
+        "nothing there has that name, and nothing else was touched",
+    ),
+    "files_choose": (
+        "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل مع نوعه",
+        "several have that name; say the whole name with its ending",
+    ),
     "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
     "files_failed": (
         "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",
         "Windows did not finish it; the file may be open, large or protected",
     ),
     "files_place": (
-        "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو بس",
-        "files can go to Desktop, Downloads, Documents, Pictures, Music or Videos",
+        "ما فهمت أي مجلد. قل اسمه، مثل: مجلد الرحلة اللي على سطح المكتب",
+        "I did not understand which folder; say its name, like: the folder Trip on the desktop",
     ),
+    "files_folder": ("ما لقيت مجلد بهذا الاسم في مجلداتك", "none of your folders has that name"),
+    "recording_other": (
+        "أداة القصاصة مفتوحة، وتسجيلها يوقف من زر الإيقاف اللي فيها بس. أنا ما وقفت شي",
+        "the Snipping Tool is open, and only its own Stop button ends its recording; I stopped nothing",
+    ),
+    "recording_failed": ("التسجيل ما ضبط، وما فيه فيديو", "the recording did not work, and there is no video"),
+    "radio_none": ("ما لقيت بلوتوث في هذا الجهاز", "this PC has no Bluetooth"),
+    "radio": ("ويندوز ما غيّر البلوتوث", "Windows did not switch Bluetooth"),
     "bin": ("ويندوز ما فرّغ السلة", "Windows did not empty the Recycle Bin"),
     "recording_unseen": (
         "ضغطت اختصار التسجيل مرة وحدة وما قدرت أتأكد. شوف مربع التسجيل على الشاشة؛ ويندوز ما يسجل سطح المكتب نفسه، "
         "لازم يكون قدامك برنامج",
         "the recording shortcut was pressed once and I could not confirm it. Look for the recording box; Windows "
         "records an app, not the desktop itself",
+    ),
+    "recording_pick": (
+        "فتحت لك أداة التسجيل: حدد الجزء اللي تبيه من الشاشة واضغط بدء",
+        "the recorder is open: mark the part of the screen you want, then press Start",
+    ),
+    "icons": ("ويندوز ما غيّر أيقونات سطح المكتب", "Windows did not change the desktop icons"),
+    "save_app": (
+        "ما أعرف حفظ باسم في هذا البرنامج. خلي المستند قدامك وقل لي من جديد",
+        "I do not know this program's Save as; bring the document to the front and tell me again",
+    ),
+    "save_exists": ("فيه ملف بنفس الاسم هناك، وما استبدلته", "a file with that name is there already; it was kept"),
+    "save_unseen": ("البرنامج ما فتح نافذة الحفظ", "the program did not open its Save window"),
+    "save_asks": (
+        "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
+        "the file is not there yet; look whether the program is asking you something",
     ),
     "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
@@ -134,7 +182,12 @@ def step(line: str | Command, ar: bool) -> str:
         place, made, name = text.partition(" new folder ")
         if made:
             return f"إنشاء مجلد «{clean(name)}»" if ar else f"make the folder “{clean(name)}”"
+        if found := browser_search(text):
+            words = clean(found[1])
+            return f"البحث عن «{words}»" if ar else f"search for “{words}”"
         name = clean(text.partition(" profile ")[0].removeprefix("https://").removeprefix("www."))
+        if name.startswith(("Files/", "Desktop/", "Downloads/", "Documents/", "Pictures/", "Music/", "Videos/")):
+            name = name.rpartition("/")[2]
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
         action, name = p.args["action"], clean(p.args["text"])
@@ -142,6 +195,15 @@ def step(line: str | Command, ar: bool) -> str:
             return f"{_WHOLE[action][i]} على {name}%" if ar else f"{_WHOLE[action][i]} to {name}%"
         if action in _WHOLE:
             return _WHOLE[action][i]
+        if action in ("move_files", "copy_files", "save_as"):
+            name = name.replace("Files/", "")
+        if action in ("move_files", "copy_files") and " > " in name:
+            what, _, place = name.rpartition(" > ")
+            what = what.rpartition("/")[2]
+            verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
+            return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
+        if action == "save_as":
+            name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
         if ar:
             return f"{what} «{name}»" if name else f"{what} النافذة"
@@ -161,6 +223,9 @@ def step(line: str | Command, ar: bool) -> str:
 def why(error: str, reason: str, ar: bool) -> str:
     """`error`: the client's refusal; `reason`: the gate's, for a denied line."""
     i = 0 if ar else 1
+    if str(error).startswith("files_same: it is in "):
+        place = clean(str(error).removeprefix("files_same: it is in ").removesuffix(" already"))
+        return f"موجود في {place} من قبل، وما نقلت شي" if ar else f"it is in {place} already, so nothing was moved"
     if error:
         return _WHY.get(str(error).split(":")[0].strip(), _OTHER)[i]
     if "nobody answered" in reason:

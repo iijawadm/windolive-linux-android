@@ -1,3 +1,3 @@
 """Windolive: open-source, model-agnostic voice-and-screen computer-use agent for macOS and Windows."""
 
-__version__ = "0.9.9"
+__version__ = "0.9.10"

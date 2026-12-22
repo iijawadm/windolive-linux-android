@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, TYPE_KEYS};
 use crate::lines::{self, Line};
 use crate::marks::{self, Shape};
 use crate::media::{self, MediaKind};
@@ -975,7 +975,19 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match (self.b.ax.act(target, &current, &action), action) {
+            (Err(e), AxAction::Insert(text)) if e == TYPE_KEYS && self.cfg.mode == Mode::Drive => {
+                let events = plan::plan(&Line::Type { text }, &m)?;
+                match self.b.input.post(&events, self.cfg.mode, self.binding()) {
+                    Ok(via) => via,
+                    Err(e) => {
+                        self.release_input();
+                        return Err(e);
+                    }
+                }
+            }
+            (done, _) => done?,
+        };
         Ok(json!({ "via": via, "element": read_back }))
     }
 
@@ -992,7 +1004,10 @@ impl<T: Transport> Client<T> {
             self.arbiter.settled();
         }
         let interrupts = !matches!(self.cfg.mode, Mode::DryRun | Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // Waiting touches nothing: the person may use the mouse meanwhile, and
+        // the brain looks again before its next step.
+        let idle = |c: &WireCommand| matches!(lines::parse(&c.line), Ok(Line::Wait { .. }));
+        let busy = interrupts && (!self.queue.iter().all(idle) || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

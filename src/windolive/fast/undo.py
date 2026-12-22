@@ -71,10 +71,14 @@ def _reverse(line: str) -> str | None:
             return "window restore_all"
         if action == "move_files":
             return "window undo_files"  # asked about first (safety/gate.py)
+        if action in ("hide_icons", "show_icons"):
+            return "window show_icons" if action == "hide_icons" else "window hide_icons"
         if action == "record_start":
             return "window record_stop"
         if action in LEVEL_ACTIONS:
             return f'window {action} "back"'  # the client knows where it was
+        if action in ("bluetooth_on", "bluetooth_off"):
+            return "window bluetooth_off" if action == "bluetooth_on" else "window bluetooth_on"
         if action in ("mute", "unmute"):
             return "window unmute" if action == "mute" else "window mute"
         if action in ("brighter", "dimmer"):
@@ -89,7 +93,7 @@ def _reverse(line: str) -> str | None:
         text = str(p.args["text"])
         if ":" in text or " search " in text or NEW_FOLDER in text:
             return None
-        return f"window minimize {quote(text.partition(' profile ')[0])}"
+        return f"window minimize {quote(text.partition(' profile ')[0].rpartition('/')[2])}"
     return None
 
 

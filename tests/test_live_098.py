@@ -68,7 +68,11 @@ def test_a_second_screenshot_is_not_the_answer_to_send_it(monkeypatch):
     built = play(
         monkeypatch,
         script,
-        planner=['press win+printscreen\ndone "sent"\n', 'open "Claude"\npress ctrl+v\ndone "ok"\n'],
+        planner=[
+            'press win+printscreen\ndone "sent"\n',
+            'open "Claude"\npress ctrl+v\ndone "ok"\n',
+            'done "the picture shows in the box"\n',
+        ],
         decider="local",
     )
     assert "Do not take another" in str(built[0])
@@ -77,7 +81,7 @@ def test_a_second_screenshot_is_not_the_answer_to_send_it(monkeypatch):
 
 def test_a_file_is_never_dragged(monkeypatch):
     async def script(pc):
-        lines = await pc.ask("ضع ملف التقرير في التنزيلات", wait=20)
+        lines = await pc.ask("ضع ملف التقرير اللي قدامي في التنزيلات", wait=20)
         assert lines == ['window move_files "Downloads"']
 
     built = play(

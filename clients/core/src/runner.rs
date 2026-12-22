@@ -618,9 +618,25 @@ pub fn describe_line(line: &str) -> String {
         "open" => format!("open {rest}"),
         "window" if matches!(nums.first(), Some(&"volume" | &"brightness")) => format!("set {rest}"),
         "window" if matches!(nums.first(), Some(&"mute" | &"unmute")) => format!("{rest} the sound"),
+        "window" if nums.first() == Some(&"bluetooth_on") => "turn Bluetooth on".into(),
+        "window" if nums.first() == Some(&"bluetooth_off") => "turn Bluetooth off".into(),
+        "window" if nums.first() == Some(&"teach") => "start teach mode".into(),
+        "window" if nums.first() == Some(&"lessons") => "open My lessons".into(),
+        "window" if nums.first() == Some(&"show_moved") => "show where the files went".into(),
+        "window" if matches!(nums.first(), Some(&"move_files" | &"copy_files")) && rest.contains(" > ") => {
+            let (action, what) = rest.split_once(' ').unwrap_or((rest, ""));
+            let what = what.trim().trim_matches('"');
+            let (what, to) = what.rsplit_once(" > ").unwrap_or((what, ""));
+            let what = what.split_once('/').map_or(what, |(_, n)| n);
+            let verb = if action == "copy_files" { "copy" } else { "move" };
+            format!("{verb} file {what:?} to {to:?}")
+        }
         "window" if nums.first() == Some(&"move_files") => rest.replacen("move_files", "move the files to", 1),
         "window" if nums.first() == Some(&"copy_files") => rest.replacen("copy_files", "copy the files to", 1),
         "window" if nums.first() == Some(&"empty_bin") => "empty the Recycle Bin".into(),
+        "window" if nums.first() == Some(&"save_as") => rest.replacen("save_as", "save the file as", 1),
+        "window" if nums.first() == Some(&"hide_icons") => "hide the desktop icons".into(),
+        "window" if nums.first() == Some(&"show_icons") => "show the desktop icons".into(),
         "window" if nums.first() == Some(&"record_start") => "start recording the screen".into(),
         "window" if nums.first() == Some(&"record_stop") => "stop recording the screen".into(),
         "window" => format!(

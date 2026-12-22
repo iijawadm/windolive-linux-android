@@ -9,7 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_ESCAPE,
+    VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
@@ -76,17 +77,11 @@ pub fn list() -> Vec<(isize, OpenWindow)> {
 pub fn switch_to(h: HWND) -> Result<(), String> {
     // SAFETY: plain window calls on a window listed a moment ago.
     unsafe {
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
-        }
-        if GetForegroundWindow() == h || SetForegroundWindow(h).as_bool() {
-            return Ok(());
-        }
-        let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: VK_MENU,
+                    wVk: vk,
                     wScan: 0,
                     dwFlags: flags,
                     time: 0,
@@ -94,10 +89,25 @@ pub fn switch_to(h: HWND) -> Result<(), String> {
                 },
             },
         };
-        SendInput(
-            &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
-            size_of::<INPUT>() as i32,
-        );
+        let tap = |vk: VIRTUAL_KEY| {
+            SendInput(
+                &[key(vk, KEYBD_EVENT_FLAGS(0)), key(vk, KEYEVENTF_KEYUP)],
+                size_of::<INPUT>() as i32,
+            )
+        };
+        let switcher = || winlist::SWITCHER_CLASSES.contains(&probe::class_name(GetForegroundWindow()).as_str());
+        if switcher() {
+            // Task View keeps the front to itself until it is closed.
+            tap(VK_ESCAPE);
+            seen(|| !switcher(), Duration::from_millis(800));
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if GetForegroundWindow() == h || SetForegroundWindow(h).as_bool() {
+            return Ok(());
+        }
+        tap(VK_MENU);
         if SetForegroundWindow(h).as_bool() {
             Ok(())
         } else {
@@ -247,7 +257,15 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::CopyFiles
             | WindowAction::EmptyBin
             | WindowAction::RecordStart
-            | WindowAction::RecordStop => {
+            | WindowAction::RecordStop
+            | WindowAction::HideIcons
+            | WindowAction::ShowIcons
+            | WindowAction::ShowMoved
+            | WindowAction::Teach
+            | WindowAction::Lessons
+            | WindowAction::BluetoothOn
+            | WindowAction::BluetoothOff
+            | WindowAction::SaveAs => {
                 return Err("bad_command: this takes no window".into());
             }
             // Every window, not one: see `run`.
@@ -310,7 +328,11 @@ pub fn run(action: WindowAction, name: &str) -> Result<&'static str, String> {
     if matches!(action, WindowAction::Desktop | WindowAction::RestoreAll) {
         return all(action == WindowAction::RestoreAll);
     }
-    let windows = list();
+    let mut windows = list();
+    if name.trim().starts_with('#') {
+        // Counted as Task View shows them, without Task View itself.
+        windows.retain(|(h, _)| !winlist::SWITCHER_CLASSES.contains(&probe::class_name(probe::hwnd(*h)).as_str()));
+    }
     let known: Vec<OpenWindow> = windows.iter().map(|(_, w)| w.clone()).collect();
     let i = launch::find_window(name, action, &known)?;
     if !matches!(action, WindowAction::Minimize | WindowAction::Close) && !launch::may_front(&known[i]) {

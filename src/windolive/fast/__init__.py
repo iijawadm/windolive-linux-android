@@ -17,11 +17,12 @@ Windows only: the catalogue's keys are Windows shortcuts.
 from __future__ import annotations
 
 from ..platforms import resolve_platform
-from . import buttons, choices, files, levels, numbers, speak, teach, undo
+from . import buttons, choices, files, levels, named, numbers, speak, teach, undo, ways
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
 from .matcher import match as match_builtin
+from .plan import finishes
 from .plan import NO_NUMBERS, NUMBERS, Plan, Target, again, jobs
 from .text import fold, words
 
@@ -60,8 +61,8 @@ def _web_search_here(app: str | None) -> bool:
 
 
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "is_correction", "jobs", "key_of", "levels", "match", "numbers", "plan",
-    "sends_picture", "speak", "steady_lines", "teach", "undo",
+    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "jobs", "key_of", "levels", "match", "named", "numbers", "plan",
+    "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 
 
@@ -124,12 +125,13 @@ def match(
     if phrases is not None and key:
         if phrases.blocked(key):
             return None, "the user corrected this phrase before"
-        learned = phrases.lookup(key)
-        if learned:
-            return Match("learned", key, text.strip()[:80], learned, key=key), "ok"
     if front_app is not None:
         app_is_browser = app_is_browser or _is_browser(front_app)
-    return match_builtin(text, app_is_browser=app_is_browser, web_search=_web_search_here(front_app))
+    hit, why = match_builtin(text, app_is_browser=app_is_browser, web_search=_web_search_here(front_app))
+    # What this app knows comes before what it learned on its own.
+    if hit is None and phrases is not None and key and (learned := phrases.lookup(key)):
+        return Match("learned", key, text.strip()[:80], learned, key=key), "ok"
+    return hit, why
 
 
 def _is_browser(app: str) -> bool:

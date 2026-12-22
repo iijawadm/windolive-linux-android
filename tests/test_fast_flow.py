@@ -70,7 +70,7 @@ class PC:
         return [l for l in self.lines[start:] if not l.startswith(("wait", "done", "say"))]
 
 
-def play(monkeypatch, script, errors=None, planner=None, **cfg):
+def play(monkeypatch, script, errors=None, planner=None, provider_under_test=None, **cfg):
     as_brain_host(monkeypatch, "windows")
     built = []
     if planner is None:
@@ -87,7 +87,7 @@ def play(monkeypatch, script, errors=None, planner=None, **cfg):
                 built.append(messages)
                 yield planner if isinstance(planner, str) else planner[min(len(built), len(planner)) - 1]
 
-        monkeypatch.setattr("windolive.server.session.get_provider", lambda *a, **k: Planner())
+        monkeypatch.setattr("windolive.server.session.get_provider", lambda *a, **k: provider_under_test or Planner())
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         cfg.setdefault("decider", "fake")
 

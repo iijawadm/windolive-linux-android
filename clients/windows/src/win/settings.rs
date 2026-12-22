@@ -503,7 +503,7 @@ versions. Nothing about you or this PC is sent.",
             ID_S_COUNT,
         );
         let tour = button("Show the welcome tour", ID_S_TOUR, Role::Secondary);
-        let cmdlog = button("Open the command log", ID_S_CMDLOG, Role::Secondary);
+        let cmdlog = button("See what Windolive did", ID_S_CMDLOG, Role::Secondary);
         let action_w = |t: &str| px(44) + ui::width_of(fonts.button, &tr(t));
         let log_note = label(
             "What Windolive heard and did in this session, in your language. Kept only until you quit.",
@@ -546,7 +546,7 @@ they belong to.",
                 },
                 Row::Action {
                     button: cmdlog,
-                    width: action_w("Open the command log"),
+                    width: action_w("See what Windolive did"),
                     note: Some(log_note),
                 },
             ],

@@ -57,6 +57,11 @@ pub trait Accessibility {
     }
 }
 
+/// What `Accessibility::act` answers to an insert when the element takes no
+/// text that way, but is the page of a word processor and has the keyboard
+/// focus: the session then types it. Nothing was changed.
+pub const TYPE_KEYS: &str = "type_keys";
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
