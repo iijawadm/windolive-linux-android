@@ -12,7 +12,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FileOperation,
     IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
-    SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH,
+    SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH, SVGIO_ALLVIEW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -40,14 +40,40 @@ fn paths(items: &IShellItemArray) -> windows::core::Result<Vec<PathBuf>> {
     }
 }
 
-/// The files selected in the folder in front (or on the desktop, when that is
-/// in front, or no folder is open).
-fn selected() -> windows::core::Result<(IShellItemArray, Vec<PathBuf>)> {
+/// What is selected in the folder in front (or on the desktop, when that is
+/// in front, or no folder is open), and how many things that folder shows.
+struct Selected {
+    items: Option<IShellItemArray>,
+    paths: Vec<PathBuf>,
+    shown: i32,
+}
+
+fn selected() -> windows::core::Result<Selected> {
     let view = shell::front_folder()?;
     // SAFETY: a live view; false: nothing selected is not the folder itself.
-    let items = unsafe { view.GetSelection(false) }?;
-    let paths = paths(&items)?;
-    Ok((items, paths))
+    let (shown, items) = unsafe { (view.ItemCount(SVGIO_ALLVIEW)?, view.GetSelection(false)) };
+    let items = match items {
+        Ok(items) => Some(items),
+        // Nothing selected comes back as success without a list.
+        Err(e) if e.code().is_ok() => None,
+        Err(e) => return Err(e),
+    };
+    let paths = items.as_ref().map(paths).transpose()?.unwrap_or_default();
+    Ok(Selected { items, paths, shown })
+}
+
+/// The files that are selected. A folder that could not be read is said to
+/// be that, never "nothing is selected".
+fn picked() -> Result<Vec<PathBuf>, String> {
+    match shell::with_shell_for(LOOK, || Ok(selected().map(|s| (s.paths, s.shown)))) {
+        None => Err("files_look: File Explorer did not answer in time".into()),
+        Some(Err(e)) => Err(format!("files_look: the folder in front could not be read ({e})")),
+        Some(Ok((paths, shown))) if paths.is_empty() => Err(format!(
+            "files_none: no file is selected in the folder in front ({} in it)",
+            shown
+        )),
+        Some(Ok((paths, _))) => Ok(paths),
+    }
 }
 
 /// `window move_files "desktop"` and `window copy_files "desktop"`.
@@ -55,19 +81,16 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
     let to = launch::folder(&crate::names::normalize(to))
         .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
     let dest = PathBuf::from(super::launch::known_folder(to)?.to_os_string());
-    let picked = shell::with_shell_for(LOOK, || selected().map(|(_, p)| p)).unwrap_or_default();
-    if picked.is_empty() {
-        return Err("files_none: no file is selected in the folder in front".into());
-    }
+    let picked = picked()?;
     if !copy && picked.iter().all(|p| p.parent() == Some(dest.as_path())) {
         return Err("files_same: it is in that folder already".into());
     }
     let (want, folder) = (picked.clone(), HSTRING::from(dest.as_os_str()));
     let done = shell::with_shell_for(WORK, move || {
-        let (items, now) = selected()?;
-        if now != want {
+        let now = selected()?;
+        let Some(items) = now.items.filter(|_| now.paths == want) else {
             return Ok(false); // the selection changed in between: not these
-        }
+        };
         // SAFETY: documented shell interfaces, released when dropped.
         unsafe {
             let folder: IShellItem = SHCreateItemFromParsingName(&folder, None)?;

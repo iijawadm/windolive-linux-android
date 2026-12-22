@@ -605,20 +605,28 @@ fn the_selected_file_is_moved_and_never_replaces_another() {
     win::init().unwrap();
     let mut b = win::backends(None, false).unwrap();
     let id = std::process::id();
-    let from = std::env::temp_dir().join(format!("windolive-move-{id}"));
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    // Not the temp folder: its path here has a short name (RUNNER~1) in it.
+    let from = home.join(format!("windolive-move-{id}"));
     std::fs::create_dir_all(&from).unwrap();
-    let documents = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Documents");
+    let documents = home.join("Documents");
     std::fs::create_dir_all(&documents).unwrap();
     let (file, there) = (from.join(format!("w{id}.txt")), documents.join(format!("w{id}.txt")));
     std::fs::write(&file, "new").unwrap();
     std::fs::write(&there, "old").unwrap();
     assert!(win::shell::reveal(&file));
-    let until = Instant::now() + Duration::from_secs(20);
+    let start = Instant::now();
+    let mut said = String::new();
     // The folder's window opens first, its selection comes a moment later.
     let copied = loop {
         match b.input.window("copy_files", "Documents") {
             Ok(via) => break via,
-            Err(e) if e.starts_with("files_none") && Instant::now() < until => {
+            Err(e) if e.starts_with("files_") && start.elapsed() < Duration::from_secs(30) => {
+                let now = format!("{e}, in front: {}", win::shell::front_class());
+                if now != said {
+                    eprintln!("after {} ms: {now}", start.elapsed().as_millis());
+                    said = now;
+                }
                 std::thread::sleep(Duration::from_millis(300))
             }
             Err(e) => panic!("{e}: {:?}", win::window::list()),

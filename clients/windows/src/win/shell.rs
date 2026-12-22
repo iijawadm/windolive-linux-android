@@ -186,7 +186,8 @@ pub fn reveal(path: &std::path::Path) -> bool {
     .is_some()
 }
 
-fn front_class() -> String {
+/// The kind of window in front.
+pub fn front_class() -> String {
     // SAFETY: plain reads of the window in front.
     unsafe {
         let mut name = [0u16; 64];

@@ -79,6 +79,10 @@ _WHY = {
         "ما فيه ملف محدد. اضغط على الملف مرة وحدة وقل لي من جديد",
         "no file is selected; click the file once and tell me again",
     ),
+    "files_look": (
+        "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وحدة وقل لي من جديد",
+        "I could not see which file is selected; click it once and tell me again",
+    ),
     "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
     "files_failed": (
         "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",

@@ -470,6 +470,8 @@ RECOVERY_HINTS |= {
     "user asked to undo a change to their files, write window undo_files.",
     "files_none": "no file is selected in the folder in front. Press the file once (press #N) so it is selected, then "
     "write the same line again.",
+    "files_look": "File Explorer did not say what is selected. Look at the screen and write the same line once more; "
+    "if it fails again, tell the user so. Never drag the file instead.",
     "files_same": "the file is in that folder already. Tell the user so.",
     "files_failed": "Windows did not move it: it may be open in a program, large or protected. Look at the folder "
     "before you say anything about it, and never drag it instead.",
@@ -484,7 +486,7 @@ RECOVERY_HINTS |= {
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_none", "files_same", "files_failed", "files_place", "bin", "recording_unseen", "recording_none",
+    "files_none", "files_look", "files_same", "files_failed", "files_place", "bin", "recording_unseen", "recording_none",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
