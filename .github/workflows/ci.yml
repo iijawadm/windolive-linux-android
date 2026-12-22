@@ -81,6 +81,11 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -e ".[dev]"
           python -m pytest -p no:cacheprovider
+      # The release gate, one line per test, so the result of each of the
+      # eleven can be read from this log (tests/test_acceptance.py).
+      - name: Acceptance tests, each by name (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: python -m pytest -p no:cacheprovider tests/test_acceptance.py -rA
 
   rust:
     name: rust-${{ matrix.name }}

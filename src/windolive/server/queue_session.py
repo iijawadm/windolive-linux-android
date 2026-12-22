@@ -35,11 +35,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .. import fast
+from ..audio.utterance import is_stop
 from ..commands import Command, parse_line, quote
 from .fast_session import arabic
 
 CAPABILITY = "queue"
-MAX_WAITING = 8
+# Eight requests in hand at most: the one that runs and seven that wait. The
+# ninth is refused, and said so.
+MAX_WAITING = 7
 # How long a question of ours holds the queue for its answer.
 ANSWER_S = 30.0
 # A level line beside a job: the client runs it after the command it is on.
@@ -311,6 +314,17 @@ class QueueSession:
             self._unhold()
             return await self.start(text, user=user, context=context, learn=learn)
         ar = arabic(text)
+        if is_stop(text):
+            # Typed, or passed on by the voice: the stop word beats everything.
+            # The job ends, what waits is dropped, the app is told to stop.
+            n = await self.stop(why="the user said stop")
+            say = (
+                ("وقفت." if not n else f"وقفت، وشلت {n} من الانتظار.")
+                if ar
+                else ("Stopped." if not n else f"Stopped, and dropped {n} waiting.")
+            )
+            await self.emit("say", text=say)
+            return {"stopped": True, "cleared": n, "say": say}
         if clears_rest(text):
             n = self.clear_queue("the user said to forget the rest")
             await self._tell_queue()

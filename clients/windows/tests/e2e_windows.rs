@@ -1735,3 +1735,56 @@ fn my_lessons_page_changes_steps_with_its_buttons() {
     pump(100);
     assert!(page::window().is_none());
 }
+
+/// Acceptance 1, on a real desktop: a program is opened by its name, by the
+/// client alone. No brain and no model are part of this process.
+#[test]
+fn acceptance_a_program_really_opens_by_its_name() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let chrome = || {
+        win::window::list()
+            .into_iter()
+            .filter(|(_, w)| w.exe.eq_ignore_ascii_case("chrome.exe"))
+            .count()
+    };
+    let before = chrome();
+    let since = Instant::now();
+    let via = b.input.open("Chrome");
+    eprintln!("open Chrome: {via:?} in {} ms", since.elapsed().as_millis());
+    via.unwrap();
+    let until = Instant::now() + Duration::from_secs(120);
+    while chrome() == before {
+        assert!(Instant::now() < until, "Chrome did not open: {:?}", win::window::list());
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    eprintln!("Chrome's window was there after {} ms", since.elapsed().as_millis());
+    let _ = b.input.window("close", "Chrome");
+}
+
+/// Acceptance 2, on a real desktop: "make a folder named Projects" leaves a
+/// folder of that name on the disk, and a second one is refused, not faked.
+#[test]
+fn acceptance_a_folder_named_projects_is_really_there() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let path = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap())
+        .join("Downloads")
+        .join("Projects");
+    assert!(!path.exists(), "the test machine already has {path:?}");
+    assert_eq!(b.input.open("Downloads new folder Projects").unwrap(), "new-folder");
+    assert!(path.is_dir(), "{path:?}");
+    assert!(
+        b.input
+            .open("Downloads new folder Projects")
+            .unwrap_err()
+            .starts_with("folder_exists")
+    );
+    std::fs::remove_dir(&path).unwrap();
+}
