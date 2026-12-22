@@ -178,7 +178,11 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **Files by name, in any folder of yours:** "move the file budget to the folder Trip", "open the folder Trip", then "where is it?". **Bluetooth:** "turn on bluetooth". **Windows:** "minimize all windows except Chrome".
 - **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the whole screen (no sound) into your Videos folder, and "سجل الشاشة 10 ثواني" stops by itself. It says it recorded only when the video is there.
 - **"وش تعلمت مني؟" / "what did you learn?"** lists what it learned, and "انسى أمر الشغل" / "forget the phrase work" removes it.
-- **"تراجع" / "undo"** right after a command takes it back where Windows can.
+- **"تراجع" / "undo"** takes the last command back, and said again the one before it (twenty steps). Each command records whether Windows can take it back and how; what cannot be reversed (a deleted file, an emptied bin) is said plainly, never promised.
+- **Requests wait their turn.** Say the next thing while a job runs: it waits, the bar shows "next: …" with the count, and they run in order (eight in hand at most). "وقف" / "stop" ends the job and empties the queue, and the app says "stopped" only when the Windows side confirmed it. The volume and the brightness are set at once, beside the job.
+- **"بعد دقيقتين" / "in two minutes"** is a real timer: "شغل البلوتوث وبعد دقيقتين قفله" turns it on now and off two minutes later.
+- **My memory:** "لما أقول المتصفح أقصد فايرفوكس" / "when I say browser I mean Firefox". Your words win over the built-in names, always, and run without a model. The page "My memory" (Settings, More) shows every entry with edit and delete.
+- **Recent problems** (Settings, More): what you asked, what failed and why, for the last five runs, in plain words, with a Copy button. The technical file is one click behind it.
 - **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
 - **"وين أضغط؟" / "where do I click?"** is answered on the screen: a circle, an arrow or a box drawn over the place, for you to click. Nothing is clicked for you, and the drawing never gets in the way of the mouse.
 - **"ما فهمني" on the control bar** keeps the request it got wrong, on this PC only. Right-click the icon to copy those requests, to paste to support yourself, or to delete them. Nothing is sent.
@@ -289,6 +293,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Says which part of a request did not happen and why, points at what it is about to change, and comes back by itself when the live connection drops (0.9.8)
 - [x] Sets the volume and a laptop's brightness to the exact level you say, and reads it back (0.9.9)
 - [x] Never calls a step done that nobody saw; saves a document by name, hides the desktop icons and searches the Microsoft Store in one line; finds, opens and fills your own folders by name, and records the screen itself (0.9.10)
+- [x] A queue for requests, a stop the Windows side confirms, undo with a record per command, timers, "My memory", "Recent problems", and the owner's real requests as tests with every version (0.9.11)
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens
