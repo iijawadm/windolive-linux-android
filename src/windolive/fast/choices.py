@@ -54,13 +54,20 @@ def parse(error: str, line: str, rest=(), text: str = "", t: float = 0.0) -> Cho
     return Choice(code.removeprefix("choose_"), options, line, tuple(rest), browser, text, t)
 
 
+def spoken(option: str) -> str:
+    """A name as it is said: a profile can be named with a whole web address,
+    which nobody wants read out."""
+    short = re.split(r"https?://|www\.", option)[0].strip(" -|") or re.sub(r"^https?://(www\.)?", "", option)
+    return short if len(short) <= 30 else short[:29].rstrip() + "…"
+
+
 def question(c: Choice) -> str:
     """What the user is asked, in the language they used."""
     arabic = any(is_arabic(w) for w in split(c.text).written)
     # Eight profile names take a voice 17 seconds to read: the first ones are
     # said, and an answer may still be any of them (`answer`).
     said = c.options if len(c.options) <= SAID_NAMES + 1 else c.options[:SAID_NAMES]
-    names = ("، " if arabic else ", ").join(f"{i}) {o}" for i, o in enumerate(said, 1))
+    names = ("، " if arabic else ", ").join(f"{i}) {spoken(o)}" for i, o in enumerate(said, 1))
     if left := len(c.options) - len(said):
         names += f"، و{left} غيرها. قل الاسم أو الرقم." if arabic else f", and {left} more. Say the name or number."
     if arabic:
@@ -133,6 +140,9 @@ def answer(c: Choice, text: str) -> str | None:
     said = " ".join(words)
     folded = [" ".join(split(o).folded) for o in c.options]
     exact = [i for i, o in enumerate(folded) if o == said]
+    if not exact:
+        short = [" ".join(split(spoken(o)).folded) for o in c.options]
+        exact = [i for i, o in enumerate(short) if o == said]
     if len(exact) == 1:
         return c.options[exact[0]]
     ordinals = {_ORDINALS[f] for f in words if f in _ORDINALS and f != "one"}

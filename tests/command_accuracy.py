@@ -286,6 +286,40 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
     (win("volume", "down 20"), ["نزل الصوت 20", "وطي الصوت 20"]),
     (win("volume", "+10"), ["زود الصوت 10", "زيد الصوت عشرة بالمية", "increase the volume by 10"]),
     (win("volume", "-20"), ["نزل الصوت بنسبة 20", "نقص الصوت 20"]),
+    # the live test of 0.9.8: files, the Recycle Bin (the gate asks, once), a recording
+    (
+        win("move_files", "Desktop"),
+        [
+            "ضع الملف على سطح المكتب",
+            "حط الملف على سطح المكتب",
+            "قص الملف وضعه على سطح المكتب",
+            "قص الملف وحطه على المكتب",
+            "انقله لسطح المكتب",
+            "ودي هذا الملف على الديسكتوب",
+            "move this file to the desktop",
+            "cut the file and paste it on the desktop",
+        ],
+    ),
+    (win("move_files", "Downloads"), ["انقل الملف للتنزيلات", "حط الملفات المحددة في التنزيلات"]),
+    (win("copy_files", "Documents"), ["انسخ الملف إلى المستندات", "copy the selected files to documents"]),
+    (
+        ("window empty_bin",),
+        [
+            "فضي سلة المحذوفات",
+            "فرغ السلة",
+            "قم بإفراغ سلة المهملات",
+            "نظف سلة المحذوفات لو سمحت",
+            "empty the recycle bin",
+            "empty the trash",
+        ],
+    ),
+    (
+        ("window record_start",),
+        ["سجل الشاشة", "الحين ممكن تسجل الشاشة فيديو؟", "ابدأ تسجيل الشاشة", "صور الشاشة فيديو", "record my screen"],
+    ),
+    (("window record_stop",), ["وقف التسجيل", "أوقف تسجيل الشاشة", "stop the recording", "stop recording"]),
+    (("window maximize",), ["كبر الشاشة حقتهم", "كبر النافذة حقته"]),
+    (("window desktop",), ["أظهر سطح المكتب ثاني", "وريني سطح المكتب مرة ثانية"]),
     (win("brightness", "40"), ["خلي السطوع 40", "خلي سطوع الشاشة على 40", "set brightness to 40"]),
     ((*win("volume", "50"), N, 'open "https://www.youtube.com"'), ["خلي الصوت 50 وافتح يوتيوب"]),
     (  # the live test of 0.9.6 on the user's own PC
@@ -323,13 +357,14 @@ FOLLOW_UPS: list[tuple[tuple[str, ...], list[str]]] = [
 # The model must take these: running any of them fast would be a guess.
 PLANNER = [
     "خلي صوت كروم 50", "وطي صوت الفيديو 20", "خلي الصوت 150", "الصوت 50 دقيقة", "لا تخلي الصوت 50",
-    "ارسل رسالة لأحمد في الواتس", "احذف الملف", "احذف كل شي في التنزيلات", "فضي سلة المحذوفات", "اطفي الجهاز",
+    "ارسل رسالة لأحمد في الواتس", "احذف الملف", "احذف كل شي في التنزيلات", "اطفي الجهاز",
     "أعد تشغيل الجهاز", "افتح الواتس وارسل لأمي السلام", "افتح آخر ملف في التنزيلات", "ادفع الفاتورة",
     "سكر الجهاز", "سكر الواي فاي", "طفي البلوتوث", "افتح التنزيلات وارسل آخر ملف لأحمد", "كبر الصورة",
     "رتب الايميلات", "رتب سطح المكتب", "رتب الجدول بالتاريخ", "افتح سبوتيفاي وابحث عن فيروز",
     "افتح كروم وادخل على حسابي في البنك", "لا تسكر كروم", "ليش كروم بطيء", "سكر كل البرامج", "نزل برنامج زوم",
     "نزل كروم", "حمل الوورد", "سكر اليوتيوب", "كبر الصور", "delete this file", "send it", "open the last file",
-    "empty the recycle bin", "close all windows", "download chrome", "turn off wifi", "don't close chrome",
+    "close all windows", "انقل ملف التقرير للتنزيلات", "لا تفرغ السلة", "كيف أفرغ السلة؟", "سجل ملاحظة",
+    "سجل صوتي", "أرسل التصوير لكلود", "انقل الموعد لبكرة", "احذف الملف وفرغ السلة", "download chrome", "turn off wifi", "don't close chrome",
     "when I open chrome close word", "sort my emails by date", "open chrome and log in to my bank",
     "سكر كروم بعد ساعة", "لو كروم مفتوح سكره", "هل كروم مفتوح؟", "افتح كروم أو الوورد", "بدل ما تفتح كروم افتح الوورد",
 ]  # fmt: skip

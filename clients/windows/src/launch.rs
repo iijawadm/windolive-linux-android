@@ -789,6 +789,13 @@ pub enum WindowAction {
     Volume,
     Mute,
     Unmute,
+    /// The selected files, to one of the user's folders.
+    MoveFiles,
+    CopyFiles,
+    EmptyBin,
+    /// The screen, as a video.
+    RecordStart,
+    RecordStop,
 }
 
 impl WindowAction {
@@ -814,6 +821,11 @@ impl WindowAction {
             "volume" => WindowAction::Volume,
             "mute" => WindowAction::Mute,
             "unmute" => WindowAction::Unmute,
+            "move_files" => WindowAction::MoveFiles,
+            "copy_files" => WindowAction::CopyFiles,
+            "empty_bin" => WindowAction::EmptyBin,
+            "record_start" => WindowAction::RecordStart,
+            "record_stop" => WindowAction::RecordStop,
             _ => return None,
         })
     }

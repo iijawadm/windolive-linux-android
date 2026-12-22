@@ -209,7 +209,10 @@ def _polite_question(raw: str) -> bool:
     with a question mark, and it is a request all the same. The rest must
     still be one exact command, so a real question stays one."""
     body = raw.strip()
-    first = split(body).folded[:2]
+    words = split(body).folded
+    while words and words[0] in catalog.POLITE_WORDS | {fold("الحين"), fold("طيب")} and words[0] not in _ASKS:
+        words = words[1:]  # "الحين ممكن تسجل الشاشة؟"
+    first = words[:2]
     asks = bool(first) and (first[0] in _ASKS or first in (["can", "you"], ["could", "you"], ["would", "you"]))
     return asks and not any(q in body.rstrip("?؟ ") for q in "?؟")
 

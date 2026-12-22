@@ -156,7 +156,7 @@ impl Level {
 }
 
 /// What `window` can do to a window.
-pub const WINDOW_ACTIONS: [&str; 20] = [
+pub const WINDOW_ACTIONS: [&str; 25] = [
     "minimize",
     "maximize",
     "restore",
@@ -177,6 +177,11 @@ pub const WINDOW_ACTIONS: [&str; 20] = [
     "brightness",
     "mute",
     "unmute",
+    "move_files",
+    "copy_files",
+    "empty_bin",
+    "record_start",
+    "record_stop",
 ];
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -439,6 +444,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
                     "{action} needs a level: \"50\", \"+10\", \"-10\", \"up 80\", \"down 20\" or \"back\""
                 ));
             }
+            if matches!(action.as_str(), "move_files" | "copy_files") && name.trim().is_empty() {
+                return Err(format!("{action} needs a folder: \"Desktop\""));
+            }
             Line::Window {
                 action,
                 name: name.trim().to_string(),
@@ -662,6 +670,8 @@ mod tests {
         assert_eq!(parse(r#"window minimize "Downloads""#), w("minimize", "Downloads"));
         assert_eq!(parse("window Maximize"), w("maximize", ""));
         assert_eq!(parse(r#"window volume "50""#), w("volume", "50"));
+        assert_eq!(parse(r#"window move_files "Desktop""#), w("move_files", "Desktop"));
+        assert_eq!(parse("window empty_bin"), w("empty_bin", ""));
         assert_eq!(parse(r#"window brightness "up 80""#), w("brightness", "up 80"));
         assert_eq!(parse("window mute"), w("mute", ""));
         assert_eq!(parse(r#"window sort_date "التنزيلات""#), w("sort_date", "التنزيلات"));

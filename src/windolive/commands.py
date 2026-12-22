@@ -122,8 +122,10 @@ WINDOW_ACTIONS = (
     "minimize", "maximize", "restore", "front", "close", "left", "right",
     "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
     "undo_files", "brighter", "dimmer", "volume", "brightness", "mute", "unmute",
+    "move_files", "copy_files", "empty_bin", "record_start", "record_stop",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
+FILE_ACTIONS = ("move_files", "copy_files")  # the selected files; the name is where they go
 # "50" | "+10" | "-10" | "up 80" (never lowers) | "down 20" (never raises) |
 # "back" (as it was before the last change)
 _LEVEL = re.compile(r"(?:[+-]|up |down )?(?:100|[0-9]{1,2})|back")
@@ -422,6 +424,8 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
         return Rejected(
             raw=raw, reason=f"window {action} takes one quoted name (1-{MAX_OPEN_CHARS} chars)", index=index
         )
+    if action in FILE_ACTIONS and not name:
+        return Rejected(raw=raw, reason=f'window {action} needs a folder: window {action} "Desktop"', index=index)
     line = f"window {action}" + (f" {quote(name)}" if name else "")
     return Command("window", {"action": action, "text": name}, line, index, source=raw if raw != line else None)
 

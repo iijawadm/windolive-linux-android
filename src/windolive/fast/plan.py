@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
 from ..commands import parse_line, quote
-from . import catalog, levels, numbers, undo
+from . import catalog, files, levels, numbers, undo
 from .matcher import (
     Match,
     Words,
@@ -122,6 +122,8 @@ _OBJECTS = _f(
     "نافذه النافذه نوافذ شاشه الشاشه شباك الشباك برنامج البرنامج تطبيق التطبيق مجلد المجلد موقع الموقع "
     "window folder app application program screen the my this"
 )
+# "كبر الشاشة حقتهم": whose window it is, said after it. Never its name.
+_OWNED = _f("حقته حقتها حقتهم حقه حقها حقهم تبعه تبعها تبعهم بتاعه بتاعها بتاعهم بتاعته بتاعتها بتاعتهم")
 _LINKS = _f("علي على ع ل الى الي في من to of on in at")
 _OR = _f("او or ام")
 _THIS = _f("هذا هذه هذي هاذي هاي ذي دي ده دا this")
@@ -472,6 +474,36 @@ def match_level(w: Words, key: str, about: str | None = None) -> Plan | None:
     return Plan((f"window {what} {quote(said)}",), levels.label(what, said), id=what, key=key)
 
 
+def match_pc(w: Words, key: str) -> Plan | None:
+    """The selected files, the Recycle Bin, a recording: see files.py."""
+    if (put := files.place_files(w.folded)) is not None:
+        action, place = put
+        said = ("نسخ" if action == "copy_files" else "نقل") + f" الملف المحدد إلى {place}"
+        return Plan((f"window {action} {quote(place)}",), said, kind="files", id=action, key=key)
+    if files.empties_bin(w.folded):
+        return Plan(("window empty_bin",), "تفريغ سلة المحذوفات", kind="files", id="empty_bin", key=key)
+    if (action := files.records(w.folded)) is not None:
+        label = "بدء تسجيل الشاشة" if action == "record_start" else "إيقاف تسجيل الشاشة"
+        return Plan((f"window {action}",), label, id=action, key=key)
+    return None
+
+
+_AGAIN = _f("ثاني ثانيه تاني كمان again مره")
+
+
+def match_desktop_again(w: Words, key: str) -> Plan | None:
+    """ "أظهر سطح المكتب ثاني": once more, not a second desktop."""
+    f = list(w.folded)
+    while f and f[-1] in _AGAIN:
+        f.pop()
+    if len(f) == len(w.folded) or len(f) < 2 or tuple(f[1:]) not in _DESKTOP or f[0] not in _GO | _SHOW:
+        return None
+    return Plan(("window desktop",), "سطح المكتب", id="desktop", key=key, clears_target=True)
+
+
+_SHOW = catalog.OPEN_VERBS | _f("اظهر اظهري تظهر وريني ورني show")
+
+
 def again(text: str, about: str | None) -> Plan | None:
     """ "خليه 50" right after a command about the sound or the brightness."""
     w = clean(text)
@@ -643,14 +675,19 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
     raw = split(text)
     if len(raw) >= 3 and raw.folded[0] == "ودي" and (raw.folded[-1] in _SIDES or stem(raw.folded[-1]) in _SIDES):
         w = raw  # "ودي الوورد يمين" is "put", not the polite "ودي" (I'd like)
+    if len(w) >= 3 and w.folded[-1] in _OWNED and w.folded[-2] in _OBJECTS:
+        w = w.take(0, len(w) - 1)
     whole, w = w, drop_place(w)
+    key = key_of(text)
+    if ("?" not in text and "؟" not in text or guarded(text, w) != "question") and (p := match_pc(whole, key)):
+        return p, "ok"  # "قص الملف وحطه على سطح المكتب" is one job
     if why := guarded(text, w):
         # "افتح يوتيوب وابحث عن قطط" is one search: matcher reads it whole.
         m, _ = find(text)
         return (_from_match(m), "ok") if m is not None else (None, why)
-    key = key_of(text)
     for p in (
         match_level(whole, key),
+        match_desktop_again(whole, key),
         match_new_folder(whole, key),  # "على سطح المكتب" is where it goes
         match_file_search(w, key),
         match_it(w, key, last),
@@ -704,7 +741,7 @@ _JOB_VERBS = (
     | _SORT
     | catalog.SEARCH_VERBS
     | _f(
-        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم undo show hide mute"
+        "خذ خد خود اخذ صور take سوي انشئ اعمل وريني ورني اظهر اخفي شيل شل تراجع كبر وطي ارفع نزل اكتم فرغ افرغ انقل انسخ قص سجل empty record undo show hide mute"
     )
 )
 

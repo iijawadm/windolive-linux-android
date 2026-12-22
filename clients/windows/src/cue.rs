@@ -57,7 +57,12 @@ pub fn spot(action: WindowAction, f: &Frame) -> Option<(i32, i32)> {
         | WindowAction::Brightness
         | WindowAction::Volume
         | WindowAction::Mute
-        | WindowAction::Unmute => None,
+        | WindowAction::Unmute
+        | WindowAction::MoveFiles
+        | WindowAction::CopyFiles
+        | WindowAction::EmptyBin
+        | WindowAction::RecordStart
+        | WindowAction::RecordStop => None,
         _ => Some(title),
     }
 }

@@ -333,7 +333,7 @@ pub fn make_folder(place: &Path, name: &str) -> Result<&'static str, String> {
     Ok("new-folder")
 }
 
-fn known_folder(f: KnownFolder) -> Result<HSTRING, String> {
+pub(super) fn known_folder(f: KnownFolder) -> Result<HSTRING, String> {
     let id = match f {
         KnownFolder::Downloads => &FOLDERID_Downloads,
         KnownFolder::Documents => &FOLDERID_Documents,

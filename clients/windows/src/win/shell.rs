@@ -17,7 +17,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Shell::{
     IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellWindows, IWebBrowser2,
-    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, Shell, ShellWindows,
+    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SWC_DESKTOP,
+    SWFO_NEEDDISPATCH, Shell, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
 use windows::core::{HSTRING, Interface, w};
@@ -40,7 +41,7 @@ pub(super) fn with_shell<T: Send + 'static>(
 }
 
 /// The same with its own limit, for a job a busy Explorer answers late.
-fn with_shell_for<T: Send + 'static>(
+pub(super) fn with_shell_for<T: Send + 'static>(
     wait: Duration,
     job: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
 ) -> Option<T> {
@@ -104,6 +105,20 @@ pub fn sort(hwnd: isize, action: WindowAction) -> bool {
 }
 
 fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
+    let Some(view) = folder_view(hwnd)? else {
+        return Ok(false);
+    };
+    // SAFETY: a live view.
+    unsafe {
+        view.SetSortColumns(&[by])?;
+        let mut now = [SORTCOLUMN::default()];
+        view.GetSortColumns(&mut now)?;
+        Ok(now[0] == by)
+    }
+}
+
+/// The folder shown in the File Explorer window `hwnd`.
+fn folder_view(hwnd: isize) -> windows::core::Result<Option<IFolderView2>> {
     // SAFETY: documented shell interfaces; every one is released when dropped.
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
@@ -123,14 +138,34 @@ fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
             if !IsWindowVisible(view.GetWindow()?).as_bool() {
                 continue;
             }
-            let view: IFolderView2 = view.cast()?;
-            view.SetSortColumns(&[by])?;
-            let mut now = [SORTCOLUMN::default()];
-            view.GetSortColumns(&mut now)?;
-            return Ok(now[0] == by);
+            return view.cast().map(Some);
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// The folder a person means by "this file": the desktop when it is in front,
+/// else the topmost open folder, else the desktop.
+pub(super) fn front_folder() -> windows::core::Result<IFolderView2> {
+    let folder = super::window::list()
+        .into_iter()
+        .find(|(_, w)| w.folder && !w.minimized)
+        .map(|(h, _)| h);
+    if let Some(h) = folder.filter(|_| !desktop_in_front())
+        && let Some(view) = folder_view(h)?
+    {
+        return Ok(view);
+    }
+    // SAFETY: documented shell interfaces; every one is released when dropped.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let (none, mut hwnd) = (VARIANT::default(), 0);
+        let desktop = windows.FindWindowSW(&none, &none, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let top: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        top.QueryActiveShellView()?.cast()
+    }
 }
 
 /// Show `path` selected in a File Explorer window of its folder.
@@ -151,15 +186,22 @@ pub fn reveal(path: &std::path::Path) -> bool {
     .is_some()
 }
 
-/// Is File Explorer or the desktop in front, so keys act on the user's files?
-pub fn files_in_front() -> bool {
+fn front_class() -> String {
     // SAFETY: plain reads of the window in front.
-    let class = unsafe {
+    unsafe {
         let mut name = [0u16; 64];
         let n = GetClassNameW(GetForegroundWindow(), &mut name).max(0) as usize;
         String::from_utf16_lossy(&name[..n])
-    };
-    FOLDER_CLASSES.contains(&class.as_str()) || ["Progman", "WorkerW"].contains(&class.as_str())
+    }
+}
+
+fn desktop_in_front() -> bool {
+    ["Progman", "WorkerW"].contains(&front_class().as_str())
+}
+
+/// Is File Explorer or the desktop in front, so keys act on the user's files?
+pub fn files_in_front() -> bool {
+    FOLDER_CLASSES.contains(&front_class().as_str()) || desktop_in_front()
 }
 
 /// The names on the taskbar's buttons (pinned and running apps), read from

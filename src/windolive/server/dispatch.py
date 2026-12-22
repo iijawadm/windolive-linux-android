@@ -19,11 +19,16 @@ from ..commands import (
     MUTATING,
     Command,
     client_line,
+    command_element,
     describe_command,
+    element_describe,
+    element_names,
     parse_line,
     quote,
 )
 from ..elements import _clean_text
+from ..fast import buttons, files
+from ..fast.matcher import clean
 from ..instant import is_browser
 from ..picture import Picture
 from ..platforms import resolve_platform
@@ -463,11 +468,24 @@ RECOVERY_HINTS |= {
     'window volume "50" for the sound, press win+a for quick settings, win+n for notifications.',
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
+    "files_none": "no file is selected in the folder in front. Press the file once (press #N) so it is selected, then "
+    "write the same line again.",
+    "files_same": "the file is in that folder already. Tell the user so.",
+    "files_failed": "Windows did not move it: it may be open in a program, large or protected. Look at the folder "
+    "before you say anything about it, and never drag it instead.",
+    "files_place": "files go to Desktop, Downloads, Documents, Pictures, Music or Videos with this line.",
+    "bin": "Windows did not empty the Recycle Bin. Tell the user so.",
+    "recording_unseen": "the recording shortcut was pressed once and is not pressed again: a second press takes it "
+    "back. Look for the recording box on the screen and say what you see. Windows records an app, not the desktop.",
+    "recording_none": "nothing is being recorded now. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
-NOT_POSTED_ERRORS = ("taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name")
+NOT_POSTED_ERRORS = (
+    "taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name",
+    "files_none", "files_same", "files_failed", "files_place", "bin", "recording_unseen", "recording_none",
+)  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
@@ -639,7 +657,7 @@ class SessionBrain(Brain):
                         assessment.cancel()
                         assessment = plan = None
                     self._address = ""
-            if self._ran_already(cmd, timing, assessment):
+            if self._ran_already(cmd, timing, assessment) or self._not_that_way(cmd, timing, assessment):
                 return
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
             self._not_run(cmd)
@@ -711,6 +729,8 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._just_ran = self._once(cmd)
+            if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
+                s.last_picture = (s.clock.now(),)
             self._recoveries = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
@@ -745,6 +765,56 @@ class SessionBrain(Brain):
             f"{cmd.raw} already ran and worked, so it was not run again. Go on with the next part of the task, "
             "or write done if nothing is left."
         )
+        if self._again > MAX_AGAIN:
+            self.refused = (cmd, "", "")
+            self.killswitch.trigger("the same step over and over")
+        return True
+
+    def _better_way(self, cmd) -> str | None:
+        """Why this line is surely not what the user asked for, and what is;
+        None for every other line."""
+        words = clean(self.task).folded
+        if cmd.verb == "press":
+            keys = set(cmd.args["keys"])
+            if keys == {"cmd", "option", "r"}:
+                return (
+                    "it is a switch: a second press stops the recording. Write window record_start to begin, or "
+                    "window record_stop to end; both check what Windows does"
+                )
+            if "printscreen" in keys and self.executor.s.has_picture() and files.sends_picture(words):
+                return (
+                    "the user wants the picture that was taken already, not a new one. It is on the clipboard: open the "
+                    "app it goes to, press its message box, then press ctrl+v and look that the picture is there"
+                )
+        if cmd.verb == "drag" and files.moves_files(words) and not {"اسحب", "drag"} & set(words):
+            return (
+                "a drag drops a file wherever it lands. Select the file with one press, then write window move_files "
+                '"Desktop" or window copy_files "Desktop" (Downloads, Documents, Pictures, Music and Videos too)'
+            )
+        el = command_element(cmd) if cmd.verb == "el_press" else None
+        if el and el.get("role") == "button" and buttons.wrong(words, element_names(el)):
+            table = self.elements.latest if self.elements is not None else None
+            names = {n: element_names(e) for n, e in table.elements.items()} if table is not None else {}
+            n = buttons.right(words, names)
+            return f"it is {element_describe(el)}, not the button the user asked for" + (
+                f". That one is #{n}"
+                if n is not None
+                else ". No such button is listed: a Send button often shows only once something is written, and in a "
+                "message box with text press return sends it"
+            )
+        return None
+
+    def _not_that_way(self, cmd, timing, assessment) -> bool:
+        """A line that would do something else than what was asked does not
+        run; the model is told why and the rest of its turn is dropped."""
+        if self._stopping() or (why := self._better_way(cmd)) is None:
+            return False
+        self._skip(cmd, timing, assessment, "not what was asked")
+        self.feedback.append(f"{cmd.raw} was not run: {why}.")
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        self._again += 1
         if self._again > MAX_AGAIN:
             self.refused = (cmd, "", "")
             self.killswitch.trigger("the same step over and over")

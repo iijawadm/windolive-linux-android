@@ -1865,6 +1865,7 @@ def risk_answer(answers, name: str) -> Answer | None:
 # Ctrl+Z in File Explorer: the last move, copy, rename or delete there, which
 # may be the user's own from hours ago.
 UNDOES_FILES = "undoes the last change to files"
+EMPTIES_BIN = "empties the Recycle Bin for good"
 
 
 def window_closes(cmd: Command) -> str | None:
@@ -2025,6 +2026,8 @@ class SafetyGate:
             return Verdict("confirm", why)
         if cmd.verb == "window" and cmd.args.get("action") == "undo_files":
             return Verdict("confirm", UNDOES_FILES)
+        if cmd.verb == "window" and cmd.args.get("action") == "empty_bin":
+            return Verdict("confirm", EMPTIES_BIN)
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -2140,6 +2143,25 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def _says_it_all(self, cmd: Command, targets: Sequence[dict], target: str) -> str | None:
+        """What the offline word list judges for a line that cannot send,
+        delete or pay by itself, whatever the task says: opening an app,
+        taking a picture, pasting, and one plain line written into a named
+        field. The step that does send asks when it comes. None: every other
+        line is judged with its task. In the 0.9.8 live test "send" in the
+        request made each of these ask, three questions for one message."""
+        if self.platform != "windows":
+            return None
+        if cmd.verb == "press":
+            keys = set(cmd.args["keys"])
+            return f"Proposed action: {cmd.raw}" if "printscreen" in keys or keys == {"control", "v"} else None
+        if cmd.verb == "open":
+            return f"Proposed action: {cmd.raw}"
+        if cmd.verb == "el_type" and plain_line(cmd.args["text"]) and self._names_its_job(cmd, targets):
+            # Not the words written: "I sent it to you" sends nothing.
+            return f"Proposed action: write into{target}"
+        return None
+
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
     ) -> tuple[float | None, float, str]:
@@ -2154,6 +2176,9 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
+        alone = self._says_it_all(cmd, targets, target)
+        if alone and getattr(self.decider, "name", "") == self.fallback.name:
+            text = alone  # a word list cannot weigh a task: it only finds "send" in it
         if self.decider is not None:
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
@@ -2195,7 +2220,8 @@ class SafetyGate:
         # So does an element that names nothing: a bare icon button may be Send,
         # and the page around a control the app did not list says only its title.
         known = bool(what) and self._names_its_job(cmd, targets)
-        answers = await self.fallback.decide([question], text=text if not known or is_focus_key(cmd) else action)
+        about = alone or (text if not known or is_focus_key(cmd) else action)
+        answers = await self.fallback.decide([question], text=about)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)

@@ -155,6 +155,10 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - "This window", "it" and "ها" mean the window in front, or the one the task last named.
 - "Sort by date" in a folder is window sort_date "Downloads" (sort_name, sort_size and sort_type too).
 - The sound and the screen's brightness: window volume "50" and window brightness "50" set the exact percentage in one step and are checked ("+10" or "-10" for a bit more or less); window mute and window unmute. Never press the volume keys for these. Wi-Fi and Bluetooth: press win+a, once. Never click the taskbar: those clicks are refused.
+- A file the user wants moved or copied: press it once so it is selected, then window move_files "Desktop" or window copy_files "Desktop" (Downloads, Documents, Pictures, Music and Videos too). Windows does it and checks that it arrived. Never drag a file.
+- window empty_bin empties the Recycle Bin: write it at once and open nothing first; the user is asked once. window record_start and window record_stop record the screen as a video: never press win+alt+r, a second press stops it.
+- "Send the screenshot": it is on the clipboard since it was taken. Never take another. Open the app, press its message box, press ctrl+v, look that the picture is in the box, then send it once.
+- Press the button that was asked for, by its name in the list. "Send" is never "Talk", "Voice" or a microphone; when no Send is listed and the text is written, press return sends it.
 - A new folder: open "Desktop new folder NAME" (Downloads, Documents, Pictures, Music and Videos too). It makes it and shows it; type nothing.
 - A web address: open "https://...". Never type one into the address bar.
 - Close or minimize a program by its short name: window close "Notepad", not its whole title. Notepad is Windows' own; Notepad++ is another program.
@@ -174,6 +178,9 @@ WIN_OPEN_COMMAND_LINE = (
     "without a name, the window in front)\n"
     'open "Desktop new folder Trip" (make a folder)\n'
     "window undo_files         (undo the last move, rename or delete of the user's files; only when they ask for that)\n"
+    'window move_files "Desktop" (move the selected files there; window copy_files copies them)\n'
+    "window empty_bin          (empty the Recycle Bin; the user is asked once)\n"
+    "window record_start       (record the screen; window record_stop ends it)\n"
     "window desktop            (show the desktop; window restore_all brings the windows back)\n"
     'window volume "50"        (the PC\'s sound in percent; also "+10", "-10"; window mute, window unmute)\n'
     'window brightness "50"    (the screen\'s brightness in percent; also "+10", "-10")\n'

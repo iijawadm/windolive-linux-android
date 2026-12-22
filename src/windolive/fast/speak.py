@@ -18,6 +18,8 @@ _WINDOW = {
     "front": ("إظهار", "show"),
     "left": ("وضع على اليسار", "move to the left"),
     "right": ("وضع على اليمين", "move to the right"),
+    "move_files": ("نقل الملف إلى", "move the file to"),
+    "copy_files": ("نسخ الملف إلى", "copy the file to"),
     "sort_name": ("ترتيب بالاسم", "sort by name"),
     "sort_date": ("ترتيب بالتاريخ", "sort by date"),
     "sort_size": ("ترتيب بالحجم", "sort by size"),
@@ -33,6 +35,9 @@ _WHOLE = {
     "volume": ("ضبط الصوت", "set the volume"),
     "brightness": ("ضبط السطوع", "set the brightness"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
+    "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
+    "record_start": ("بدء تسجيل الشاشة", "start recording the screen"),
+    "record_stop": ("إيقاف تسجيل الشاشة", "stop recording the screen"),
 }
 _PRESS = {
     "volumeup": ("رفع الصوت", "turn the volume up"),
@@ -70,6 +75,27 @@ _WHY = {
         "ويندوز ما لقى سماعة يقدر يضبط صوتها",
         "Windows found no sound output it can set",
     ),
+    "files_none": (
+        "ما فيه ملف محدد. اضغط على الملف مرة وحدة وقل لي من جديد",
+        "no file is selected; click the file once and tell me again",
+    ),
+    "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
+    "files_failed": (
+        "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",
+        "Windows did not finish it; the file may be open, large or protected",
+    ),
+    "files_place": (
+        "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو بس",
+        "files can go to Desktop, Downloads, Documents, Pictures, Music or Videos",
+    ),
+    "bin": ("ويندوز ما فرّغ السلة", "Windows did not empty the Recycle Bin"),
+    "recording_unseen": (
+        "ضغطت اختصار التسجيل مرة وحدة وما قدرت أتأكد. شوف مربع التسجيل على الشاشة؛ ويندوز ما يسجل سطح المكتب نفسه، "
+        "لازم يكون قدامك برنامج",
+        "the recording shortcut was pressed once and I could not confirm it. Look for the recording box; Windows "
+        "records an app, not the desktop itself",
+    ),
+    "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),
     "folder_failed": ("ويندوز ما سمح بإنشاء المجلد هناك", "Windows did not allow a folder there"),

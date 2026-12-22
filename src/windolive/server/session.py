@@ -446,6 +446,7 @@ class Session(FastSession):
         self.not_done: dict[int, list[str]] = {}  # a job's steps that were refused, in plain words
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
+        self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
         self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
@@ -1402,6 +1403,12 @@ class Session(FastSession):
                             # made every single step ask (0.9.6).
                             b.hints.append(extra)
                             b.private_hints.append(extra)
+                        if self.fast_windows() and self.has_picture() and fast.sends_picture(t.title):
+                            b.hints.append(
+                                "The screenshot was taken already and is on the clipboard. Do not take another. Open the "
+                                "app it goes to by name, press its message box, press ctrl+v, and look: the picture has "
+                                "to show in the box. Only then send it, once. Never say it is attached before you see it."
+                            )
                         if self.fast_windows() and (several := fast.jobs(t.title)):
                             listed = "; ".join(f"{i}) {job}" for i, job in enumerate(several, 1))
                             b.hints.append(

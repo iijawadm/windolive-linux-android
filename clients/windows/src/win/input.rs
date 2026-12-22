@@ -383,6 +383,16 @@ impl Input for WinInput {
         if action == WindowAction::UndoFiles {
             return self.undo_files();
         }
+        match action {
+            WindowAction::MoveFiles | WindowAction::CopyFiles => {
+                return super::files::send(name, action == WindowAction::CopyFiles);
+            }
+            WindowAction::EmptyBin => return super::files::empty_bin(),
+            WindowAction::RecordStart | WindowAction::RecordStop => {
+                return super::record::switch(action == WindowAction::RecordStart, || self.record_keys());
+            }
+            _ => {}
+        }
         if action.of_the_pc() {
             let level = || Level::parse(name).ok_or("bad_command: not a level");
             return match action {
@@ -429,6 +439,14 @@ impl Input for WinInput {
 }
 
 impl WinInput {
+    /// Win+Alt+R, once.
+    fn record_keys(&mut self) -> Result<&'static str, String> {
+        let keys = ["cmd", "option", "r"].map(String::from);
+        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.clone() });
+        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.clone() });
+        self.drive(&down.chain(up).collect::<Vec<_>>(), None)
+    }
+
     /// Ctrl+Z in File Explorer, once the user said yes to it: their answer
     /// may have left it a moment before it is in front again.
     fn undo_files(&mut self) -> Result<&'static str, String> {

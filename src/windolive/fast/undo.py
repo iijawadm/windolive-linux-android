@@ -69,6 +69,10 @@ def _reverse(line: str) -> str | None:
         name, action = str(p.args["text"]), p.args["action"]
         if action == "desktop":
             return "window restore_all"
+        if action == "move_files":
+            return "window undo_files"  # asked about first (safety/gate.py)
+        if action == "record_start":
+            return "window record_stop"
         if action in LEVEL_ACTIONS:
             return f'window {action} "back"'  # the client knows where it was
         if action in ("mute", "unmute"):

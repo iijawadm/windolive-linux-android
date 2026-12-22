@@ -242,7 +242,12 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::Brightness
             | WindowAction::Volume
             | WindowAction::Mute
-            | WindowAction::Unmute => {
+            | WindowAction::Unmute
+            | WindowAction::MoveFiles
+            | WindowAction::CopyFiles
+            | WindowAction::EmptyBin
+            | WindowAction::RecordStart
+            | WindowAction::RecordStop => {
                 return Err("bad_command: this takes no window".into());
             }
             // Every window, not one: see `run`.

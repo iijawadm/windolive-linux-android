@@ -281,7 +281,12 @@ pub fn describe_ar(what: &str) -> String {
     if let Some(ms) = after("wait").and_then(|r| r.strip_suffix("ms")) {
         return format!("انتظار {} ملّي ثانية", ms.trim());
     }
-    for (en, ar) in [("set volume", "ضبط الصوت"), ("set brightness", "ضبط سطوع الشاشة")] {
+    for (en, ar) in [
+        ("set volume", "ضبط الصوت"),
+        ("set brightness", "ضبط سطوع الشاشة"),
+        ("move the files to", "نقل الملفات إلى"),
+        ("copy the files to", "نسخ الملفات إلى"),
+    ] {
         if let Some(level) = after(en) {
             return format!("{ar}: {}", level.trim_matches('"'));
         }
@@ -289,6 +294,9 @@ pub fn describe_ar(what: &str) -> String {
     match w {
         "mute the sound" => return "كتم الصوت".into(),
         "unmute the sound" => return "إرجاع الصوت".into(),
+        "empty the Recycle Bin" => return "تفريغ سلة المحذوفات".into(),
+        "start recording the screen" => return "بدء تسجيل الشاشة".into(),
+        "stop recording the screen" => return "إيقاف تسجيل الشاشة".into(),
         _ => {}
     }
     if let Some((action, name)) = w.split_once(" window")
@@ -335,6 +343,11 @@ mod tests {
         assert_eq!(describe_ar("close window"), "إغلاق نافذة");
         assert_eq!(describe_ar(r#"set volume "50""#), "ضبط الصوت: 50");
         assert_eq!(describe_ar("mute the sound"), "كتم الصوت");
+        assert_eq!(
+            describe_ar(r#"move the files to "Desktop""#),
+            "نقل الملفات إلى: Desktop"
+        );
+        assert_eq!(describe_ar("empty the Recycle Bin"), "تفريغ سلة المحذوفات");
         assert_eq!(describe_ar("scroll down"), "تمرير لتحت");
         assert_eq!(describe_ar("let go of shift"), "إفلات: shift");
         assert_eq!(describe_ar("finish: all set"), "إنهاء: all set");

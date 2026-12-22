@@ -315,6 +315,7 @@ BLIND_KEYS = {
     ("volumeup",): 10,
     ("volumedown",): 10,
     ("mute",): 2,
+    ("control", "x"): 3,
     ("playpause",): 4,
     ("cmd",): 4,
     ("cmd", "a"): 3,
@@ -2461,7 +2462,7 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
-        looked = False  # the model was already sent back once to look before done
+        looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         while turn < self.cfg.max_turns:
@@ -2621,7 +2622,7 @@ class Brain:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 if (
-                    not looked
+                    looked < 2
                     and self.cfg.verify_done
                     and not self.cfg.dry_run
                     and self._turn_verbs & CAN_MISS
@@ -2630,7 +2631,7 @@ class Brain:
                 ):
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
-                    looked = True
+                    looked += 1
                     await self._settle()
                     self._log("done_check", ok=False, reason="done before its result was seen")
                     self.feedback.append(LOOK_BEFORE_DONE)
