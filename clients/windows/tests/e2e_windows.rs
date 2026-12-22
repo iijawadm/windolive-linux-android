@@ -488,6 +488,20 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
         ]
     };
     let mut b = win::backends(Some(target), false).unwrap();
+    // The fixture has to be in front, as the app the person works in is. A
+    // window started right after another program closed (a browser, in the
+    // test before this one) is not always given the front by Windows.
+    let until = Instant::now() + Duration::from_secs(5);
+    while win::window::front() != main.0 as isize && Instant::now() < until {
+        let _ = win::window::switch_to(main);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        win::window::front(),
+        main.0 as isize,
+        "the fixture is not in front: {:?}",
+        win::window::list()
+    );
     let mut events = click(fx_, fy);
     events.push(PlannedEvent::Unicode {
         text: "hello drive".into(),
@@ -1437,10 +1451,18 @@ fn a_document_is_saved_by_name() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+    // Notepad's window is listed before it takes keys on a machine that
+    // starts it for the first time: the person saves a document they have
+    // been writing in, not one that is still loading.
+    std::thread::sleep(Duration::from_secs(3));
     let line = format!("Desktop/{name}");
     let since = Instant::now();
     let saved = b.input.window("save_as", &line);
-    eprintln!("window save_as: {saved:?} in {} ms", since.elapsed().as_millis());
+    eprintln!(
+        "window save_as: {saved:?} in {} ms; front {:?}",
+        since.elapsed().as_millis(),
+        win::window::list().first()
+    );
     let there = file.exists();
     let again = b.input.window("save_as", &line);
     let _ = b.input.window("close", "Notepad");
@@ -1765,7 +1787,7 @@ fn acceptance_a_program_really_opens_by_its_name() {
     // Leave the desktop as it was found: the tests after this one need their
     // own window in front. A first run of Chrome can open a second window
     // after the first is closed, so on a machine that had no Chrome open the
-    // processes this test started are ended when closing was not enough.
+    // processes this test started are always ended.
     let closed = b.input.window("close", "Chrome");
     let until = Instant::now() + Duration::from_secs(10);
     while chrome() > before && Instant::now() < until {
@@ -1775,7 +1797,7 @@ fn acceptance_a_program_really_opens_by_its_name() {
         "close Chrome: {closed:?}, {} of its windows left",
         chrome() - before.min(chrome())
     );
-    if chrome() > before && before == 0 {
+    if before == 0 {
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/IM", "chrome.exe"])
             .output();
