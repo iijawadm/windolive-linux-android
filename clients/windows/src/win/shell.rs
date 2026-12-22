@@ -3,7 +3,7 @@
 //! folder, and read what is on the taskbar. Each runs on a thread of its
 //! own with a time limit, so a busy Explorer never holds the session.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
@@ -26,10 +26,22 @@ use crate::launch::WindowAction;
 use crate::winlist::FOLDER_CLASSES;
 
 const WAIT: Duration = Duration::from_secs(3);
+/// How long sorting a folder may take: Explorer is slow right after it opens one.
+const SORT_WAIT: Duration = Duration::from_secs(8);
+const SORT_RETRY: Duration = Duration::from_secs(2);
+const SORT_AGAIN: Duration = Duration::from_millis(100);
 
 /// Run `job` on its own thread with a COM apartment; None when it takes too
 /// long (it goes on alone and its answer is dropped).
 fn with_shell<T: Send + 'static>(job: impl FnOnce() -> windows::core::Result<T> + Send + 'static) -> Option<T> {
+    with_shell_for(WAIT, job)
+}
+
+/// The same with its own limit, for a job a busy Explorer answers late.
+fn with_shell_for<T: Send + 'static>(
+    wait: Duration,
+    job: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // SAFETY: a COM apartment for this new thread, once.
@@ -38,7 +50,7 @@ fn with_shell<T: Send + 'static>(job: impl FnOnce() -> windows::core::Result<T> 
         }
         let _ = tx.send(job());
     });
-    rx.recv_timeout(WAIT).ok()?.ok()
+    rx.recv_timeout(wait).ok()?.ok()
 }
 
 /// Minimize every window, or put back what that minimized.
@@ -70,38 +82,53 @@ fn column(action: WindowAction) -> Option<SORTCOLUMN> {
 
 /// Sort the folder shown in the File Explorer window `hwnd`; true once the
 /// folder itself says it is sorted that way.
+///
+/// Explorer may answer late, so one answer is given up to `SORT_WAIT`. A
+/// folder that has just opened may not have its view yet: a "no" is asked
+/// again, only for `SORT_RETRY`, as some folders cannot be sorted at all.
 pub fn sort(hwnd: isize, action: WindowAction) -> bool {
     let Some(by) = column(action) else { return false };
-    with_shell(move || {
-        // SAFETY: documented shell interfaces; every one is released when dropped.
-        unsafe {
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
-            for i in 0..windows.Count()? {
-                let Ok(item) = windows.Item(&VARIANT::from(i)) else {
-                    continue;
-                };
-                let Ok(browser) = item.cast::<IWebBrowser2>() else {
-                    continue;
-                };
-                if browser.HWND().map(|h| h.0).unwrap_or(0) != hwnd {
-                    continue;
-                }
-                let top: IShellBrowser = item.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
-                let view = top.QueryActiveShellView()?;
-                // Tabs share one window: only the one that shows counts.
-                if !IsWindowVisible(view.GetWindow()?).as_bool() {
-                    continue;
-                }
-                let view: IFolderView2 = view.cast()?;
-                view.SetSortColumns(&[by])?;
-                let mut now = [SORTCOLUMN::default()];
-                view.GetSortColumns(&mut now)?;
-                return Ok(now[0] == by);
+    let until = Instant::now() + SORT_RETRY;
+    with_shell_for(SORT_WAIT, move || {
+        loop {
+            let done = sort_now(hwnd, by);
+            if matches!(done, Ok(true)) || Instant::now() + SORT_AGAIN >= until {
+                return done;
             }
+            std::thread::sleep(SORT_AGAIN);
         }
-        Ok(false)
     })
     .unwrap_or(false)
+}
+
+fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
+    // SAFETY: documented shell interfaces; every one is released when dropped.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        for i in 0..windows.Count()? {
+            let Ok(item) = windows.Item(&VARIANT::from(i)) else {
+                continue;
+            };
+            let Ok(browser) = item.cast::<IWebBrowser2>() else {
+                continue;
+            };
+            if browser.HWND().map(|h| h.0).unwrap_or(0) != hwnd {
+                continue;
+            }
+            let top: IShellBrowser = item.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+            let view = top.QueryActiveShellView()?;
+            // Tabs share one window: only the one that shows counts.
+            if !IsWindowVisible(view.GetWindow()?).as_bool() {
+                continue;
+            }
+            let view: IFolderView2 = view.cast()?;
+            view.SetSortColumns(&[by])?;
+            let mut now = [SORTCOLUMN::default()];
+            view.GetSortColumns(&mut now)?;
+            return Ok(now[0] == by);
+        }
+    }
+    Ok(false)
 }
 
 /// Show `path` selected in a File Explorer window of its folder.
