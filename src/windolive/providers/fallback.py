@@ -5,11 +5,13 @@ the same company takes over for the rest of the run."""
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from ..commands import coordinate_space
@@ -95,12 +97,19 @@ class FallbackProvider:
         backups: Sequence[str],
         make: Callable[[str], Provider],
         clock: Callable[[], float] = time.monotonic,
+        rest_file: Path | None = None,
     ):
         self._specs = [first, *backups]
         self._make = make
         self._clock = clock
         self._at = 0
         self._rest: dict[int, tuple[float, int]] = {}  # model -> (left alone until, failures in a row)
+        # A model over its limit stays so when the app is started again: the
+        # file keeps until when (wall clock), so the first request of a new
+        # start does not spend seconds asking it once more (0.9.10 log).
+        self._rest_file = rest_file
+        self._limited: dict[str, tuple[float, int]] = {}
+        self._recall()
         self._current = make(first)
         self._made: dict[int, Provider | None] = {0: self._current}
         # The brain reads the coordinate space once: a backup must use the same.
@@ -109,6 +118,8 @@ class FallbackProvider:
         # why). The person chose the first one; a smaller one makes more
         # mistakes, and without a word they blame the app.
         self.on_switch: Callable[[str, str, str], Awaitable[None]] | None = None
+        if self._resting(0) and (nxt := self._next({0})) is not None and not self._resting(nxt):
+            self._use(nxt)  # recalled: start on the one that answered last time
 
     @property
     def name(self) -> str:
@@ -131,6 +142,51 @@ class FallbackProvider:
     def _resting(self, i: int) -> bool:
         return self._clock() < self._rest.get(i, (0.0, 0))[0]
 
+    def _recall(self) -> None:
+        if self._rest_file is None:
+            return
+        try:
+            kept = json.loads(self._rest_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        now = time.time()
+        for i, spec in enumerate(self._specs):
+            entry = kept.get(spec) if isinstance(kept, dict) else None
+            try:
+                until, tries = float(entry[0]), int(entry[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            left = min(until - now, LIMIT_REST_MAX_S)  # a clock set back never rests it longer
+            if left > 0 and tries > 0:
+                self._rest[i] = (self._clock() + left, tries)
+                self._limited[spec] = (until, tries)
+        if self._rest:
+            note("over its limit when the app last ran, left alone: " + ", ".join(self._specs[i] for i in self._rest))
+
+    def _remember(self) -> None:
+        if self._rest_file is None:
+            return
+        try:
+            if self._limited:
+                self._rest_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._rest_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps({k: list(v) for k, v in self._limited.items()}), encoding="utf-8")
+                tmp.replace(self._rest_file)
+            else:
+                self._rest_file.unlink(missing_ok=True)
+        except OSError as exc:
+            note(f"model rests not saved: {exc}")
+
+    def _works(self, i: int | None = None) -> None:
+        """Model `i` answered (None: the first one did, and all rests ended)."""
+        before = dict(self._limited)
+        if i is None:
+            self._limited.clear()
+        else:
+            self._limited.pop(self._specs[i], None)
+        if before != self._limited:
+            self._remember()
+
     def _failed(self, i: int, why: str) -> None:
         """Leave model `i` alone for a while. Asking one that is over its
         limit again costs a second or more of every few jobs, so the wait
@@ -140,6 +196,9 @@ class FallbackProvider:
         if why == "limit":
             wait = min(LIMIT_REST_MAX_S, RETRY_FIRST_AFTER_S * 4 ** (tries - 1))
         self._rest[i] = (self._clock() + wait, tries)
+        if why == "limit":
+            self._limited[self._specs[i]] = (time.time() + wait, tries)
+            self._remember()
 
     def _next(self, tried: set[int]) -> int | None:
         """The best model not tried this turn; one that is resting only when
@@ -245,6 +304,7 @@ class FallbackProvider:
                         if len(self._specs) > 1:
                             note(f"{name} failed too ({error_text(what, limit=160)}); no other model left")
                             self._rest.clear()
+                            self._works()
                             self._use(0)
                         raise what
                     tried.add(nxt)
@@ -261,6 +321,7 @@ class FallbackProvider:
                         await other.close()
                 runs = [run]
                 self._rest.pop(run.at, None)
+                self._works(run.at)
                 self._use(run.at)
                 if failed and run.at != chosen and self.on_switch is not None:
                     # Told once it answers: a second model that fails too is

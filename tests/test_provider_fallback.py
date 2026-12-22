@@ -300,3 +300,61 @@ def test_a_local_model_with_no_backup_is_never_asked_twice(quick):
                 yield t
 
     assert run(FallbackProvider("a", [], Once)) == ["slow", "er"] and len(asked) == 1
+
+
+# ------------------------------------- a model over its limit, after a restart
+
+
+def test_a_model_over_its_limit_is_not_asked_again_after_a_restart(tmp_path):
+    import json
+
+    rests = tmp_path / "model-rest.json"
+    asked = []
+
+    def make(spec, errors=("HTTP 429 from x: quota",)):
+        stub = Stub(spec, list(errors) if spec == "a" else [])
+        real = stub.stream
+
+        async def stream(messages, **kw):
+            asked.append(spec)
+            async for t in real(messages, **kw):
+                yield t
+
+        stub.stream = stream
+        return stub
+
+    first = FallbackProvider("a", ["b"], make, rest_file=rests)
+    assert run(first) == ["from b"] and asked == ["a", "b"]
+    assert list(json.loads(rests.read_text(encoding="utf-8"))) == ["a"]
+
+    # The app is started again: `a` would answer now, but it is over its
+    # limit for a while yet, so the request goes straight to `b`.
+    asked.clear()
+    again = FallbackProvider("a", ["b"], lambda s: make(s, ()), rest_file=rests)
+    assert run(again) == ["from b"] and asked == ["b"]
+
+
+def test_a_rest_that_is_over_or_unreadable_is_forgotten(tmp_path):
+    import json
+    import time
+
+    rests = tmp_path / "model-rest.json"
+    rests.write_text(json.dumps({"a": [time.time() - 5, 1]}), encoding="utf-8")
+    assert run(FallbackProvider("a", ["b"], lambda s: Stub(s), rest_file=rests)) == ["from a"]
+    rests.write_text("not json", encoding="utf-8")
+    assert run(FallbackProvider("a", ["b"], lambda s: Stub(s), rest_file=rests)) == ["from a"]
+    # A clock that was set forward when it was written never rests it for days.
+    rests.write_text(json.dumps({"a": [time.time() + 30 * 86400, 1]}), encoding="utf-8")
+    p = FallbackProvider("a", ["b"], lambda s: Stub(s), rest_file=rests)
+    assert p._rest[0][0] - p._clock() <= fallback.LIMIT_REST_MAX_S + 1
+
+
+def test_the_file_goes_when_the_model_answers_again(tmp_path):
+    rests = tmp_path / "model-rest.json"
+    now = [0.0]
+    errors = {"a": ["HTTP 429 from x: quota"]}
+    p = FallbackProvider("a", ["b"], lambda s: Stub(s, errors.get(s, [])), clock=lambda: now[0], rest_file=rests)
+    assert run(p) == ["from b"] and rests.exists()
+    now[0] += fallback.LIMIT_REST_MAX_S + 1
+    assert run(p) == ["from a"]
+    assert not rests.exists()
