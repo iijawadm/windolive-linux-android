@@ -20,16 +20,15 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from io import BytesIO
 from typing import Any
 
-from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..picture import Picture, bounds, difference
 from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
@@ -221,18 +220,15 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
-def diff_box(
-    prev: Image.Image | None, cur: Image.Image, threshold: int = 24
-) -> tuple[float, tuple[int, int, int, int] | None]:
+def diff_box(prev: Picture | None, cur: Picture, threshold: int = 24) -> tuple[float, tuple[int, int, int, int] | None]:
     """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
     if prev is None or prev.size != cur.size:
         return 1.0, (0, 0, cur.width, cur.height)
     w = 160
     h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
-    d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
-    box = d.getbbox()
+    a = prev.gray().resize((w, h), "cubic")
+    b = cur.gray().resize((w, h), "cubic")
+    box = bounds(difference(a, b) > threshold)
     if box is None:
         return 0.0, None
     sx, sy = cur.width / w, cur.height / h
@@ -269,12 +265,11 @@ def important_step(line: str) -> bool:
     return bool(m and _COMMIT_WORDS.search(m.group(2)) and not _FIELD.search(m.group(2)))
 
 
-def _image(f: Frame | None) -> Image.Image | None:
+def _image(f: Frame | None) -> Picture | None:
     if f is None:
         return None
     try:
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.convert("L")
+        return Picture.from_jpeg(f.jpeg).gray()
     except OSError:
         return None
 
@@ -643,8 +638,7 @@ class LiveAgent:
                 self.metrics.frames_skipped += 1
                 continue
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
+                img = Picture.from_jpeg(f.jpeg)
             except Exception:
                 continue
             frac, box = diff_box(prev, img)
@@ -660,17 +654,14 @@ class LiveAgent:
                 last_sent = time.monotonic()
                 prev = img
 
-    def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
+    def _crop(self, f: Frame, img: Picture, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
         pad = 24
         x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
         x1, y1 = min(img.width, x1 + pad), min(img.height, y1 + pad)
-        buf = BytesIO()
-        img.crop((x0, y0, x1, y1)).save(buf, "JPEG", quality=75)
+        jpeg = img.crop((x0, y0, x1, y1)).jpeg(75)
         note = f"Screen update: only the region x={x0} y={y0} w={x1 - x0} h={y1 - y0} of the {img.width}x{img.height} screen changed; this image is that region."
-        return Frame(
-            buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])
-        ), note
+        return Frame(jpeg, x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
         async for ev in self.backend.events():

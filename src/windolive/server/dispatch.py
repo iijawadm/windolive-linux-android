@@ -6,9 +6,7 @@ import os
 import re
 import uuid
 from contextlib import suppress
-from io import BytesIO
 
-from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -27,6 +25,7 @@ from ..commands import (
 )
 from ..elements import _clean_text
 from ..instant import is_browser
+from ..picture import Picture
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety import plain
@@ -76,16 +75,15 @@ def crop_png(frame, a):
     """`copy X Y W H`: that region of `frame` as a base64 PNG with its size,
     clipped to the frame, or None when nothing of it is inside."""
     try:
-        img = Image.open(BytesIO(frame.jpeg))
+        img = Picture.from_jpeg(frame.jpeg)
         box = (max(0, a["x"]), max(0, a["y"]), min(img.width, a["x"] + a["w"]), min(img.height, a["y"] + a["h"]))
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
             return None
-        crop = img.crop(box).convert("RGB")
-        buf = BytesIO()
-        crop.save(buf, "PNG")
+        crop = img.crop(box)
+        png = crop.png()
     except Exception:
         return None
-    return dict(png=base64.b64encode(buf.getvalue()).decode("ascii"), width=crop.width, height=crop.height)
+    return dict(png=base64.b64encode(png).decode("ascii"), width=crop.width, height=crop.height)
 
 
 # Coordinate lines that post no input and read the turn's own frame (the
@@ -115,8 +113,7 @@ def stale(cmd, frame, latest, now):
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
 
     def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+        return Picture.from_jpeg(f.jpeg).crop(box).pixels.tobytes()
 
     return pixels(frame) != pixels(latest)
 

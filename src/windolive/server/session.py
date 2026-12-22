@@ -12,9 +12,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
-from io import BytesIO
 
-from PIL import Image
 
 from .. import draw, fast, instant
 from ..app_notes import AppNotes
@@ -33,6 +31,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..picture import Picture, jpeg_size
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -673,15 +672,10 @@ class Session(FastSession):
         if previous is not None and payload == previous[0]:
             payload, w, h = previous
         else:
-            try:
-                image = Image.open(BytesIO(payload), formats=["JPEG"])
-            except Image.DecompressionBombError as exc:
-                raise ValueError("frame too large") from exc
-            with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
-                w, h = im.size
+            w, h = jpeg_size(payload)
+            if w * h > 16000000:
+                raise ValueError("frame too large")
+            Picture.from_jpeg(payload)  # the whole frame can be read
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size

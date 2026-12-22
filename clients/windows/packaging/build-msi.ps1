@@ -237,6 +237,9 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# Every frame goes through these two (numpy, simplejpeg): they must load and work.
+& $Python -I -B -c "from windolive.picture import Picture; im = Picture.new((64, 48), (9, 99, 200)); assert Picture.from_jpeg(im.jpeg(80)).resize((32, 24)).size == (32, 24); print('pictures ok')"
+if ($LASTEXITCODE -ne 0) { throw "the bundled brain cannot read or write pictures" }
 # On-device speech (Whisper small, Arabic included) is NOT shipped: the MSI
 # stays small. The app downloads it on demand, in the background, only for a
 # key without its own speech-to-text (Claude, DeepSeek, OpenRouter); Gemini
