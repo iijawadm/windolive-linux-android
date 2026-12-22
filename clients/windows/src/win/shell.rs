@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IServiceProvider,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    IServiceProvider,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -16,9 +17,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellWindows, IWebBrowser2,
-    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SWC_DESKTOP,
-    SWFO_NEEDDISPATCH, Shell, ShellWindows,
+    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows, IWebBrowser2,
+    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SVGIO_ALLVIEW, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    Shell, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
 use windows::core::{HSTRING, Interface, w};
@@ -30,6 +32,10 @@ const WAIT: Duration = Duration::from_secs(3);
 /// How long sorting a folder may take: Explorer is slow right after it opens one.
 const SORT_WAIT: Duration = Duration::from_secs(8);
 const SORT_RETRY: Duration = Duration::from_secs(2);
+/// How long a folder that opens may take to show the item to select in it.
+const SELECT_FOR: Duration = Duration::from_millis(2500);
+/// A folder with more than this is not searched to the end.
+const SELECT_AMONG: i32 = 2000;
 const SORT_AGAIN: Duration = Duration::from_millis(100);
 
 /// Run `job` on its own thread with a COM apartment; None when it takes too
@@ -168,8 +174,50 @@ pub(super) fn front_folder() -> windows::core::Result<IFolderView2> {
     }
 }
 
+/// Select `path` in the folder in front, once that folder shows it. Windows
+/// opens the folder but does not always select the item (seen on Windows
+/// Server 2025), and "move it" right after needs the selection.
+fn select(path: &std::path::Path) -> windows::core::Result<bool> {
+    let long = |p: &std::path::Path| std::fs::canonicalize(p).ok(); // RUNNER~1 and its long name are one folder
+    let want = long(path);
+    let until = Instant::now() + SELECT_FOR;
+    while want.is_some() && Instant::now() < until {
+        std::thread::sleep(SORT_AGAIN);
+        // The window may still be opening: look again until it is there.
+        let Ok(view) = front_folder() else { continue };
+        // SAFETY: a live view of this thread; each name is copied, then freed once.
+        unsafe {
+            for i in 0..view.ItemCount(SVGIO_ALLVIEW).unwrap_or(0).min(SELECT_AMONG) {
+                let Ok(name) = view
+                    .GetItem::<IShellItem>(i)
+                    .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
+                else {
+                    continue;
+                };
+                let shown = std::path::PathBuf::from(name.to_hstring().to_os_string());
+                CoTaskMemFree(Some(name.0 as _));
+                if shown.file_name() == path.file_name() && long(&shown) == want {
+                    let how = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0;
+                    view.SelectItem(i, how as u32)?;
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Show `path` selected in a File Explorer window of its folder.
 pub fn reveal(path: &std::path::Path) -> bool {
+    let item = path.to_path_buf();
+    let opened = open_at(path);
+    if opened {
+        let _ = with_shell(move || select(&item));
+    }
+    opened
+}
+
+fn open_at(path: &std::path::Path) -> bool {
     let path = HSTRING::from(path.as_os_str());
     with_shell(move || {
         // SAFETY: the list is made from a NUL-ended path and freed once.

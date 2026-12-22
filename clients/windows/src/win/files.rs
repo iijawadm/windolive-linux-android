@@ -13,6 +13,7 @@ use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FileOperation,
     IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
     SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH, SVGIO_ALLVIEW,
+    SVGIO_SELECTION,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -51,12 +52,14 @@ struct Selected {
 fn selected() -> windows::core::Result<Selected> {
     let view = shell::front_folder()?;
     // SAFETY: a live view; false: nothing selected is not the folder itself.
-    let (shown, items) = unsafe { (view.ItemCount(SVGIO_ALLVIEW)?, view.GetSelection(false)) };
-    let items = match items {
-        Ok(items) => Some(items),
-        // Nothing selected comes back as success without a list.
-        Err(e) if e.code().is_ok() => None,
-        Err(e) => return Err(e),
+    let (shown, items) = unsafe {
+        // Counted first: with nothing selected, Explorer answers GetSelection
+        // with "element not found", which reads like a failure.
+        let any = view.ItemCount(SVGIO_SELECTION)? > 0;
+        (
+            view.ItemCount(SVGIO_ALLVIEW)?,
+            any.then(|| view.GetSelection(false)).transpose()?,
+        )
     };
     let paths = items.as_ref().map(paths).transpose()?.unwrap_or_default();
     Ok(Selected { items, paths, shown })
