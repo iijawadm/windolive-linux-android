@@ -1510,11 +1510,19 @@ fn a_search_opens_in_the_browser_that_was_named() {
     let via = b.input.open("Edge search الطقس في الرياض");
     eprintln!("Edge search: {via:?} in {} ms", since.elapsed().as_millis());
     via.unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
+    // A cold Edge on the test machine has taken over 30 seconds to show itself.
+    let until = Instant::now() + Duration::from_secs(120);
     while edge().len() == before {
-        assert!(Instant::now() < until, "Edge did not open: {:?}", win::window::list());
+        if Instant::now() > until {
+            let running = Command::new("tasklist")
+                .args(["/v", "/fi", "imagename eq msedge.exe"])
+                .output();
+            let running = running.map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            panic!("Edge did not open: {:?}\n{running:?}", win::window::list());
+        }
         std::thread::sleep(Duration::from_millis(300));
     }
+    eprintln!("Edge was there after {} ms", since.elapsed().as_millis());
     std::thread::sleep(Duration::from_secs(3));
     eprintln!("edge windows: {:?}", edge());
     assert!(b.input.open("Edge link file:///C:/Windows").is_err());
