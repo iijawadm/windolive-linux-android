@@ -1762,7 +1762,29 @@ fn acceptance_a_program_really_opens_by_its_name() {
         std::thread::sleep(Duration::from_millis(300));
     }
     eprintln!("Chrome's window was there after {} ms", since.elapsed().as_millis());
-    let _ = b.input.window("close", "Chrome");
+    // Leave the desktop as it was found: the tests after this one need their
+    // own window in front. A first run of Chrome can open a second window
+    // after the first is closed, so on a machine that had no Chrome open the
+    // processes this test started are ended when closing was not enough.
+    let closed = b.input.window("close", "Chrome");
+    let until = Instant::now() + Duration::from_secs(10);
+    while chrome() > before && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    eprintln!(
+        "close Chrome: {closed:?}, {} of its windows left",
+        chrome() - before.min(chrome())
+    );
+    if chrome() > before && before == 0 {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/IM", "chrome.exe"])
+            .output();
+        let until = Instant::now() + Duration::from_secs(10);
+        while chrome() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    assert_eq!(chrome(), before, "Chrome was left open: {:?}", win::window::list());
 }
 
 /// Acceptance 2, on a real desktop: "make a folder named Projects" leaves a
