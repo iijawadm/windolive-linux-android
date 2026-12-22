@@ -221,6 +221,10 @@ class FastSession:
                 id="teach",
             )
             return self._run_plan(said, plan, mode, decider, user, False)
+        if fast.teach.opens_page(text):
+            label = "فتح دروسي" if arabic(text) else "open My lessons"
+            plan = fast.Plan(("window lessons",), label, kind="teach", id="lessons")
+            return self._run_plan(said, plan, mode, decider, user, False)
         if (way := self._shown_way(text)) is not None:
             return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):

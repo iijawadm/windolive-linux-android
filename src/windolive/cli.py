@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import argparse
 import asyncio
 import errno
@@ -1610,6 +1611,10 @@ def build_parser() -> argparse.ArgumentParser:
     mf.add_argument("text")
     msub.add_parser("path", help="print the memory file's path (open it to read or edit)")
     mem.set_defaults(func=cmd_memory)
+    les = sub.add_parser("lessons", help="change one lesson you taught (JSON on stdin; the Windows app's My lessons)")
+    les.add_argument("--config", help="TOML config path")
+    les.add_argument("lessons_cmd", choices=("edit", "delete"))
+    les.set_defaults(func=cmd_lessons)
 
     fp = sub.add_parser("fast", help="fast commands: check a phrase, list or forget the phrases Windolive learned")
     fp.add_argument("--config", help="TOML config path")
@@ -1664,9 +1669,20 @@ def cmd_fast(args) -> int:
     return 0
 
 
+def _speak_utf8() -> None:
+    """The Windows app writes and reads UTF-8 through pipes, and Python on
+    Windows uses the PC's old code page there: an Arabic lesson was refused
+    or kept as other letters. A console keeps its own encoding."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
+
+
 def cmd_memory(args) -> int:
     from .live.memory import Memory, MemoryError_
 
+    _speak_utf8()
     store = Memory.in_data_dir(_config_from_args(args).data_dir)
     try:
         match args.memory_cmd or "list":
@@ -1693,6 +1709,43 @@ def cmd_memory(args) -> int:
     except (MemoryError_, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def cmd_lessons(args) -> int:
+    """What "دروسي" does in the Windows app: `edit` and `delete` one lesson,
+    named exactly, as JSON on stdin. A refusal is one line on stderr."""
+    from . import fast
+    from .live.memory import Memory, MemoryError_
+
+    _speak_utf8()
+    data_dir = _config_from_args(args).data_dir
+    try:
+        ask = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(ask, dict) or ask.get("kind") not in ("shown", "said"):
+            raise ValueError("bad: a lesson is shown or said")
+        old = str(ask.get("old", ""))
+        if ask["kind"] == "shown":
+            store = Memory.in_data_dir(data_dir)
+            if args.lessons_cmd == "delete":
+                store.delete_shown(old)
+            else:
+                steps = ask.get("steps")
+                if not isinstance(steps, list):
+                    raise ValueError("bad: steps must be a list of command lines")
+                store.edit_shown(old, str(ask.get("name", "")), steps)
+        else:
+            phrases = fast.Phrases.in_data_dir(data_dir)
+            if args.lessons_cmd == "delete":
+                why = "" if phrases.unteach(old) else "gone: no lesson has this name"
+            else:
+                why = phrases.reteach(old, str(ask.get("name", "")), str(ask.get("means", "")))
+            if why:
+                raise ValueError(why)
+    except (MemoryError_, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print("ok")
     return 0
 
 

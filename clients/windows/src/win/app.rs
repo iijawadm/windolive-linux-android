@@ -55,6 +55,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY: u32 = WM_APP + 2;
 const WM_DONE: u32 = WM_APP + 3;
 const WM_TAUGHT: u32 = WM_APP + 41;
+/// "دروسي" was asked for (`window lessons`).
+const WM_LESSONS: u32 = WM_APP + 42;
 /// Another start of the same version asks the running one to open Settings.
 const WM_OPEN_SETTINGS: u32 = WM_APP + 4;
 /// From another thread: hide the bar after `wparam` ms.
@@ -85,6 +87,8 @@ const ID_CHECK_UPDATE: usize = 18;
 const ID_CMDLOG: usize = 19;
 const ID_MISSED_COPY: usize = 40;
 const ID_MISSED_CLEAR: usize = 41;
+const ID_MISSED_MAIL: usize = 42;
+const ID_LESSONS: usize = 43;
 const ID_TOUR: usize = 20;
 const ID_EDIT: i32 = 100;
 const TITLE: PCWSTR = w!("Windolive");
@@ -225,6 +229,11 @@ pub(super) fn log(line: &str) {
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     log(&format!("dialog: {}", text.lines().next().unwrap_or_default()));
+    message_over(None, text, style)
+}
+
+/// [`message`] over `owner`, which waits for the answer; not in app.log.
+fn message_over(owner: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     super::ask::note_opened();
     let text = wide(&tr(text));
     let style = if crate::i18n::arabic() {
@@ -235,7 +244,7 @@ fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     // SAFETY: both strings outlive the call.
     unsafe {
         MessageBoxW(
-            None,
+            owner,
             PCWSTR(text.as_ptr()),
             TITLE,
             style | MB_TOPMOST | MB_SETFOREGROUND,
@@ -250,6 +259,11 @@ fn yes(text: &str, style: MESSAGEBOX_STYLE) -> bool {
 /// Show `text` on the bar in `phase` (from any thread).
 fn show(text: &str, phase: Phase) {
     log(&format!("bar: {text}"));
+    show_unlogged(text, phase);
+}
+
+/// [`show`] for what app.log must not keep: words the person typed.
+fn show_unlogged(text: &str, phase: Phase) {
     let shown = tr(text);
     let shown = if phase == Phase::Problem && i18n::arabic() {
         app::arabic_problem(shown)
@@ -343,7 +357,10 @@ right-click it and choose Quit, then start Windolive again.",
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let dialogs = UI.with(|ui| ui.borrow().as_ref().map(|u| [u.ask, u.settings.window]));
             if let Some(dialogs) = dialogs
-                && dialogs.iter().any(|d| IsDialogMessageW(*d, &msg).as_bool())
+                && dialogs
+                    .into_iter()
+                    .chain(super::lessons::window())
+                    .any(|d| IsDialogMessageW(d, &msg).as_bool())
             {
                 continue;
             }
@@ -452,6 +469,7 @@ fn start() -> Result<(), String> {
         super::bar::state(|s| s.silent = first.silent);
         let settings = look::create(instance, &version_label())?;
         super::cmdlog::create(instance)?;
+        super::lessons::create(instance)?;
         super::tour::create(instance)?;
         super::tour::notify(main);
         // 0.7.0, once: the planner becomes the strong model (split brain).
@@ -903,11 +921,40 @@ fn got_me_wrong() {
 }
 
 /// The report the person may share themselves, on the clipboard.
-fn copy_missed(hwnd: HWND) {
+fn missed_report() -> String {
     let s = load_settings();
     let all = crate::missed::read(&missed_path());
-    let report = crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"));
+    crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"))
+}
+
+/// The same report in a new message of the person's own mail app: they read
+/// it and press Send, or not. It is copied too: a PC may have no mail app.
+fn mail_missed(hwnd: HWND) {
+    let to = crate::missed::DEVELOPER;
+    let report = missed_report();
     super::cmdlog::copy(hwnd, &report);
+    let paste = tr("Paste the requests here (Ctrl+V), then send.");
+    let link = wide(&crate::missed::mail(to, env!("CARGO_PKG_VERSION"), &report, &paste));
+    // SAFETY: strings live for the call.
+    let opened = unsafe {
+        let done = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(link.as_ptr()),
+            PCWSTR::null(),
+            None,
+            SW_SHOWNORMAL,
+        );
+        done.0 as isize > 32
+    };
+    log(&format!("got me wrong: mail app opened: {opened}"));
+    let copied = tr("The requests are copied. If no message opened, paste them into one to {address}.");
+    show(&copied.replace("{address}", to), Phase::Done);
+    hide_later(12000);
+}
+
+fn copy_missed(hwnd: HWND) {
+    super::cmdlog::copy(hwnd, &missed_report());
     show("Copied. Nothing was sent: paste it wherever you like.", Phase::Done);
     hide_later(6000);
 }
@@ -965,7 +1012,9 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
         match b {
             Button::Stop => super::teach::stop(),
             Button::End => super::teach::cancel(),
-            _ => {}
+            Button::Mic => super::teach::pause(),
+            Button::Missed => super::teach::undo(),
+            Button::Voice | Button::Type => {}
         }
         return;
     }
@@ -1132,6 +1181,7 @@ fn menu(hwnd: HWND) {
                 PCWSTR(wide(&tr("Teach a job (watch me do it once)…")).as_ptr()),
             );
         }
+        let _ = AppendMenuW(menu, MF_STRING, ID_LESSONS, PCWSTR(wide(&tr("My lessons…")).as_ptr()));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -1154,6 +1204,10 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(about.as_ptr()));
             let copy = wide(&tr("Copy these requests (to paste to support yourself)"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
+            if !crate::missed::DEVELOPER.is_empty() {
+                let mail = wide(&tr("Send these requests to the developer (opens your mail app)"));
+                let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_MAIL, PCWSTR(mail.as_ptr()));
+            }
             let clear = wide(&tr("Delete these requests from this PC"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -1208,7 +1262,9 @@ fn command(hwnd: HWND, id: usize) {
         }
         ID_MEMORY => open_memory(),
         ID_CMDLOG => open_command_log(),
+        ID_LESSONS => super::lessons::open(lessons_on_disk()),
         ID_MISSED_COPY => copy_missed(hwnd),
+        ID_MISSED_MAIL => mail_missed(hwnd),
         ID_MISSED_CLEAR => {
             if let Err(e) = std::fs::remove_file(missed_path()) {
                 log(&format!("got me wrong: could not delete the list: {e}"));
@@ -1581,6 +1637,10 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_OPEN_SETTINGS => {
             show_settings();
+            LRESULT(0)
+        }
+        WM_LESSONS => {
+            super::lessons::open(lessons_on_disk());
             LRESULT(0)
         }
         WM_TAUGHT => {
@@ -2735,6 +2795,7 @@ fn rebuild_settings() {
     }
     look::show_page(page);
     super::cmdlog::relabel();
+    super::lessons::relabel();
     tray(NIM_MODIFY, false);
 }
 
@@ -2903,8 +2964,16 @@ fn take_shots(dir: &std::path::Path) {
                 ..Default::default()
             }
         });
-        show("Saw 3 steps. Esc twice to finish.", Phase::Teaching);
+        let mut watch = super::teach::Watch {
+            steps: 3,
+            last: Some("type \"مرحبا\"".into()),
+            paused: false,
+        };
+        teach_shows(&watch);
         shot(bar(), 16, "bar-teaching");
+        watch.paused = true;
+        teach_shows(&watch);
+        shot(bar(), 16, "bar-teaching-paused");
         super::bar::state(|s| {
             *s = barlogic::State {
                 live: true,
@@ -2995,6 +3064,46 @@ fn take_shots(dir: &std::path::Path) {
             }
             hide(super::tour::window());
         }
+        {
+            use crate::lessons::{Lesson, What};
+            let shown = |name: &str, steps: &[&str]| Lesson {
+                name: name.into(),
+                what: What::Shown(steps.iter().map(|s| s.to_string()).collect()),
+            };
+            let samples = vec![
+                shown(
+                    "تقرير الإعلانات",
+                    &[
+                        "open \"Chrome\"",
+                        "click @\"شريط العنوان والبحث\"",
+                        "type \"ads.example.com\"",
+                        "press return",
+                        "click @\"تنزيل التقرير\"",
+                    ],
+                ),
+                Lesson {
+                    name: "وقت الشغل".into(),
+                    what: What::Said("افتح التنزيلات".into()),
+                },
+                shown(
+                    "رسالة الصباح",
+                    &["open \"Outlook\"", "click @\"رسالة جديدة\"", "type \"صباح الخير\""],
+                ),
+            ];
+            super::lessons::open(samples);
+            shot(super::lessons::window(), 0, "lessons");
+            super::lessons::press("rename", 0);
+            shot(super::lessons::window(), 0, "lessons-rename");
+            super::lessons::press("drop", 0);
+            pump(200);
+            super::lessons::press("edit", 0);
+            pump(200);
+            super::lessons::press("change", 2);
+            shot(super::lessons::window(), 0, "lessons-edit");
+            super::lessons::open(Vec::new());
+            shot(super::lessons::window(), 0, "lessons-empty");
+            super::lessons::close();
+        }
         super::cmdlog::open();
         shot(super::cmdlog::window(), 0, "command-log");
         hide(super::cmdlog::window());
@@ -3011,6 +3120,62 @@ fn memory_path() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join(".windolive")))
         .map(|d| d.join("memory.json"))
+}
+
+/// What the person taught, as the files on this PC hold it now.
+pub fn lessons_on_disk() -> Vec<crate::lessons::Lesson> {
+    let Some(path) = memory_path() else { return Vec::new() };
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
+    crate::lessons::read(&read(&path), &read(&path.with_file_name("fast-phrases.json")))
+}
+
+/// `window lessons`, from the brain: "وريني دروسي".
+pub fn open_lessons() -> Result<&'static str, String> {
+    let Some(&main) = MAIN.get() else {
+        return Err("lessons: only the Windolive app has this page".into());
+    };
+    // SAFETY: posting to our own window; the UI thread opens the page.
+    unsafe {
+        PostMessageW(Some(HWND(main as _)), WM_LESSONS, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())?;
+    }
+    Ok("lessons")
+}
+
+/// A yes or no question about a lesson, over its page. Enter is No.
+pub fn sure(question: &str) -> bool {
+    let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
+    message_over(super::lessons::window(), question, style) == IDYES
+}
+
+fn still_working() -> bool {
+    let busy = BUSY.load(Ordering::SeqCst);
+    if busy {
+        show(
+            "Still working on the last task. Press Esc twice to stop it.",
+            Phase::Problem,
+        );
+        hide_later(4000);
+    }
+    busy
+}
+
+/// From "دروسي": teach mode for `name` ("" asks for the name first). False
+/// while something runs.
+pub fn teach_lesson(name: String) -> bool {
+    if still_working() {
+        return false;
+    }
+    teach_now(name);
+    true
+}
+
+/// From "دروسي": the lesson, asked for by its name as if it was typed.
+pub fn run_lesson(name: String) -> bool {
+    if still_working() {
+        return false;
+    }
+    submit(Request::Text(name));
+    true
 }
 
 /// Open what Windolive remembers in Notepad, to read, edit or delete from it:
@@ -3066,14 +3231,12 @@ fn start_teach(name: String) {
             }
         }
     });
-    super::bar::state(|s| s.teaching = true);
-    show("Watching only: do the job now. Esc twice to finish.", Phase::Teaching);
+    super::bar::state(|s| (s.teaching, s.paused, s.steps) = (true, false, false));
+    show(WATCHING, Phase::Teaching);
     std::thread::spawn(move || {
-        let result = super::teach::record(|n| {
-            show(&format!("Saw {n} steps. Esc twice to finish."), Phase::Teaching);
-        });
+        let result = super::teach::record(teach_shows);
         let (text, phase, ms) = taught(&name, result);
-        super::bar::state(|s| s.teaching = false);
+        super::bar::state(|s| (s.teaching, s.paused, s.steps) = (false, false, false));
         BUSY.store(false, Ordering::SeqCst);
         show(&text, phase);
         hide_later_any(ms);
@@ -3087,6 +3250,21 @@ fn start_teach(name: String) {
             }
         }
     });
+}
+
+const WATCHING: &str = "Watching only: do the job now.";
+
+/// The bar during a lesson: the last step in plain words, or the pause.
+fn teach_shows(w: &super::teach::Watch) {
+    super::bar::state(|s| (s.paused, s.steps) = (w.paused, w.steps > 0));
+    let phase = if w.paused { Phase::Paused } else { Phase::Teaching };
+    match &w.last {
+        Some(step) => {
+            let step = crate::teach::plain(step, i18n::arabic());
+            show_unlogged(&format!("{}. {step}", w.steps), phase);
+        }
+        None => show(WATCHING, phase),
+    }
 }
 
 /// The end of a lesson: the steps are read back, saved on a yes, and only
@@ -3142,11 +3320,19 @@ fn taught(name: &str, result: Result<Vec<crate::teach::Ev>, String>) -> (String,
 
 /// `windolive memory learn NAME` with the steps on stdin, with the bundled brain.
 fn save_way(name: &str, steps: &[String]) -> Result<(), String> {
+    let json = serde_json::to_string(steps).map_err(|e| e.to_string())?;
+    brain_cli(&["memory", "learn", name, "--shown"], &json)
+}
+
+/// Runs the bundled brain's command line with `input` on its stdin. Err:
+/// what it said on stderr.
+pub fn brain_cli(args: &[&str], input: &str) -> Result<(), String> {
     use std::io::Write as _;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let python = crate::brain::bundled_python(&exe).ok_or("the brain is not installed next to the app")?;
     let mut cmd = std::process::Command::new(python);
-    cmd.args(["-I", "-B", "-m", "windolive.cli", "memory", "learn", name, "--shown"])
+    cmd.args(["-I", "-B", "-m", "windolive.cli"])
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -3155,17 +3341,18 @@ fn save_way(name: &str, steps: &[String]) -> Result<(), String> {
         cmd.creation_flags(0x0800_0000); // no console window
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let json = serde_json::to_string(steps).map_err(|e| e.to_string())?;
     child
         .stdin
         .take()
         .ok_or("no stdin")?
-        .write_all(json.as_bytes())
+        .write_all(input.as_bytes())
         .map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     log(&format!(
-        "memory learn: {}",
-        String::from_utf8_lossy(&out.stdout).trim()
+        "{} {}: {}",
+        args.first().unwrap_or(&""),
+        args.get(1).unwrap_or(&""),
+        if out.status.success() { "saved" } else { "refused" }
     ));
     if out.status.success() {
         Ok(())

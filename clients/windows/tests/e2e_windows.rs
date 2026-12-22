@@ -1559,3 +1559,179 @@ fn a_search_opens_in_the_browser_that_was_named() {
     assert!(b.input.open("Edge link file:///C:/Windows").is_err());
     let _ = b.input.window("close", "Edge");
 }
+
+/// The buttons of the teach bar on a real recording: the last step goes, and
+/// nothing done during a pause is in the lesson.
+#[test]
+fn a_lesson_forgets_the_last_step_and_sees_nothing_while_paused() {
+    if !enabled() {
+        return;
+    }
+    use std::sync::{Arc, Mutex};
+    use windolive_client_core::lines::Button;
+    use windolive_client_core::plan::PlannedEvent;
+    use windolive_windows::teach::steps;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
+    use windows::core::w;
+
+    win::init().unwrap();
+    let _fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("windolive-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    // Where the name field is on screen.
+    let mut r = RECT::default();
+    // SAFETY: reads windows of the fixture this test started.
+    unsafe {
+        let main = FindWindowW(w!("WindoliveFixture"), None).expect("the fixture window");
+        let edit = FindWindowExW(Some(main), None, w!("EDIT"), None).expect("the name field");
+        GetWindowRect(edit, &mut r).unwrap();
+    }
+    let press = |vk: u16| {
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+        // SAFETY: two initialized keyboard records.
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(40));
+    };
+
+    win::teach::watch_injected(true);
+    let told: Arc<Mutex<Vec<win::teach::Watch>>> = Arc::default();
+    let tell = told.clone();
+    let watcher = std::thread::spawn(move || win::teach::record(|w| tell.lock().unwrap().push(w.clone())));
+    let now = || told.lock().unwrap().last().cloned().unwrap_or_default();
+    let until = |what: &str, ok: &dyn Fn(&win::teach::Watch) -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok(&now()) {
+            assert!(Instant::now() < end, "{what}: {:?}", told.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // The hooks are in place a moment after `record` begins.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut b = win::backends(Some(target), false).unwrap();
+    let click = [
+        PlannedEvent::MouseMove {
+            x: f64::from(r.left + r.right) / 2.0,
+            y: f64::from(r.top + r.bottom) / 2.0,
+        },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    b.input.post(&click, Mode::Drive, Some(target)).unwrap();
+    let typed = |t: &'static str| move |w: &win::teach::Watch| w.last.as_deref() == Some(t);
+    until("the click", &|w| {
+        w.last.as_deref().is_some_and(|l| l.starts_with("click "))
+    });
+    for vk in [0x41, 0x42] {
+        press(vk); // a, b
+    }
+    until("typing", &typed("type \"ab\""));
+    let before = now().steps;
+    win::teach::undo();
+    until("the last step is gone", &|w| w.steps == before - 1);
+
+    win::teach::pause();
+    until("the pause", &|w| w.paused);
+    for vk in [0x58, 0x59] {
+        press(vk); // x, y: not watched
+    }
+    win::teach::pause();
+    until("going on", &|w| !w.paused);
+    for vk in [0x43, 0x44] {
+        press(vk); // c, d
+    }
+    until("typing again", &typed("type \"cd\""));
+    press(0x1B);
+    press(0x1B);
+    let events = watcher.join().unwrap().unwrap();
+    win::teach::watch_injected(false);
+    let all = steps(&events);
+    assert!(all.iter().any(|s| s.starts_with("click ")), "{all:?}");
+    assert_eq!(all.last().map(String::as_str), Some("type \"cd\""), "{all:?}");
+    let typed: Vec<&String> = all.iter().filter(|s| s.starts_with("type ")).collect();
+    assert_eq!(
+        typed.len(),
+        1,
+        "what was undone or done in the pause is not in it: {all:?}"
+    );
+}
+
+/// "دروسي": the page opens with a card for each lesson, and its buttons do
+/// what they say. Nothing here writes: the files are the brain's.
+#[test]
+fn my_lessons_page_changes_steps_with_its_buttons() {
+    if !enabled() {
+        return;
+    }
+    use win::lessons as page;
+    use win::shots::pump;
+    use windolive_windows::lessons::{Lesson, What};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    win::init().unwrap();
+    // SAFETY: plain query.
+    let module = unsafe { GetModuleHandleW(None) }.unwrap();
+    page::create(module.into()).unwrap();
+    let steps = ["open \"Notepad\"", "type \"hello\"", "press return"];
+    // Enough of them that the page scrolls.
+    let mut all = vec![Lesson {
+        name: "weekly report".into(),
+        what: What::Shown(steps.map(String::from).to_vec()),
+    }];
+    all.extend((0..12).map(|i| Lesson {
+        name: format!("phrase {i}"),
+        what: What::Said("open Downloads".into()),
+    }));
+    page::open(all);
+    pump(300);
+    assert!(page::window().is_some(), "the page did not open");
+    assert!(page::press("rename", 11), "the last card has its buttons");
+    pump(200);
+    assert!(page::press("drop", 0), "a name is written in place");
+    pump(200);
+
+    assert!(page::press("edit", 0));
+    pump(200);
+    assert_eq!(page::draft().unwrap(), steps);
+    assert!(!page::press("save", 0), "nothing to save yet");
+    assert!(!page::press("up", 0), "the first step cannot go up");
+    assert!(!page::press("change", 2), "a key has no words to change");
+    assert!(page::press("change", 1));
+    pump(200);
+    page::write("good morning");
+    assert!(page::press("keep", 0));
+    pump(200);
+    assert!(page::press("down", 0));
+    pump(200);
+    assert!(page::press("remove", 2));
+    pump(200);
+    assert_eq!(page::draft().unwrap(), ["type \"good morning\"", "open \"Notepad\""]);
+    assert!(page::press("remove", 0));
+    pump(200);
+    assert!(!page::press("remove", 0), "a lesson keeps one step");
+    assert!(page::press("back", 0));
+    pump(200);
+    assert!(page::draft().is_none());
+    page::close();
+    pump(100);
+    assert!(page::window().is_none());
+}

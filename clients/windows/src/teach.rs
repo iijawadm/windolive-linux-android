@@ -46,8 +46,20 @@ pub enum Surface {
 pub const MAX_STEPS: usize = 40;
 const MAX_TEXT: usize = 200;
 
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The text in the quotes of `"..."` or `@"..."`, as it was before [`quote`].
+pub fn inside(s: &str) -> String {
+    let s = s.trim().trim_start_matches('@');
+    let end = s.rfind('"').unwrap_or(s.len());
+    let mut out = String::new();
+    let mut chars = s.get(1..end).unwrap_or(s).chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+    }
+    out
 }
 
 /// How the element is named in a step: `"Send button"`, `"Search box"`.
@@ -256,6 +268,25 @@ pub fn steps(events: &[Ev]) -> Vec<String> {
     s.out
 }
 
+/// Takes the last step back, as if the person had not done it. False when
+/// there is none. What they do next is read from where they are now: the
+/// recorder tells again which window is in front.
+pub fn undo(events: &mut Vec<Ev>) -> bool {
+    let had = steps(events).len();
+    if had == 0 {
+        return false;
+    }
+    // One step can come from many events (typing, the way to another app).
+    while steps(events).len() >= had {
+        events.pop();
+    }
+    // A way to another app that no longer leads anywhere.
+    while matches!(events.last(), Some(Ev::Shell)) {
+        events.pop();
+    }
+    true
+}
+
 /// The app a window belongs to, by the name `open` knows it: from its
 /// program's own description ("Microsoft Outlook" for olk.exe).
 pub fn app_name(description: &str, exe: &str) -> String {
@@ -290,11 +321,7 @@ pub fn titled(title: &str, first: bool) -> String {
 /// A step as the person reads it before saving.
 pub fn plain(step: &str, arabic: bool) -> String {
     let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
-    let inner = |s: &str| -> String {
-        let s = s.trim().trim_start_matches('@');
-        let end = s.rfind('"').unwrap_or(s.len());
-        s.get(1..end).unwrap_or(s).replace("\\\"", "\"").replace("\\\\", "\\")
-    };
+    let inner = inside;
     match (verb, arabic) {
         ("open", true) => format!("أفتح {}", inner(rest)),
         ("open", false) => format!("Open {}", inner(rest)),
@@ -388,6 +415,51 @@ mod tests {
             name: name.into(),
             mods: mods.to_vec(),
         }
+    }
+
+    #[test]
+    fn the_last_step_can_be_taken_back() {
+        let mut ev = vec![app("Notepad"), click("Text editor", "document", "Notepad")];
+        ev.extend(chars("hello"));
+        ev.push(key("s", &["ctrl"]));
+        let all = steps(&ev);
+        assert_eq!(all.len(), 4, "{all:?}"); // open, click, type, press
+        assert!(undo(&mut ev));
+        assert_eq!(steps(&ev), all[..3]);
+        assert!(undo(&mut ev), "a run of typing is one step");
+        assert_eq!(steps(&ev), all[..2]);
+        // The first thing done in an app brought its "open" along.
+        assert!(undo(&mut ev));
+        assert!(steps(&ev).is_empty());
+        assert!(!undo(&mut ev), "nothing left");
+        // Doing something else there opens the app again by itself.
+        ev.push(click("File", "menu item", "Notepad"));
+        assert_eq!(steps(&ev), ["open \"Notepad\"", "click @\"File menu item\""]);
+    }
+
+    #[test]
+    fn taking_back_the_way_to_an_app_leaves_nothing_of_it() {
+        let mut ev = vec![app("Notepad"), click("File", "menu item", "Notepad")];
+        let before = steps(&ev);
+        ev.extend([Ev::Shell, at("Outlook", Surface::Shell, false), app("Outlook")]);
+        assert_eq!(steps(&ev).len(), before.len() + 1);
+        assert!(undo(&mut ev));
+        assert_eq!(steps(&ev), before);
+        // The recorder says again what is in front: still no step by itself.
+        ev.push(app("Outlook"));
+        assert_eq!(steps(&ev), before);
+        // A password field takes its note along.
+        let mut ev = vec![Ev::Click {
+            name: "Password".into(),
+            kind: "edit".into(),
+            app: "Bank".into(),
+            password: true,
+            double: false,
+            on: Surface::App,
+        }];
+        ev.extend(chars("secret"));
+        assert!(undo(&mut ev));
+        assert!(steps(&ev).is_empty());
     }
 
     #[test]

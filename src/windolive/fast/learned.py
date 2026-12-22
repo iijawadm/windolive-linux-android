@@ -131,7 +131,7 @@ class Phrases:
 
     def __init__(self, path: str | Path | None):
         self.path = Path(path).expanduser() if path else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._learned: dict[str, dict] = {}
         self._blocked: dict[str, float] = {}
         self._taught: dict[str, dict] = {}
@@ -269,6 +269,38 @@ class Phrases:
                 del self._taught[next(iter(self._taught))]
             self._save()
         return True
+
+    def reteach(self, old: str, text: str, means: str) -> str:
+        """The phrase `old` the user taught, in new words ("دروسي"): "" when
+        saved, else why not."""
+        from .matcher import key_of
+
+        was, key = key_of(old), key_of(text)
+        with self._lock:
+            self._refresh()
+            if was not in self._taught:
+                return "gone: no lesson has this name"
+            if key != was and key in self._taught:
+                return "taken: another lesson has this name"
+            if key == key_of(means):
+                return "same: it means itself"
+            if not self.teach(key, text, means):
+                return "bad: a phrase and what it means are one short line each"
+            if key != was:
+                self._taught.pop(was, None)
+                self._save()
+        return ""
+
+    def unteach(self, text: str) -> bool:
+        """Forget this one phrase the user taught."""
+        from .matcher import key_of
+
+        with self._lock:
+            self._refresh()
+            gone = self._taught.pop(key_of(text), None) is not None
+            if gone:
+                self._save()
+        return gone
 
     def prefer(self, browser: str, profile: str) -> None:
         with self._lock:

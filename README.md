@@ -173,7 +173,8 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **Several jobs in one sentence** ("ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ") run in order, and **"صغّرها" / "minimize it"** is about the window of the last command, also in your next request.
 - **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
 - **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
-- **Teach it by showing:** say "watch me do the weekly report", do it once, and press Esc twice. The bar says *Learning* and the app only watches. It reads the steps back, and once you save them, asking for "the weekly report" does it without a model. Passwords are never kept.
+- **Teach it by showing:** say "watch me do the weekly report", do it once, and press Esc twice. The bar says *Learning* and the app only watches. **Pause** on the bar stops the watching until you go on, the button beside it forgets the last step, and the bar shows the step it saw last. It reads the steps back, and once you save them, asking for "the weekly report" does it without a model. Passwords are never kept.
+- **My lessons:** say "show my lessons" or right-click the icon. A card for each thing you taught, with buttons to run it, edit it step by step, rename it or delete it.
 - **Files by name, in any folder of yours:** "move the file budget to the folder Trip", "open the folder Trip", then "where is it?". **Bluetooth:** "turn on bluetooth". **Windows:** "minimize all windows except Chrome".
 - **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the whole screen (no sound) into your Videos folder, and "سجل الشاشة 10 ثواني" stops by itself. It says it recorded only when the video is there.
 - **"وش تعلمت مني؟" / "what did you learn?"** lists what it learned, and "انسى أمر الشغل" / "forget the phrase work" removes it.
@@ -314,6 +315,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - **الملفات بالاسم وفي أي مجلد سويته:** "انقل ملف الميزانية إلى مجلد الرحلة"، "افتح مجلد الرحلة"، وبعدها "وينه؟". **تسجيل الشاشة:** "سجل الشاشة 10 ثواني". **"وش تعلمت مني؟"** يعدد لك اللي تعلمه، و"انسى أمر الشغل" يحذفه. **البلوتوث:** "شغل البلوتوث". **النوافذ:** "صغر كل النوافذ إلا كروم".
 - **"ورني الأرقام"** تحط رقم على كل زر في البرنامج اللي قدامك، وتقول **"اضغط 5"** فيضغطه.
 - **"وين أضغط؟"** يرسم لك دائرة أو سهم على المكان في شاشتك.
+- **"دروسي":** قل "وريني دروسي" أو افتحها من الأيقونة. كل درس علمته له بطاقة بأزرارها: شغّل، عدّل خطوة خطوة، غيّر الاسم، احذف. وأنت تعلّمه تقدر تضغط "وقفة" أو "امسح آخر خطوة" من الشريط.
 - **"تراجع"** ترجّع آخر أمر، وزر **"ما فهمني"** في الشريط يحفظ الأمر اللي غلط فيه على جهازك بس، وتقدر تنسخه أو تحذفه.
 - ما يفتح أبداً موجّه الأوامر أو PowerShell، حتى لو سمع الاسم غلط.
 - ما يوقف يسألك كل خطوة: يسأل بس قبل الأشياء الخطيرة (الإرسال والحذف والدفع).

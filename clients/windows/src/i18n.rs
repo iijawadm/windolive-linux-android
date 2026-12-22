@@ -606,8 +606,12 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Windows did not switch Bluetooth.", "ويندوز ما غيّر البلوتوث."),
     ("Nothing to teach without a name.", "لازم تسمّي المهمة."),
-    ("Saw {} steps.", "شفت {} خطوات."),
-    ("Esc twice to finish.", "خلصت؟ Esc مرتين."),
+    ("Finished? Press Esc twice.", "خلصت؟ اضغط Esc مرتين."),
+    ("I see nothing until you go on.", "ما أشوف شي لين تكمّل."),
+    ("Paused", "وقفة"),
+    ("Go on watching me", "كمّل: ارجع شوفني"),
+    ("Pause: do not watch for now", "وقفة: لا تشوفني الحين"),
+    ("Delete the last step", "امسح آخر خطوة"),
     (
         "I did not see any clicks or typing, so nothing was saved.",
         "ما شفت أي ضغط أو كتابة، فما حفظت شي.",
@@ -833,6 +837,59 @@ const TABLE: &[(&str, &str)] = &[
         "انسخ هالطلبات (تلصقها أنت للدعم)",
     ),
     ("Delete these requests from this PC", "امسح هالطلبات من جهازك"),
+    (
+        "Send these requests to the developer (opens your mail app)",
+        "أرسل هالطلبات للمطوّر (يفتح بريدك)",
+    ),
+    (
+        "Paste the requests here (Ctrl+V), then send.",
+        "الصق الطلبات هنا (Ctrl+V)، وبعدها أرسل.",
+    ),
+    (
+        "The requests are copied. If no message opened, paste them into one to {address}.",
+        "انتسخت الطلبات. إذا ما فتح لك البريد، الصقها في رسالة إلى {address}.",
+    ),
+    // My lessons.
+    ("My lessons", "دروسي"),
+    ("My lessons…", "دروسي…"),
+    (
+        "Only what you taught me. Ask for a lesson by its name and I do it.",
+        "بس اللي علمتني إياه. اطلب الدرس باسمه وأسويه.",
+    ),
+    (
+        "Change a step, move it or delete it. Nothing changes until you save.",
+        "عدّل الخطوة أو حرّكها أو احذفها. ما يتغير شي لين تحفظ.",
+    ),
+    (
+        "Nothing yet. Press \"Teach a new lesson\", give it a name, and do the job once in front of me.",
+        "ما فيه دروس للحين. اضغط \"علّمني درس جديد\"، وسمّه، وسوّ المهمة قدامي مرة وحدة.",
+    ),
+    ("Teach a new lesson", "علّمني درس جديد"),
+    ("Run", "شغّل"),
+    ("Edit", "عدّل"),
+    ("Rename", "غيّر الاسم"),
+    ("Delete", "احذف"),
+    ("Move up", "ارفعها"),
+    ("Move down", "نزّلها"),
+    ("Change this step", "عدّل هالخطوة"),
+    ("Delete this step", "احذف هالخطوة"),
+    ("Save the changes", "احفظ التعديل"),
+    ("Show it to me again", "علّمني إياه من جديد"),
+    ("Back without saving", "رجوع بدون حفظ"),
+    ("Saving…", "أحفظ…"),
+    ("Write something first, or press Cancel.", "اكتب شي أول، أو اضغط إلغاء."),
+    (
+        "Delete the lesson \"{}\"? This cannot be undone.",
+        "أحذف درس \"{}\"؟ ما يرجع بعد الحذف.",
+    ),
+    ("Leave without saving what you changed?", "تطلع بدون ما تحفظ تعديلك؟"),
+    (
+        "Another lesson has this name. Choose a different one.",
+        "فيه درس ثاني بنفس الاسم. اختر اسم غيره.",
+    ),
+    ("This lesson is not there any more.", "هالدرس ما عاد موجود."),
+    ("The phrase and what it means are the same.", "الجملة ومعناها نفس الشي."),
+    ("It was not saved. Nothing was changed.", "ما انحفظ. ما تغيّر شي."),
     ("Deleted.", "انحذفت."),
     ("Go", "نفّذ"),
     ("Type a request", "اكتب طلب"),
@@ -1099,6 +1156,8 @@ mod tests {
         // Not words a person reads: class names, fonts, log lines.
         let skip = |t: &str| {
             !t.chars().any(|c| c.is_ascii_lowercase())
+                // A command's word ("delete"), never shown.
+                || t.chars().all(|c| c.is_ascii_lowercase())
                 || t.starts_with("Windolive") && !t.contains(' ')
                 || t.contains(": {")
                 || t.starts_with('{') && t.ends_with('}')
@@ -1110,6 +1169,7 @@ mod tests {
             include_str!("win/settings.rs"),
             include_str!("win/tour.rs"),
             include_str!("win/cmdlog.rs"),
+            include_str!("win/lessons.rs"),
         ] {
             texts.extend(literals(src).into_iter().filter(|t| !skip(t)));
         }
@@ -1121,6 +1181,8 @@ mod tests {
             silent: busy,
             asked: true,
             teaching: false,
+            paused: false,
+            steps: false,
         };
         for s in [
             state(false, false, false, false),
@@ -1130,7 +1192,9 @@ mod tests {
             state(false, false, false, true),
         ] {
             for b in crate::bar::BUTTONS {
-                texts.push(b.tip(&crate::bar::State { teaching: true, ..s }).into());
+                let teach = crate::bar::State { teaching: true, ..s };
+                texts.push(b.tip(&teach).into());
+                texts.push(b.tip(&crate::bar::State { paused: true, ..teach }).into());
                 texts.push(b.tip(&s).into());
             }
         }
@@ -1141,6 +1205,7 @@ mod tests {
             Phase::Acting,
             Phase::Speaking,
             Phase::Teaching,
+            Phase::Paused,
             Phase::Done,
             Phase::Problem,
         ] {
@@ -1156,7 +1221,9 @@ mod tests {
                 "Learned: \"x\". Ask for it by name and I will do it.",
                 "It was not saved, so I did not learn it. Try again.",
                 "That was a long job, so nothing was saved. Teach it to me in smaller parts.",
-                "Watching only: do the job now. Esc twice to finish.",
+                "Watching only: do the job now.",
+                "Finished? Press Esc twice.",
+                "I see nothing until you go on.",
             ]
             .map(String::from),
         );
@@ -1194,6 +1261,14 @@ mod tests {
             "Requests you marked \"It got me wrong\": 3, on this PC only",
             "Copy these requests (to paste to support yourself)",
             "Delete these requests from this PC",
+            "Send these requests to the developer (opens your mail app)",
+            "Paste the requests here (Ctrl+V), then send.",
+            "The requests are copied. If no message opened, paste them into one to {address}.",
+            "My lessons…",
+            "Another lesson has this name. Choose a different one.",
+            "This lesson is not there any more.",
+            "The phrase and what it means are the same.",
+            "It was not saved. Nothing was changed.",
             "Conversation ended",
             "Connecting the live conversation…",
         ] {

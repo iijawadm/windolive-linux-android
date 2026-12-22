@@ -72,6 +72,35 @@ pub fn report(all: &str, version: &str, model: &str) -> String {
     format!("Windolive {version}, {model}{GAP}{}\r\n", split(all).join(GAP))
 }
 
+/// Where "Send to the developer" goes. Empty: not decided yet, and the menu
+/// does not offer it.
+pub const DEVELOPER: &str = "";
+/// Mail apps and Windows cut or refuse longer addresses.
+const MAX_LINK: usize = 1900;
+
+/// The link that opens the person's own mail app with the requests written
+/// in. A long report does not fit in a link: it is on the clipboard, and the
+/// message says to paste it. Nothing is sent until they press Send.
+pub fn mail(to: &str, version: &str, report: &str, paste_here: &str) -> String {
+    let subject = encoded(&format!("Windolive {version}"));
+    let link = |body: &str| format!("mailto:{to}?subject={subject}&body={}", encoded(body));
+    let whole = link(report);
+    if whole.len() <= MAX_LINK {
+        whole
+    } else {
+        link(paste_here)
+    }
+}
+
+fn encoded(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
@@ -117,6 +146,18 @@ mod tests {
         let one = last_request(&log(&["task: Open Word", "error: x"]).entries(), false).unwrap();
         assert!(one.contains("Open Word"));
         assert_eq!(last_request(&log(&["say: hi"]).entries(), true), None);
+    }
+
+    #[test]
+    fn the_mail_holds_the_report_or_asks_to_paste_it() {
+        let m = mail("dev@example.com", "1.0", "افتح & احذف\r\nb", "paste");
+        assert!(
+            m.starts_with("mailto:dev@example.com?subject=Windolive%201.0&body=%D8%A7"),
+            "{m}"
+        );
+        assert!(m.ends_with("%0D%0Ab") && m.matches('&').count() == 1, "{m}");
+        let m = mail("dev@example.com", "1.0", &"طلب ".repeat(400), "paste here");
+        assert!(m.ends_with("body=paste%20here") && m.len() < MAX_LINK);
     }
 
     #[test]

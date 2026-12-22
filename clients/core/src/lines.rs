@@ -156,7 +156,7 @@ impl Level {
 }
 
 /// What `window` can do to a window.
-pub const WINDOW_ACTIONS: [&str; 32] = [
+pub const WINDOW_ACTIONS: [&str; 33] = [
     "minimize",
     "maximize",
     "restore",
@@ -186,6 +186,7 @@ pub const WINDOW_ACTIONS: [&str; 32] = [
     "show_icons",
     "save_as",
     "teach",
+    "lessons",
     "show_moved",
     "bluetooth_on",
     "bluetooth_off",

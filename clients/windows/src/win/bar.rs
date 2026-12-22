@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, HFONT,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteObject, HFONT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
@@ -280,6 +280,7 @@ fn layout(h: HWND) -> bar::Layout {
 struct Fonts {
     word: HFONT,
     text: HFONT,
+    small: HFONT,
     icon: HFONT,
 }
 
@@ -289,6 +290,7 @@ impl Fonts {
         Fonts {
             word: ui::font(px(14.0), 600, "Segoe UI"),
             text: ui::font(px(15.0), 400, "Segoe UI"),
+            small: ui::font(px(12.5), 400, "Segoe UI"),
             icon: ui::icon_font(px(16.0)),
         }
     }
@@ -298,7 +300,7 @@ impl Drop for Fonts {
     fn drop(&mut self) {
         // SAFETY: fonts we made, no longer selected anywhere.
         unsafe {
-            for f in [self.word, self.text, self.icon] {
+            for f in [self.word, self.text, self.small, self.icon] {
                 let _ = DeleteObject(f.into());
             }
         }
@@ -351,6 +353,7 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
         let fill = match button {
             Button::Mic if m.state.live && m.state.muted => color::BAD.with_alpha(if hover { 150 } else { 110 }),
             Button::Mic if m.state.live || m.state.recording => color::CYAN.with_alpha(if hover { 90 } else { 55 }),
+            Button::Mic if m.state.paused => m.phase.color().with_alpha(if hover { 110 } else { 70 }),
             Button::Voice if m.state.silent => color::ACCENT.with_alpha(if hover { 120 } else { 80 }),
             Button::Stop if on => color::BAD.with_alpha(if hover { 120 } else { 70 }),
             Button::End if hover => color::BAD.with_alpha(110),
@@ -399,11 +402,33 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
     } else {
         DT_LEFT
     };
+    // Teach mode: the last step, and under it how to finish.
+    let under = match (m.state.teaching && m.hover.is_none(), m.state.paused) {
+        (false, _) => None,
+        (true, false) => Some("Finished? Press Esc twice."),
+        (true, true) => Some("I see nothing until you go on."),
+    };
+    let mut at = rect(l.text);
+    if let Some(under) = under {
+        let mid = (at.top + at.bottom) / 2 + px(3.0) as i32;
+        let low = RECT { top: mid, ..at };
+        at.bottom = mid;
+        let under = tr(under);
+        ui::text(
+            dc,
+            f.small,
+            &under,
+            low,
+            color::ON_DARK_MUTED,
+            align | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        at.top += px(8.0) as i32;
+    }
     ui::text(
         dc,
         f.text,
         &line,
-        rect(l.text),
+        at,
         line_color,
         line_align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );

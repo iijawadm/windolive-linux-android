@@ -20,6 +20,8 @@ pub enum Phase {
     Speaking,
     /// Teach mode: the person shows a job, Windolive only watches.
     Teaching,
+    /// Teach mode, not watching until the person goes on.
+    Paused,
     Done,
     Problem,
 }
@@ -34,6 +36,7 @@ impl Phase {
             Phase::Acting => Rgba::rgb(255, 138, 0),
             Phase::Speaking => Rgba::rgb(0, 214, 200),
             Phase::Teaching => Rgba::rgb(255, 92, 200),
+            Phase::Paused => Rgba::rgb(255, 200, 60),
             Phase::Done => Rgba::rgb(46, 204, 113),
             Phase::Problem => Rgba::rgb(255, 72, 88),
         }
@@ -48,6 +51,7 @@ impl Phase {
             Phase::Acting => "Working",
             Phase::Speaking => "Speaking",
             Phase::Teaching => "Learning",
+            Phase::Paused => "Paused",
             Phase::Done => "Done",
             Phase::Problem => "Heads up",
         }
@@ -139,20 +143,26 @@ impl Button {
     /// The glyph in Segoe MDL2 Assets / Segoe Fluent Icons.
     pub fn glyph(self, s: &State) -> char {
         match self {
-            Button::Mic if s.live && s.muted => '\u{EC54}', // MicOff
-            Button::Mic => '\u{E720}',                      // Microphone
-            Button::Voice if s.silent => '\u{E74F}',        // Mute
-            Button::Voice => '\u{E767}',                    // Volume
-            Button::Missed => '\u{E8E0}',                   // Dislike
-            Button::Stop => '\u{E71A}',                     // Stop
-            Button::Type => '\u{E765}',                     // KeyboardClassic
-            Button::End => '\u{E711}',                      // Cancel
+            Button::Mic if s.teaching && s.paused => '\u{E768}', // Play
+            Button::Mic if s.teaching => '\u{E769}',             // Pause
+            Button::Missed if s.teaching => '\u{E7A7}',          // Undo
+            Button::Mic if s.live && s.muted => '\u{EC54}',      // MicOff
+            Button::Mic => '\u{E720}',                           // Microphone
+            Button::Voice if s.silent => '\u{E74F}',             // Mute
+            Button::Voice => '\u{E767}',                         // Volume
+            Button::Missed => '\u{E8E0}',                        // Dislike
+            Button::Stop => '\u{E71A}',                          // Stop
+            Button::Type => '\u{E765}',                          // KeyboardClassic
+            Button::End => '\u{E711}',                           // Cancel
         }
     }
 
     /// What the button does, said when the pointer is on it.
     pub fn tip(self, s: &State) -> &'static str {
         match self {
+            Button::Mic if s.teaching && s.paused => "Go on watching me",
+            Button::Mic if s.teaching => "Pause: do not watch for now",
+            Button::Missed if s.teaching => "Delete the last step",
             Button::Stop if s.teaching => "Done: show me what you learned",
             Button::End if s.teaching => "Stop teaching without saving",
             Button::Mic if s.live && s.muted => "Unmute the microphone",
@@ -187,14 +197,23 @@ pub struct State {
     pub silent: bool,
     /// Something was asked since the app started.
     pub asked: bool,
-    /// Teach mode: only "done" and "stop without saving" do something.
+    /// Teach mode: the microphone's button pauses it, "it got me wrong"
+    /// deletes the last step; "done" and "stop without saving" end it.
     pub teaching: bool,
+    /// Teach mode is paused.
+    pub paused: bool,
+    /// Teach mode saw at least one step.
+    pub steps: bool,
 }
 
 /// Whether `b` does something now (a button that cannot is drawn dim).
 pub fn enabled(b: Button, s: &State) -> bool {
     if s.teaching {
-        return matches!(b, Button::Stop | Button::End);
+        return match b {
+            Button::Mic | Button::Stop | Button::End => true,
+            Button::Missed => s.steps,
+            Button::Voice | Button::Type => false,
+        };
     }
     match b {
         Button::Mic => s.live || s.recording || !s.busy,
@@ -385,6 +404,7 @@ mod tests {
             Phase::Acting,
             Phase::Speaking,
             Phase::Teaching,
+            Phase::Paused,
             Phase::Done,
             Phase::Problem,
         ];
@@ -407,7 +427,12 @@ mod tests {
             ..idle
         };
         let on: Vec<Button> = BUTTONS.into_iter().filter(|b| enabled(*b, &teach)).collect();
-        assert_eq!(on, [Button::Stop, Button::End], "it only watches");
+        assert_eq!(on, [Button::Mic, Button::Stop, Button::End], "it only watches");
+        assert!(enabled(Button::Missed, &State { steps: true, ..teach }));
+        let paused = State { paused: true, ..teach };
+        assert_ne!(Button::Mic.glyph(&teach), Button::Mic.glyph(&paused));
+        assert_ne!(Button::Mic.tip(&teach), Button::Mic.tip(&paused));
+        assert_eq!(Button::Missed.tip(&teach), "Delete the last step");
         let task = State { busy: true, ..idle };
         assert!(!enabled(Button::Mic, &task), "no talking over a running task");
         assert!(enabled(Button::Stop, &task));

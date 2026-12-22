@@ -62,6 +62,17 @@ def test_teach_mode_is_one_line_for_the_app(monkeypatch):
     play(monkeypatch, script)
 
 
+def test_my_lessons_opens_the_page(monkeypatch):
+    async def script(pc):
+        for said in ("افتح دروسي", "وريني دروسي", "دروسي", "show me my lessons"):
+            assert await pc.ask(said) == ["window lessons"], said
+        assert await pc.ask("وش تعلمت مني؟") == []
+
+    play(monkeypatch, script)
+    for other in ("افتح دروس الرياضيات", "دروسي في اليوتيوب", "open lessons", "ابحث عن دروسي"):
+        assert not teach.opens_page(other), other
+
+
 def test_a_lesson_never_makes_a_fast_command_slow(monkeypatch):
     async def script(pc):
         assert await pc.ask(LESSON) == []

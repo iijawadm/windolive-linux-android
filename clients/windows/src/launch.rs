@@ -974,6 +974,8 @@ pub enum WindowAction {
     BluetoothOff,
     /// Teach mode: the app watches a job the person does.
     Teach,
+    /// The app's own page of what it was taught.
+    Lessons,
 }
 
 impl WindowAction {
@@ -1010,6 +1012,7 @@ impl WindowAction {
             "bluetooth_on" => WindowAction::BluetoothOn,
             "bluetooth_off" => WindowAction::BluetoothOff,
             "teach" => WindowAction::Teach,
+            "lessons" => WindowAction::Lessons,
             "show_moved" => WindowAction::ShowMoved,
             _ => return None,
         })

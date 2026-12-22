@@ -107,6 +107,18 @@ _FORGETS = re.compile(
 )
 
 
+_PAGE = re.compile(
+    r"^(?:(?:افتح|افتحي|ورني|وريني|اعرض|اعرضي|اظهر|شوف|ابي|ابغي|ابغا|عايز|بدي|وين|فين) (?:لي )?)?"
+    r"(?:صفحه )?(?:دروسي|الدروس (?:اللي|الي) علمتك(?: اياها)?)$|"
+    r"^(?:(?:open|show|show me|see) )?(?:my lessons|the lessons i taught you)$"
+)
+
+
+def opens_page(text: str) -> bool:
+    """ "وريني دروسي": the app's page of what the user taught."""
+    return isinstance(text, str) and len(text) <= 80 and bool(_PAGE.match(_bare(text)))
+
+
 def _bare(text: str) -> str:
     return " ".join(fold(re.sub(r"[\"'“”«»،,.!؟?:]", " ", str(text))).split())
 

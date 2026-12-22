@@ -31,6 +31,8 @@ use crate::teach::{Ev, Surface, app_name, key_name, shortcut_char, titled};
 use crate::winlist::{FOLDER_CLASSES, FRAME_HOST_CLASS};
 
 const MAX_TIME: Duration = Duration::from_secs(600);
+/// A pause this long was forgotten: the recording ends with what it has.
+const MAX_PAUSE: Duration = Duration::from_secs(1800);
 const MAX_EVENTS: usize = 600;
 const ESC_TWICE: Duration = Duration::from_millis(800);
 
@@ -38,12 +40,27 @@ enum Raw {
     Click(i32, i32),
     Wheel(i32, i32, i32),
     Key(u32, u32),
+    /// The bar's buttons, in line with the input before them.
+    Undo,
+    Pause,
+}
+
+/// What the bar shows of a running recording.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Watch {
+    pub steps: usize,
+    /// The last step, as a command line.
+    pub last: Option<String>,
+    /// Nothing is watched until the person goes on.
+    pub paused: bool,
 }
 
 static SINK: OnceLock<Mutex<Option<Sender<Raw>>>> = OnceLock::new();
 static STOP: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 static ON: AtomicBool = AtomicBool::new(false);
+/// Only the Windows tests, whose keys and clicks are all sent by a program.
+static INJECTED_TOO: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn send(r: Raw) {
@@ -60,7 +77,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN;
-        if down && (k.flags.0 & LLKHF_INJECTED.0) == 0 {
+        if down && ((k.flags.0 & LLKHF_INJECTED.0) == 0 || INJECTED_TOO.load(Ordering::SeqCst)) {
             send(Raw::Key(k.vkCode, k.scanCode));
         }
     }
@@ -72,7 +89,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if (m.flags & LLMHF_INJECTED) == 0 {
+        if (m.flags & LLMHF_INJECTED) == 0 || INJECTED_TOO.load(Ordering::SeqCst) {
             match wparam.0 as u32 {
                 WM_LBUTTONDOWN => send(Raw::Click(m.pt.x, m.pt.y)),
                 WM_MOUSEWHEEL => {
@@ -85,6 +102,12 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     // SAFETY: always pass the event on.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// For the Windows tests: watch input a program sent as if a person did it.
+#[doc(hidden)]
+pub fn watch_injected(on: bool) {
+    INJECTED_TOO.store(on, Ordering::SeqCst);
 }
 
 /// Whether a recording is running.
@@ -101,6 +124,16 @@ pub fn stop() {
 pub fn cancel() {
     CANCELLED.store(true, Ordering::SeqCst);
     stop();
+}
+
+/// Forget the last step.
+pub fn undo() {
+    send(Raw::Undo);
+}
+
+/// Stop watching for now, or go on.
+pub fn pause() {
+    send(Raw::Pause);
 }
 
 /// The last recording was ended by [`cancel`].
@@ -263,9 +296,9 @@ const MODIFIER_KEYS: [u16; 12] = [
     VK_CAPITAL.0,
 ];
 
-/// Record until Esc twice, [`stop`] or 10 minutes; `progress` is told each
-/// step count. Blocks the calling thread.
-pub fn record(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
+/// Record until Esc twice, [`stop`] or 10 minutes (pauses not counted);
+/// `progress` is told of each change. Blocks the calling thread.
+pub fn record(progress: impl Fn(&Watch)) -> Result<Vec<Ev>, String> {
     if ON.swap(true, Ordering::SeqCst) {
         return Err("Already watching.".into());
     }
@@ -276,7 +309,7 @@ pub fn record(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
     out
 }
 
-fn record_inner(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
+fn record_inner(progress: impl Fn(&Watch)) -> Result<Vec<Ev>, String> {
     // SAFETY: a COM apartment for UI Automation on this thread.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -317,28 +350,36 @@ fn record_inner(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
     ready_rx.recv().map_err(|_| "the watcher did not start".to_string())??;
     // SAFETY: plain query.
     let dbl = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
-    let start = Instant::now();
+    let mut start = Instant::now();
+    let mut paused: Option<Instant> = None;
     let mut events: Vec<Ev> = Vec::new();
     let mut last_click: Option<(Instant, i32, i32)> = None;
     let mut esc_at: Option<Instant> = None;
-    let mut shown = 0;
+    let mut shown = Watch::default();
     let (mut seen, mut front, mut win_down) = (Seen::default(), 0isize, false);
-    while !STOP.load(Ordering::SeqCst) && start.elapsed() < MAX_TIME && events.len() < MAX_EVENTS {
+    while !STOP.load(Ordering::SeqCst) && events.len() < MAX_EVENTS {
+        match paused {
+            Some(t) if t.elapsed() >= MAX_PAUSE => break,
+            None if start.elapsed() >= MAX_TIME => break,
+            _ => {}
+        }
         // A single Esc that was not followed by a second one is a real key.
         if let Some(t) = esc_at
             && t.elapsed() > ESC_TWICE
         {
-            events.push(Ev::Key {
-                name: "escape".into(),
-                mods: vec![],
-            });
+            if paused.is_none() {
+                events.push(Ev::Key {
+                    name: "escape".into(),
+                    mods: vec![],
+                });
+            }
             esc_at = None;
         }
         let Ok(raw) = rx.recv_timeout(Duration::from_millis(100)) else {
             // Nothing pressed just now: which window is in front?
             // SAFETY: plain query.
             let h = unsafe { GetForegroundWindow() };
-            if !h.is_invalid() && h.0 as isize != front && probe::pid_of(h) != look.me {
+            if paused.is_none() && !h.is_invalid() && h.0 as isize != front && probe::pid_of(h) != look.me {
                 front = h.0 as isize;
                 win_down = false;
                 match seen.name(h) {
@@ -349,7 +390,28 @@ fn record_inner(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
             }
             continue;
         };
+        // Paused: only Esc twice and the bar's own buttons count.
+        let ours = matches!(raw, Raw::Undo | Raw::Pause | Raw::Key(0x1B, _));
+        if paused.is_some() && !ours {
+            continue;
+        }
         match raw {
+            Raw::Undo => {
+                crate::teach::undo(&mut events);
+                (last_click, esc_at, win_down) = (None, None, false);
+                front = 0; // told again: the person is where they are
+            }
+            Raw::Pause => {
+                paused = match paused {
+                    Some(t) => {
+                        start += t.elapsed();
+                        None
+                    }
+                    None => Some(Instant::now()),
+                };
+                (last_click, esc_at, win_down) = (None, None, false);
+                front = 0;
+            }
             Raw::Click(x, y) => {
                 let double = last_click
                     .is_some_and(|(t, lx, ly)| t.elapsed() <= dbl && (lx - x).abs() <= 4 && (ly - y).abs() <= 4);
@@ -429,10 +491,15 @@ fn record_inner(progress: impl Fn(usize)) -> Result<Vec<Ev>, String> {
                 }
             }
         }
-        let n = crate::teach::steps(&events).len();
-        if n != shown {
-            shown = n;
-            progress(n);
+        let mut lines = crate::teach::steps(&events);
+        let now = Watch {
+            steps: lines.len(),
+            last: lines.pop(),
+            paused: paused.is_some(),
+        };
+        if now != shown {
+            progress(&now);
+            shown = now;
         }
     }
     let t = HOOK_THREAD.load(Ordering::SeqCst);

@@ -43,6 +43,7 @@ _WHOLE = {
     "bluetooth_on": ("تشغيل البلوتوث", "turn Bluetooth on"),
     "bluetooth_off": ("إيقاف البلوتوث", "turn Bluetooth off"),
     "teach": ("وضع التعليم", "teach mode"),
+    "lessons": ("فتح دروسي", "open My lessons"),
     "show_moved": ("عرض مكان الملف", "show where the file went"),
     "record_start": ("بدء تسجيل الشاشة", "start recording the screen"),
     "record_stop": ("إيقاف تسجيل الشاشة", "stop recording the screen"),
