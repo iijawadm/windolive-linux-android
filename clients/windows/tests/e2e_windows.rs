@@ -548,7 +548,13 @@ fn windows_are_changed_by_name_and_checked() {
     );
     run("front", name).unwrap();
     run("close", name).unwrap();
-    assert!(!unsafe { IsWindow(Some(main)) }.as_bool(), "it closed");
+    // It is reported once the window is off the screen; an app takes it apart
+    // a moment later.
+    let until = Instant::now() + Duration::from_secs(2);
+    while unsafe { IsWindow(Some(main)) }.as_bool() {
+        assert!(Instant::now() < until, "it closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The pointer goes to where the change happens and clicks nothing; a click
