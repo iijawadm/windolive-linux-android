@@ -12,6 +12,7 @@ pub mod cmdlog;
 pub mod count;
 pub mod cue;
 pub mod files;
+pub mod film;
 pub mod input;
 pub mod jpeg;
 pub mod launch;

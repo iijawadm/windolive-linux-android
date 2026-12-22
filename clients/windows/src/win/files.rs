@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FileOperation,
@@ -19,7 +20,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, PCWSTR};
 
 use super::shell;
-use crate::launch;
+use crate::launch::{self, KnownFolder};
 
 /// Looking at a selection.
 const LOOK: Duration = Duration::from_secs(4);
@@ -85,13 +86,151 @@ fn picked() -> Result<Vec<PathBuf>, String> {
 /// What the last move or copy put where, for "where is it?".
 static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-fn place(name: &str) -> Result<PathBuf, String> {
-    let folder = launch::folder(&crate::names::normalize(name))
-        .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
-    Ok(PathBuf::from(super::launch::known_folder(folder)?.to_os_string()))
+const KNOWN: [KnownFolder; 6] = [
+    KnownFolder::Desktop,
+    KnownFolder::Downloads,
+    KnownFolder::Documents,
+    KnownFolder::Pictures,
+    KnownFolder::Music,
+    KnownFolder::Videos,
+];
+/// A folder with more than this in it is not looked through to the end.
+const LOOK_AMONG: usize = 5000;
+
+fn known(f: KnownFolder) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(super::launch::known_folder(f)?.to_os_string()))
 }
 
-fn remember(p: Option<PathBuf>) {
+/// The names in `dir`; only its folders when `dirs`. Hidden things are left
+/// out: the user does not see them.
+fn names_in(dir: &Path, dirs: bool) -> Vec<String> {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(LOOK_AMONG)
+        .filter(|e| {
+            e.metadata()
+                .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 == 0 && (!dirs || m.is_dir()))
+        })
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect()
+}
+
+/// Every thing named `name` in the user's folders: right in them, else one
+/// folder down.
+fn anywhere(name: &str, dirs: bool, not_in: Option<&Path>) -> Vec<PathBuf> {
+    let tops: Vec<PathBuf> = KNOWN.iter().filter_map(|f| known(*f).ok()).collect();
+    let fits = |among: &[PathBuf]| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        for dir in among.iter().filter(|d| Some(d.as_path()) != not_in) {
+            let have = names_in(dir, dirs);
+            // Several in one folder: each counts, so nobody guesses.
+            let hits = match crate::names::file(name, &have) {
+                Ok(one) => vec![one],
+                Err(0) => vec![],
+                Err(_) => have
+                    .into_iter()
+                    .filter(|h| crate::names::file(name, std::slice::from_ref(h)).is_ok())
+                    .collect(),
+            };
+            for path in hits.iter().map(|h| dir.join(h)) {
+                if !found.contains(&path) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    };
+    let found = fits(&tops);
+    if !found.is_empty() {
+        return found;
+    }
+    let below: Vec<PathBuf> = tops
+        .iter()
+        .flat_map(|t| names_in(t, true).into_iter().map(|n| t.join(n)))
+        .take(400)
+        .collect();
+    fits(&below)
+}
+
+fn only(mut found: Vec<PathBuf>, name: &str, missing: &str) -> Result<PathBuf, String> {
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(format!("{missing}: nothing named {name:?} in the user's folders")),
+        n => {
+            let at: Vec<String> = found.iter().take(6).map(|p| spoken(p.parent().unwrap_or(p))).collect();
+            Err(format!(
+                "files_choose: {n} things have that name, in: {}",
+                at.join(" | ")
+            ))
+        }
+    }
+}
+
+/// A folder as the lines name it: "Desktop/Trip".
+fn spoken(dir: &Path) -> String {
+    KNOWN
+        .iter()
+        .find_map(|f| {
+            let rest = dir
+                .strip_prefix(known(*f).ok()?)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some(if rest.is_empty() {
+                format!("{f:?}")
+            } else {
+                format!("{f:?}/{rest}")
+            })
+        })
+        .unwrap_or_else(|| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
+}
+
+/// The folder on disk that `place` means.
+pub fn dir(place: &launch::Place) -> Result<PathBuf, String> {
+    let mut inside = place.inside.iter();
+    let mut at = match place.root {
+        Some(f) => known(f)?,
+        None => {
+            let name = inside.next().ok_or("files_place: which folder?")?;
+            only(anywhere(name, true, None), name, "files_folder")?
+        }
+    };
+    for name in inside {
+        let have = names_in(&at, true);
+        at = match crate::names::file(name, &have) {
+            Ok(found) => at.join(found),
+            Err(0) => return Err(format!("files_folder: no folder named {name:?} in {}", spoken(&at))),
+            Err(n) => return Err(format!("files_choose: {n} folders have that name in {}", spoken(&at))),
+        };
+    }
+    Ok(at)
+}
+
+/// The folder or file `target` names: "Desktop/Trip", "Files/Report".
+pub fn item(target: &str) -> Result<PathBuf, String> {
+    let (at, name) = target
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .ok_or("files_place: a folder and a name")?;
+    if crate::names::normalize(at) == "files" {
+        return only(anywhere(name, false, None), name, "files_missing");
+    }
+    let at = dir(&launch::place(at)?)?;
+    match crate::names::file(name, &names_in(&at, false)) {
+        Ok(found) => Ok(at.join(found)),
+        Err(0) => Err(format!("files_missing: nothing named {name:?} in {}", spoken(&at))),
+        Err(n) => Err(format!("files_choose: {n} things have that name in {}", spoken(&at))),
+    }
+}
+
+pub(super) fn remember(p: Option<PathBuf>) {
     if let (Some(p), Ok(mut last)) = (p.filter(|p| p.exists()), LAST.lock()) {
         *last = Some(p);
     }
@@ -109,43 +248,43 @@ pub fn show_moved() -> Result<&'static str, String> {
 }
 
 /// `window move_files "Desktop/NAME > Downloads"`: the one thing in that
-/// folder with that name, whatever is selected or in front. Nothing is moved
-/// when nothing has the name, or several have.
+/// folder with that name, whatever is selected or in front. Without a folder
+/// it is looked for in all of the user's. Nothing is moved when nothing has
+/// the name, or several have.
 fn send_named(what: &str, to: &str, copy: bool) -> Result<&'static str, String> {
-    let (from, name) = what
-        .split_once('/')
-        .ok_or("files_place: say which folder it is in: \"Desktop/NAME > Downloads\"")?;
-    let (from, dest) = (place(from)?, place(to)?);
-    if from == dest {
-        return Err("files_same: it is in that folder already".into());
-    }
-    let look = |dir: &Path| -> Vec<String> {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect()
-    };
-    let found = crate::names::file(name, &look(&from)).map_err(|n| match n {
-        0 if crate::names::file(name, &look(&dest)).is_ok() => {
-            "files_same: it is not there any more, and it is in the other folder already".to_string()
+    let dest = dir(&launch::place(to)?)?;
+    let look = |dir: &Path| names_in(dir, false);
+    let named = what.rsplit_once('/').map_or(what, |(_, n)| n).trim();
+    let there = || crate::names::file(named, &look(&dest)).ok();
+    let found = match what.rsplit_once('/') {
+        Some((from, name)) if crate::names::normalize(from) != "files" => {
+            let from = dir(&launch::place(from)?)?;
+            if from == dest {
+                return Err(format!("files_same: it is in {} already", spoken(&dest)));
+            }
+            match crate::names::file(name, &look(&from)) {
+                Ok(f) => Ok(from.join(f)),
+                Err(0) => Err(format!("files_missing: nothing named {name:?} in {}", spoken(&from))),
+                Err(n) => Err(format!("files_choose: {n} things in {} have that name", spoken(&from))),
+            }
         }
-        0 => "files_missing: nothing in that folder has that name".to_string(),
-        n => format!("files_choose: {n} things in that folder have that name"),
-    });
-    let file = match found {
+        _ => only(anywhere(named, false, Some(&dest)), named, "files_missing"),
+    };
+    let source = match found {
         Ok(f) => f,
         Err(e) => {
-            if e.starts_with("files_same")
-                && let Ok(there) = crate::names::file(name, &look(&dest))
+            if e.starts_with("files_missing")
+                && let Some(file) = there()
             {
-                remember(Some(dest.join(there)));
+                remember(Some(dest.join(file)));
+                return Err(format!("files_same: it is in {} already", spoken(&dest)));
             }
             return Err(e);
         }
     };
-    let source = from.join(&file);
+    if dest == source || dest.starts_with(&source) {
+        return Err("files_place: a folder cannot go into itself".into());
+    }
     let before = look(&dest);
     let (item, folder) = (HSTRING::from(source.as_os_str()), HSTRING::from(dest.as_os_str()));
     let done = shell::with_shell_for(WORK, move || {
@@ -182,10 +321,10 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
     if let Some((what, to)) = to.rsplit_once(" > ") {
         return send_named(what.trim(), to.trim(), copy);
     }
-    let dest = place(to)?;
+    let dest = dir(&launch::place(to)?)?;
     let picked = picked()?;
     if !copy && picked.iter().all(|p| p.parent() == Some(dest.as_path())) {
-        return Err("files_same: it is in that folder already".into());
+        return Err(format!("files_same: it is in {} already", spoken(&dest)));
     }
     let (want, folder) = (picked.clone(), HSTRING::from(dest.as_os_str()));
     let done = shell::with_shell_for(WORK, move || {

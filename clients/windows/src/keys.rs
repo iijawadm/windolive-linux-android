@@ -429,6 +429,24 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// One plain left click and nothing else.
+pub fn is_one_click(events: &[PlannedEvent]) -> bool {
+    let mut downs = 0;
+    for e in events {
+        match e {
+            PlannedEvent::MouseDown { button: Button::Left } => downs += 1,
+            PlannedEvent::MouseMove { .. } | PlannedEvent::MouseUp { button: Button::Left } => {}
+            PlannedEvent::MouseDown { .. } | PlannedEvent::MouseUp { .. } => return false,
+            PlannedEvent::Scroll { .. }
+            | PlannedEvent::KeyDown { .. }
+            | PlannedEvent::KeyUp { .. }
+            | PlannedEvent::Unicode { .. } => return false,
+            _ => {}
+        }
+    }
+    downs == 1
+}
+
 /// Where each press (button down, scroll) in `events` lands, in order,
 /// with the pointer at `from` first.
 pub fn press_points(events: &[PlannedEvent], from: (f64, f64)) -> Vec<(f64, f64)> {

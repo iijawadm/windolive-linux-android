@@ -113,9 +113,15 @@ _WHY = {
         "Windows did not finish it; the file may be open, large or protected",
     ),
     "files_place": (
-        "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو بس",
-        "files can go to Desktop, Downloads, Documents, Pictures, Music or Videos",
+        "ما فهمت أي مجلد. قل اسمه، مثل: مجلد الرحلة اللي على سطح المكتب",
+        "I did not understand which folder; say its name, like: the folder Trip on the desktop",
     ),
+    "files_folder": ("ما لقيت مجلد بهذا الاسم في مجلداتك", "none of your folders has that name"),
+    "recording_other": (
+        "أداة القصاصة مفتوحة، وتسجيلها يوقف من زر الإيقاف اللي فيها بس. أنا ما وقفت شي",
+        "the Snipping Tool is open, and only its own Stop button ends its recording; I stopped nothing",
+    ),
+    "recording_failed": ("التسجيل ما ضبط، وما فيه فيديو", "the recording did not work, and there is no video"),
     "radio_none": ("ما لقيت بلوتوث في هذا الجهاز", "this PC has no Bluetooth"),
     "radio": ("ويندوز ما غيّر البلوتوث", "Windows did not switch Bluetooth"),
     "bin": ("ويندوز ما فرّغ السلة", "Windows did not empty the Recycle Bin"),
@@ -179,6 +185,8 @@ def step(line: str | Command, ar: bool) -> str:
             words = clean(found[1])
             return f"البحث عن «{words}»" if ar else f"search for “{words}”"
         name = clean(text.partition(" profile ")[0].removeprefix("https://").removeprefix("www."))
+        if name.startswith(("Files/", "Desktop/", "Downloads/", "Documents/", "Pictures/", "Music/", "Videos/")):
+            name = name.rpartition("/")[2]
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
         action, name = p.args["action"], clean(p.args["text"])
@@ -186,12 +194,15 @@ def step(line: str | Command, ar: bool) -> str:
             return f"{_WHOLE[action][i]} على {name}%" if ar else f"{_WHOLE[action][i]} to {name}%"
         if action in _WHOLE:
             return _WHOLE[action][i]
+        if action in ("move_files", "copy_files", "save_as"):
+            name = name.replace("Files/", "")
         if action in ("move_files", "copy_files") and " > " in name:
-            what, _, place = name.partition("/")[2].rpartition(" > ")
+            what, _, place = name.rpartition(" > ")
+            what = what.rpartition("/")[2]
             verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
             return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
         if action == "save_as":
-            name = clean(str(p.args["text"]).partition("/")[2])
+            name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
         if ar:
             return f"{what} «{name}»" if name else f"{what} النافذة"
@@ -211,6 +222,9 @@ def step(line: str | Command, ar: bool) -> str:
 def why(error: str, reason: str, ar: bool) -> str:
     """`error`: the client's refusal; `reason`: the gate's, for a denied line."""
     i = 0 if ar else 1
+    if str(error).startswith("files_same: it is in "):
+        place = clean(str(error).removeprefix("files_same: it is in ").removesuffix(" already"))
+        return f"موجود في {place} من قبل، وما نقلت شي" if ar else f"it is in {place} already, so nothing was moved"
     if error:
         return _WHY.get(str(error).split(":")[0].strip(), _OTHER)[i]
     if "nobody answered" in reason:

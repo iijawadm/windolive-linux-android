@@ -93,7 +93,7 @@ def _reverse(line: str) -> str | None:
         text = str(p.args["text"])
         if ":" in text or " search " in text or NEW_FOLDER in text:
             return None
-        return f"window minimize {quote(text.partition(' profile ')[0])}"
+        return f"window minimize {quote(text.partition(' profile ')[0].rpartition('/')[2])}"
     return None
 
 

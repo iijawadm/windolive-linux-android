@@ -310,17 +310,96 @@ pub fn file_search(target: &str) -> Option<(Option<KnownFolder>, &str)> {
     (!words.is_empty() && words.chars().count() <= 200 && !words.chars().any(char::is_control)).then_some((at, words))
 }
 
-/// `Desktop new folder Trip`: where, and the new folder's name. None when
-/// `target` is about something else; an error when Windows takes no such name.
-pub fn new_folder(target: &str) -> Option<Result<(KnownFolder, &str), String>> {
-    let (place, name) = target.split_once(" new folder ")?;
-    let at = folder(&normalize(place))?;
-    let name = name.trim();
-    Some(if takes_name(name) {
-        Ok((at, name))
-    } else {
-        Err(format!("folder_name: Windows takes no folder named {name:?}"))
+/// A folder of the user's: `Desktop`, `Desktop/Trip/Photos` (inside one of
+/// the known ones), or `Files/Trip` for one of that name in any of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// None: in whichever known folder it is.
+    pub root: Option<KnownFolder>,
+    /// The folders on the way, as they were written.
+    pub inside: Vec<String>,
+}
+
+impl From<KnownFolder> for Place {
+    fn from(f: KnownFolder) -> Place {
+        Place {
+            root: Some(f),
+            inside: Vec::new(),
+        }
+    }
+}
+
+/// The folder `target` names. The words may be apart by a space as well
+/// ("Desktop Trip"). Never a path: `..`, drives and backslashes are refused.
+pub fn place(target: &str) -> Result<Place, String> {
+    let mut parts: Vec<&str> = target.trim().trim_end_matches('/').split('/').map(str::trim).collect();
+    let first = parts[0];
+    let mut root = folder(&normalize(first));
+    if root.is_some() || normalize(first) == "files" {
+        parts.remove(0);
+    } else if let Some((f, rest)) = after_known(first) {
+        root = Some(f);
+        parts[0] = rest;
+    }
+    if (root.is_none() && parts.is_empty()) || parts.len() > 8 || !parts.iter().all(|p| takes_name(p)) {
+        return Err(
+            "files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos, or to a \
+                    folder in one of them: \"Desktop/Trip\""
+                .into(),
+        );
+    }
+    Ok(Place {
+        root,
+        inside: parts.into_iter().map(String::from).collect(),
     })
+}
+
+/// `Desktop Trip`: the known folder, and the rest as it was written.
+fn after_known(name: &str) -> Option<(KnownFolder, &str)> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    (1..words.len().min(4)).rev().find_map(|n| {
+        let f = folder(&normalize(&words[..n].join(" ")))?;
+        let at = words[n].as_ptr() as usize - name.as_ptr() as usize;
+        Some((f, name[at..].trim_end()))
+    })
+}
+
+/// Does `open target` name something inside the user's folders?
+pub fn inside_folder(target: &str) -> bool {
+    target.split_once('/').is_some_and(|(first, rest)| {
+        let first = normalize(first);
+        !rest.trim().is_empty() && (first == "files" || folder(&first).is_some())
+    })
+}
+
+/// A document that opens in its own program. Programs, scripts, shortcuts
+/// and everything unknown are not opened by their file.
+pub fn is_document(name: &str) -> bool {
+    const KINDS: [&str; 38] = [
+        "doc", "docx", "odt", "rtf", "txt", "md", "pdf", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub",
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff", "psd", "ai", "mp4", "mov", "mkv", "avi",
+        "webm", "wmv", "mp3", "wav", "m4a", "flac", "ogg", "zip",
+    ];
+    name.rsplit_once('.')
+        .is_some_and(|(_, ending)| KINDS.contains(&ending.trim().to_ascii_lowercase().as_str()))
+}
+
+/// `Desktop new folder Trip`, `Desktop/Work new folder Trip`: where, and the
+/// new folder's name. None when `target` is about something else; an error
+/// when Windows takes no such name.
+pub fn new_folder(target: &str) -> Option<Result<(Place, &str), String>> {
+    let (at, name) = target.split_once(" new folder ")?;
+    if folder(&normalize(at)).is_none() && !inside_folder(at) {
+        return None;
+    }
+    let name = name.trim();
+    Some(place(at).and_then(|at| {
+        if takes_name(name) {
+            Ok((at, name))
+        } else {
+            Err(format!("folder_name: Windows takes no folder named {name:?}"))
+        }
+    }))
 }
 
 /// Does Windows take a file or folder with this name?
@@ -340,10 +419,9 @@ fn takes_name(name: &str) -> bool {
 }
 
 /// `Desktop/Report` of `window save_as`: where, and the file's name.
-pub fn save_name(target: &str) -> Result<(KnownFolder, &str), String> {
-    let (place, name) = target.split_once('/').ok_or("bad_command: a folder and a name")?;
-    let at = folder(&normalize(place))
-        .ok_or("files_place: files go to Desktop, Downloads, Documents, Pictures, Music or Videos")?;
+pub fn save_name(target: &str) -> Result<(Place, &str), String> {
+    let (at, name) = target.rsplit_once('/').ok_or("bad_command: a folder and a name")?;
+    let at = place(at)?;
     let name = name.trim();
     if takes_name(name) {
         Ok((at, name))
@@ -1362,7 +1440,7 @@ mod tests {
             "Edge link --kiosk",
             "Edge link https://a b",
             "Edge link https://a\" --x",
-            "Edge link mailto:a@b.c",
+            "Edge link mailto:someone",
         ] {
             assert!(browser_page(bad).is_some_and(|r| r.is_err()), "{bad}");
         }
@@ -1473,23 +1551,67 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_the_user_made_is_a_place_too() {
+        let at = |root, inside: &[&str]| {
+            Ok(Place {
+                root,
+                inside: inside.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        let desktop = Some(KnownFolder::Desktop);
+        assert_eq!(place("Desktop"), at(desktop, &[]));
+        assert_eq!(place("سطح المكتب"), at(desktop, &[]));
+        assert_eq!(place("Desktop/أعمال سطح المكتب"), at(desktop, &["أعمال سطح المكتب"]));
+        assert_eq!(place("Desktop أعمال سطح المكتب"), at(desktop, &["أعمال سطح المكتب"]));
+        assert_eq!(place("Desktop/Trip/Photos"), at(desktop, &["Trip", "Photos"]));
+        assert_eq!(place("Files/Trip"), at(None, &["Trip"]));
+        assert_eq!(place("Trip"), at(None, &["Trip"]));
+        for bad in [
+            "",
+            "files",
+            "Desktop/..",
+            "Desktop/../x",
+            "C:/Windows",
+            "Desktop/a\\b",
+            "../x",
+            "Desktop//x",
+        ] {
+            assert!(place(bad).unwrap_err().starts_with("files_place"), "{bad}");
+        }
+        assert!(inside_folder("Desktop/Trip") && inside_folder("Files/Trip"));
+        assert!(!inside_folder("google.com/maps") && !inside_folder("Desktop") && !inside_folder("Desktop/"));
+        assert_eq!(
+            new_folder("Desktop/Work new folder Trip"),
+            Some(Ok((place("Desktop/Work").unwrap(), "Trip")))
+        );
+        assert_eq!(
+            save_name("Desktop/Work/Report"),
+            Ok((place("Desktop/Work").unwrap(), "Report"))
+        );
+        assert!(is_document("a.DOCX") && is_document("x y.pdf"));
+        for no in ["a.exe", "a.lnk", "a.bat", "a.docm", "a.js", "a", "a.pdf.scr", "a.url"] {
+            assert!(!is_document(no), "{no}");
+        }
+    }
+
+    #[test]
     fn a_new_folder_has_a_known_place_and_a_name_windows_takes() {
         assert_eq!(
             new_folder("Desktop new folder تجربة"),
-            Some(Ok((KnownFolder::Desktop, "تجربة")))
+            Some(Ok((KnownFolder::Desktop.into(), "تجربة")))
         );
         assert_eq!(
             new_folder("Downloads new folder Trip 2026"),
-            Some(Ok((KnownFolder::Downloads, "Trip 2026")))
+            Some(Ok((KnownFolder::Downloads.into(), "Trip 2026")))
         );
         assert_eq!(new_folder("Downloads"), None);
         assert_eq!(new_folder("Chrome new folder x"), None, "not a folder of the user's");
         assert_eq!(
             save_name("Desktop/قصيدة الطالب"),
-            Ok((KnownFolder::Desktop, "قصيدة الطالب"))
+            Ok((KnownFolder::Desktop.into(), "قصيدة الطالب"))
         );
-        assert!(save_name("Desktop/a/b").unwrap_err().starts_with("folder_name"));
-        assert!(save_name("Windows/a").unwrap_err().starts_with("files_place"));
+        assert!(save_name("Desktop/a/").unwrap_err().starts_with("folder_name"));
+        assert!(save_name("../a").unwrap_err().starts_with("files_place"));
         assert_eq!(save_keys("WINWORD.EXE"), Some(&["f12"][..]));
         assert_eq!(save_keys("chrome.exe"), None);
         assert!(writes("WINWORD.EXE") && writes("notepad.exe"));

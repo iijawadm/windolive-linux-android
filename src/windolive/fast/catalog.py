@@ -109,6 +109,8 @@ POLITE_WORDS = _folded(
         "بسرعه",
         "بسرعة",
         "سريع",
+        "بالضبط",
+        "بالظبط",
         # wanting: "ابي", "بدي", "عايز" + the job
         "ابي",
         "ابغى",
@@ -1747,7 +1749,11 @@ APPS: tuple[App, ...] = (
         _open("Microsoft Store"),
         ("المتجر", "متجر مايكروسوفت", "مايكروسوفت ستور", "store", "microsoft store"),
     ),
-    App("أداة القص", _open("Snipping Tool"), ("اداه القص", "سنيبنج تول", "snipping tool")),
+    App(
+        "أداة القص",
+        _open("Snipping Tool"),
+        ("اداه القص", "سنيبنج تول", "سكرين ريكوردر", "snipping tool", "screen recorder"),
+    ),
     App(
         "الإعدادات",
         _open("Settings"),

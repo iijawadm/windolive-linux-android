@@ -503,6 +503,28 @@ fn show_window(h: isize) -> Result<&'static str, String> {
     Ok("open-switch")
 }
 
+/// A folder, or a document in its own program. One that is open already
+/// comes to the front.
+fn open_item(path: &Path) -> Result<&'static str, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if path.is_dir() {
+        let open = window::list()
+            .into_iter()
+            .find(|(_, w)| w.folder && crate::names::normalize(&w.title) == crate::names::normalize(&name));
+        if let Some((h, _)) = open.filter(|(h, _)| shell::shows(*h, path)) {
+            return show_window(h);
+        }
+        return shell_open(&HSTRING::from(path.as_os_str()), "", "open-folder", "");
+    }
+    if !launch::is_document(&name) {
+        return Err("denied: Windolive opens documents, not programs or scripts, by their file".into());
+    }
+    shell_open(&HSTRING::from(path.as_os_str()), "", "open-file", "")
+}
+
 /// Start or switch to `target` (see `crate::launch`). Returns `observed.via`.
 pub fn open(target: &str) -> Result<&'static str, String> {
     if let Some((at, words)) = launch::file_search(target) {
@@ -513,6 +535,10 @@ pub fn open(target: &str) -> Result<&'static str, String> {
         let link = launch::search_link(&path, words);
         return shell_open(&HSTRING::from(link), "", "open-folder", "");
     }
+    if target.trim().eq_ignore_ascii_case("last recording") {
+        let video = super::record::last().ok_or("open_not_found: there is no screen recording on this computer")?;
+        return open_item(&video);
+    }
     if let Some(link) = launch::store_search(target) {
         return shell_open(&HSTRING::from(link), "", "open-app", "");
     }
@@ -522,7 +548,10 @@ pub fn open(target: &str) -> Result<&'static str, String> {
     }
     if let Some(new) = launch::new_folder(target) {
         let (at, name) = new?;
-        return make_folder(&PathBuf::from(known_folder(at)?.to_os_string()), name);
+        return make_folder(&super::files::dir(&at)?, name);
+    }
+    if launch::inside_folder(target) {
+        return open_item(&super::files::item(target)?);
     }
     // A link needs no list of what is installed or open.
     if let Some(Ok(Launch::Link(url))) = launch::direct(target) {
@@ -566,6 +595,11 @@ pub fn open(target: &str) -> Result<&'static str, String> {
     if !just_read && matches!(&found, Err(e) if e.starts_with("open_not_found")) {
         installed = apps(true).0;
         found = pick(&installed);
+    }
+    if matches!(&found, Err(e) if e.starts_with("open_not_found"))
+        && let Ok(dir) = launch::place(target).and_then(|p| super::files::dir(&p))
+    {
+        return open_item(&dir); // "Desktop Trip", or just the folder's name
     }
     match found.map_err(with_taskbar)? {
         Launch::Link(url) => shell_open(&HSTRING::from(url), "", "open-link", ""),

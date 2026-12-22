@@ -149,7 +149,7 @@ _WIN_START_LINE = (
 # that the user had just refused.
 _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "Open Downloads" ends when Downloads is open; do not click around in it. Several things asked for: do them in the order they were said.
 - Pick the surest way to do each step, in this order:
-  1. open "Name" and window ACTION "Name". Windows does these itself, at once, wherever things are on the screen. An app pinned to the taskbar or Start, installed, or already running opens by its name: open "Claude Code", open "WhatsApp". A folder: open "Downloads", open "Documents". A site: open "https://...". A file: open "Downloads search report". A settings page: open "display settings".
+  1. open "Name" and window ACTION "Name". Windows does these itself, at once, wherever things are on the screen. An app pinned to the taskbar or Start, installed, or already running opens by its name: open "Claude Code", open "WhatsApp". A folder: open "Downloads", open "Documents". A site: open "https://...". One of the user's own folders or files, by its name: open "Desktop/Trip", open "Desktop/Trip/Hotels", or open "Files/Trip" when you do not know where it is. Files with a word in their name: open "Downloads search report". A settings page: open "display settings".
   2. A keyboard shortcut you are sure of: ctrl+l the address bar, ctrl+t a new tab, ctrl+w closes the tab, ctrl+f find, ctrl+s save, ctrl+n new, ctrl+z undo, f2 renames the selected file, alt+left goes back.
   3. An element of this turn's list, by its number: press #N, type #N "text".
   4. Coordinates, only for something you can see and read in the screenshot.
@@ -157,16 +157,17 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - "This window", "it" and "ها" mean the window in front, or the one the task last named.
 - "Sort by date" in a folder is window sort_date "Downloads" (sort_name, sort_size and sort_type too).
 - The sound and the screen's brightness: window volume "50" and window brightness "50" set the exact percentage in one step and are checked ("+10" or "-10" for a bit more or less); window mute and window unmute. Never press the volume keys for these. Bluetooth: window bluetooth_on or window bluetooth_off, which read what it is first; never press its switch. Wi-Fi: press win+a, once. Never click the taskbar: those clicks are refused.
-- A file the user wants moved or copied: press it once so it is selected, then window move_files "Desktop" or window copy_files "Desktop" (Downloads, Documents, Pictures, Music and Videos too). Windows does it and checks that it arrived. When the user names it and where it is, one line does it without opening or pressing anything: window move_files "Desktop/NAME > Downloads". Never drag a file. "Where is it?" after that: window show_moved.
-- window empty_bin empties the Recycle Bin: write it at once and open nothing first; the user is asked once. window record_start and window record_stop record the screen as a video: never press win+alt+r, a second press stops it.
+- A file or folder the user wants moved or copied, when they name it: one line, without opening or pressing anything: window move_files "Desktop/NAME > Downloads", window copy_files "Downloads/NAME > Documents". Either side may be a folder the user made, also one inside another: "Desktop/NAME > Desktop/Trip". Files/NAME when you do not know where it is: window move_files "Files/budget > Files/Trip". Windows finds it, moves it, never replaces a file, and checks that it arrived. For the files that are selected already: window move_files "Desktop/Trip". Never drag a file, and never press the name of a file that is selected: a second press renames it. If that line is refused because the folder shows things that are no plain files, and only then: select the file, ctrl+x (ctrl+c to copy), open the other folder, ctrl+v. "Where is it?" after that: window show_moved.
+- A move that was refused did not happen. Never do something else with the file instead (another folder, another file) that the user did not ask for: read the refusal, correct the name, or say what stopped you.
+- window empty_bin empties the Recycle Bin: write it at once and open nothing first; the user is asked once. window record_start and window record_stop record the whole screen, the desktop too, as a video without sound in the Videos folder: never press win+alt+r or win+shift+r. It records only when that line worked. The last video: open "last recording".
 - Desktop icons: window hide_icons and window show_icons.
-- Save a new document by name: window save_as "Desktop/NAME" with the document in front, one line (Downloads, Documents and the others too). It checks that the file is there and never replaces one. An app from the Store: open "Microsoft Store search NAME".
+- Save a new document by name: window save_as "Desktop/NAME" with the document in front, one line (Downloads, Documents and the others too, and the user's own folders: "Desktop/Trip/NAME"). It checks that the file is there and never replaces one. An app from the Store: open "Microsoft Store search NAME".
 - A text of several lines goes into its document in one step: type #N "line one\\nline two", by the document's number in the list.
 - Open a browser only for a web page or when the user names it.
 - "Send the screenshot": it is on the clipboard since it was taken. Never take another. Open the app, press its message box, press ctrl+v, look that the picture is in the box, then send it once.
 - Press the button that was asked for, by its name in the list. "Send" is never "Talk", "Voice" or a microphone; when no Send is listed and the text is written, press return sends it.
 - A new empty note: open "Notepad", then press ctrl+n; type only after that. Minimize all but one: window desktop, then window front "Name".
-- A new folder: open "Desktop new folder NAME" (Downloads, Documents, Pictures, Music and Videos too). It makes it and shows it; type nothing.
+- A new folder: open "Desktop new folder NAME" (Downloads, Documents, Pictures, Music and Videos too, and inside a folder: open "Desktop/Trip new folder NAME"). It makes it and shows it; type nothing.
 - Look something up in the browser the user named: open "Edge search weather in Riyadh", open "Chrome search ..." (or "Chrome profile Work search ..."). A page in it: open "Edge link https://...". One line opens that browser on it; a plain link goes to the default browser instead. Never type into the page for it.
 - Another open window by its place, as Task View counts them: window front "#2". Never press alt+tab several times: it only goes back and forth between two.
 - A web address: open "https://...". Never type one into the address bar.
@@ -188,9 +189,9 @@ WIN_OPEN_COMMAND_LINE = (
     'open "Desktop new folder Trip" (make a folder)\n'
     "window undo_files         (undo the last move, rename or delete of the user's files; only when they ask for that)\n"
     'window move_files "Desktop" (move the selected files there; window copy_files copies them; by name: '
-    'window move_files "Desktop/NAME > Downloads"; window show_moved shows where they went)\n'
+    'window move_files "Desktop/NAME > Desktop/Trip"; window show_moved shows where they went)\n'
     "window empty_bin          (empty the Recycle Bin; the user is asked once)\n"
-    "window record_start       (record the screen; window record_stop ends it)\n"
+    'window record_start       (record the whole screen; window record_stop ends it; open "last recording" plays it)\n'
     "window hide_icons         (hide the desktop icons; window show_icons brings them back)\n"
     'window save_as "Desktop/Report" (save the document in front there under that name)\n'
     "window desktop            (show the desktop; window restore_all brings the windows back)\n"

@@ -394,7 +394,32 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
         ("window record_start",),
         ["سجل الشاشة", "الحين ممكن تسجل الشاشة فيديو؟", "ابدأ تسجيل الشاشة", "صور الشاشة فيديو", "record my screen"],
     ),
-    (("window record_stop",), ["وقف التسجيل", "أوقف تسجيل الشاشة", "stop the recording", "stop recording"]),
+    # the live test of 0.9.9: the user's own folders and files, by name
+    (
+        ('open "Files/الرحلة"',),
+        ["افتح مجلد الرحلة", "افتحي مجلد الرحلة", "افتحلي فولدر الرحلة", "open the folder الرحلة"],
+    ),
+    (
+        ('window move_files "Files/الميزانية > Files/الرحلة"',),
+        ["انقل ملف الميزانية إلى مجلد الرحلة", "انقلي ملف الميزانية لمجلد الرحلة", "حط ملف الميزانية في مجلد الرحلة"],
+    ),
+    (
+        ('window move_files "Desktop/الميزانية > Files/الرحلة"',),
+        ["انقل ملف الميزانية من سطح المكتب إلى مجلد الرحلة", "انقل ملف الميزانية من سطح المكتب لمجلد الرحلة"],
+    ),
+    (('window copy_files "Files/budget > Files/Work"',), ["copy the file budget to the folder Work"]),
+    (
+        ('open "last recording"',),
+        ["افتح آخر تسجيل", "شغل آخر تسجيل", "شغل الفيديو اللي سجلته", "open the last recording"],
+    ),
+    (
+        ("window record_start", "wait 10000", "window record_stop"),
+        ["سجل الشاشة 10 ثواني ووقف التسجيل", "قومي بتسجيل الشاشة وبعد 10 ثواني وقفي التسجيل"],
+    ),
+    (
+        ("window record_stop",),
+        ["ممكن توقف التسجيل؟", "وقف التسجيل", "أوقف تسجيل الشاشة", "stop the recording", "stop recording"],
+    ),
     (("window maximize",), ["كبر الشاشة حقتهم", "كبر النافذة حقته"]),
     (("window desktop",), ["أظهر سطح المكتب ثاني", "وريني سطح المكتب مرة ثانية"]),
     (win("brightness", "40"), ["خلي السطوع 40", "خلي سطوع الشاشة على 40", "set brightness to 40"]),
@@ -442,7 +467,7 @@ PLANNER = [
     "رتب الايميلات", "رتب سطح المكتب", "رتب الجدول بالتاريخ", "افتح سبوتيفاي وابحث عن فيروز",
     "افتح كروم وادخل على حسابي في البنك", "لا تسكر كروم", "ليش كروم بطيء", "سكر كل البرامج", "نزل برنامج زوم",
     "نزل كروم", "حمل الوورد", "سكر اليوتيوب", "كبر الصور", "delete this file", "send it", "open the last file",
-    "close all windows", "انقل ملف التقرير للتنزيلات", "لا تفرغ السلة", "كيف أفرغ السلة؟", "سجل ملاحظة",
+    "close all windows", "انقل ملف التقرير لأحمد", "لا تفرغ السلة", "كيف أفرغ السلة؟", "سجل ملاحظة",
     "سجل صوتي", "أرسل التصوير لكلود", "انقل الموعد لبكرة", "احذف الملف وفرغ السلة", "download chrome", "turn off wifi", "don't close chrome",
     "when I open chrome close word", "sort my emails by date", "open chrome and log in to my bank",
     "سكر كروم بعد ساعة", "لو كروم مفتوح سكره", "هل كروم مفتوح؟", "افتح كروم أو الوورد", "بدل ما تفتح كروم افتح الوورد",

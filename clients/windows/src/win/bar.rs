@@ -385,7 +385,7 @@ fn frame(k: f32, l: &bar::Layout) -> Option<Canvas> {
     ui::text(
         dc,
         f.word,
-        &tr(m.phase.word()),
+        &tr(if super::film::on() { "Recording" } else { m.phase.word() }),
         word_rect,
         tint.mix(Rgba::rgb(255, 255, 255), 0.25),
         align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

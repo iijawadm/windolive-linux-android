@@ -696,6 +696,96 @@ fn a_file_is_moved_by_its_name() {
     std::fs::remove_dir_all(&other).unwrap();
 }
 
+/// "Put it in the folder X" where X is a folder the user made, by its name
+/// alone or inside another one: moved, copied, opened, and never renamed.
+#[test]
+fn files_go_into_a_folder_the_user_made() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
+    std::fs::create_dir_all(&desktop).unwrap();
+    let trip = format!("رحلة {id}");
+    let dir = desktop.join(&trip);
+    b.input.open(&format!("Desktop new folder {trip}")).unwrap();
+    assert!(dir.is_dir());
+    b.input.open(&format!("Desktop/{trip} new folder inner")).unwrap();
+    assert!(dir.join("inner").is_dir());
+    let name = format!("w{id}");
+    std::fs::write(desktop.join(format!("{name}.txt")), "x").unwrap();
+    let start = Instant::now();
+    let line = format!("Desktop/{name} > Files/{trip}");
+    assert_eq!(b.input.window("move_files", &line).unwrap(), "files-move");
+    eprintln!("move into a made folder: {} ms", start.elapsed().as_millis());
+    let there = dir.join(format!("{name}.txt"));
+    assert!(there.exists() && !desktop.join(format!("{name}.txt")).exists());
+    // Asked again: it is there already, and the answer names the folder.
+    let e = b.input.window("move_files", &line).unwrap_err();
+    assert!(e.starts_with("files_same") && e.contains(&trip), "{e}");
+    let line = format!("Files/{name} > Desktop/{trip}/inner");
+    assert_eq!(b.input.window("copy_files", &line).unwrap(), "files-copy");
+    assert!(there.exists() && dir.join("inner").join(format!("{name}.txt")).exists());
+    let e = b
+        .input
+        .window(
+            "move_files",
+            &format!("Desktop/{trip}/{name} > Files/no such folder {id}"),
+        )
+        .unwrap_err();
+    assert!(e.starts_with("files_folder"), "{e}");
+    assert!(there.exists(), "nothing moved");
+    for target in [format!("Desktop/{trip}"), format!("Files/{trip}"), trip.clone()] {
+        b.input.open(&target).unwrap_or_else(|e| panic!("{target}: {e}"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while !win::window::list()
+            .iter()
+            .any(|(_, w)| w.folder && w.title.contains(&trip))
+        {
+            assert!(Instant::now() < until, "{target}: {:?}", win::window::list());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        b.input.window("close", &trip).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = b.input.window("close", "Desktop");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The screen itself is recorded, the desktop included: a video is there when
+/// it ends, and it is the last recording. With nothing being recorded, "stop"
+/// presses nothing and says so.
+#[test]
+fn the_screen_is_recorded_and_the_video_is_there() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let e = b.input.window("record_stop", "").unwrap_err();
+    assert!(e.starts_with("recording_none"), "{e}");
+    let start = Instant::now();
+    assert_eq!(b.input.window("record_start", "").unwrap(), "record-start");
+    eprintln!("record_start: {} ms", start.elapsed().as_millis());
+    assert!(win::film::on());
+    assert_eq!(b.input.window("record_start", "").unwrap(), "record-already");
+    std::thread::sleep(Duration::from_secs(2));
+    let start = Instant::now();
+    assert_eq!(b.input.window("record_stop", "").unwrap(), "record-stop");
+    eprintln!("record_stop: {} ms", start.elapsed().as_millis());
+    assert!(!win::film::on());
+    let video = win::record::last().unwrap();
+    let data = std::fs::read(&video).unwrap();
+    eprintln!("{} bytes in {}", data.len(), video.display());
+    assert!(video.file_name().unwrap().to_string_lossy().starts_with("Windolive "));
+    assert!(data.len() > 1000 && &data[4..8] == b"ftyp", "an MP4");
+    std::fs::remove_file(&video).unwrap();
+    let e = b.input.window("record_stop", "").unwrap_err();
+    assert!(e.starts_with("recording_none"), "{e}");
+}
+
 /// Asked for twice, Bluetooth stays on. The CI machine has none, and says so.
 #[test]
 fn bluetooth_is_switched_or_said_to_be_missing() {

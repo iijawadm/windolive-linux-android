@@ -25,14 +25,21 @@ _GONE = re.compile(r"^HTTP 404 from ")
 _BUSY = re.compile(r"^HTTP (408|429|5\d\d) from |overloaded|RESOURCE_EXHAUSTED|UNAVAILABLE", re.IGNORECASE)
 
 # After a switch, the chosen model gets another chance this many seconds later.
-RETRY_FIRST_AFTER_S = 300.0
-BUSY_REST_MAX_S = 3600.0
+# Long: each try costs the user seconds in the middle of a request, and a model
+# that hung or is over its limit mostly still is a few minutes later.
+RETRY_FIRST_AFTER_S = 1800.0
+BUSY_REST_MAX_S = 2 * 3600.0
 # A model that says nothing for this long may only be slow, or it hangs: 63 to
 # 73 s of real requests until ReadTimeout (0.9.9 live test). The next model is
 # asked as well then, and the first one to answer is used. A model that failed
-# a while ago gets less time.
-ASK_ANOTHER_S = 10.0
-ASK_ANOTHER_AGAIN_S = 3.0
+# a while ago gets less time. With no other model that may answer, the same one
+# is asked once more: one request in a few is stuck while a new one is quick.
+ASK_ANOTHER_S = 6.0
+ASK_ANOTHER_AGAIN_S = 2.0
+# Silent for this long while another request is out: cancelled for good. Only
+# one answer is ever read, so no command can run twice.
+GIVE_UP_S = 10.0
+MAX_RUNS = 3
 LIMIT_REST_MAX_S = 3 * 3600.0  # the longest a model over its limit is left alone
 
 
@@ -61,6 +68,7 @@ class _Run:
 
     def __init__(self, at: int, words: AsyncIterator[str]):
         self.at = at
+        self.since = time.monotonic()
         self.pieces: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self.task = asyncio.create_task(self._read(words))
         self.first = asyncio.create_task(self.pieces.get())
@@ -173,22 +181,41 @@ class FallbackProvider:
         failed: list[tuple[int, str]] = []  # (model, why), in the order they failed
         ask = {"images": images, "tools": tools, "max_tokens": max_tokens}
         runs = [_Run(chosen, self._made[chosen].stream(messages, **ask))]
+        twice: set[int] = set()  # models that were asked a second time
         try:
             while True:
                 # (A model that was not needed yet is not built just to ask.)
-                more = len(runs) == 1 and self._awake(tried)
-                patience = self._patience(runs[0].at) if more else None
+                last = runs[-1]
+                others = self._awake(tried)
+                more = len(runs) < MAX_RUNS and (others or (len(self._specs) > 1 and last.at not in twice))
+                patience = self._patience(last.at)
+                ask_at = last.since + patience if more else math.inf
+                stop_at = runs[0].since + GIVE_UP_S if len(runs) > 1 else math.inf
+                until = min(ask_at, stop_at)
                 done, _ = await asyncio.wait(
-                    [r.first for r in runs], timeout=patience, return_when=asyncio.FIRST_COMPLETED
+                    [r.first for r in runs],
+                    timeout=None if until == math.inf else max(0.0, until - time.monotonic()),
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
+                if not done and stop_at <= ask_at:
+                    late = runs.pop(0)
+                    await late.close()
+                    note(f"{self._made[late.at].name} said nothing for {GIVE_UP_S:.0f} s; its request is cancelled")
+                    if all(r.at != late.at for r in runs):
+                        failed.append((late.at, "busy"))
+                        self._failed(late.at, "busy")
+                    continue
                 if not done:
-                    backup = self._next(tried)
+                    backup = self._next(tried) if others else last.at
                     if backup is None:
                         tried.update(range(len(self._specs)))
                         continue
+                    if not others:
+                        twice.add(backup)
                     # It may only be slow: whichever answers first is used.
                     note(
-                        f"{self._made[runs[0].at].name} is silent for {patience:.0f} s; asking {self._made[backup].name} too"
+                        f"{self._made[last.at].name} is silent for {patience:.0f} s; asking {self._made[backup].name} "
+                        f"{'too' if others else 'once more'}"
                     )
                     tried.add(backup)
                     runs.append(_Run(backup, self._made[backup].stream(messages, **ask)))
@@ -228,7 +255,7 @@ class FallbackProvider:
                 # This one answers. A model it overtook is left alone for a while.
                 for other in runs:
                     if other is not run:
-                        if other.at < run.at:
+                        if other.at < run.at and not self._resting(other.at):
                             failed.append((other.at, "busy"))
                             self._failed(other.at, "busy")
                         await other.close()

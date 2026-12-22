@@ -81,7 +81,9 @@ def test_the_chosen_model_gets_another_chance_later():
     assert run(p) == ["from b"]
     now[0] = 100
     assert run(p) == ["from b"]
-    now[0] = 400
+    now[0] = 900
+    assert run(p) == ["from b"]  # not in the middle of the same half hour
+    now[0] = 1900
     assert run(p) == ["from a"]
 
 
@@ -163,13 +165,13 @@ def test_a_model_over_its_limit_is_left_alone_longer_each_time():
     stubs["c"] = Counted("c")
     p = FallbackProvider("a", ["b", "c"], stubs.__getitem__, clock=lambda: now[0])
     times = []
-    for minute in range(0, 120, 2):
+    for minute in range(0, 400, 2):
         now[0] = minute * 60.0
         asked.clear()
         assert run(p) == ["from c"]
         if "a" in asked:
             times.append(minute)
-    assert times == [0, 6, 26, 106]
+    assert times == [0, 30, 150, 330]
 
 
 def test_the_switch_is_told_once_with_the_model_that_answered():
@@ -263,3 +265,38 @@ def test_the_last_model_left_is_waited_for(quick):
     assert run(FallbackProvider("a", [], Slow)) == ["slow", "er"]
     p = FallbackProvider("a", ["b"], lambda s: Stub(s, ["HTTP 503 from x"]) if s == "a" else Slow(s))
     assert run(p) == ["slow", "er"]
+
+
+def test_a_silent_model_is_cancelled_at_the_limit_even_with_no_answer_yet(monkeypatch):
+    monkeypatch.setattr(fallback, "ASK_ANOTHER_S", 0.02)
+    monkeypatch.setattr(fallback, "GIVE_UP_S", 0.06)
+    stuck, slow = Slow("a"), Slow("b")
+    stuck.after, slow.after = 0.12, 0.2  # "a" would have answered first, after the limit
+    p = FallbackProvider("a", ["b"], {"a": stuck, "b": slow}.__getitem__)
+    assert run(p) == ["slow", "er"] and p.name == "b" and stuck.closed and p._resting(0)
+
+
+def test_with_no_other_model_the_same_one_is_asked_once_more(quick):
+    asked = []
+
+    class StuckOnce(Stub):
+        async def stream(self, messages, **kw):
+            asked.append(1)
+            if len(asked) == 1:
+                await asyncio.sleep(30)
+            yield "second try"
+
+    p = FallbackProvider("a", ["b"], lambda s: StuckOnce(s) if s == "b" else Stub(s, ["HTTP 429 from x"]))
+    assert run(p) == ["second try"] and len(asked) == 2
+
+
+def test_a_local_model_with_no_backup_is_never_asked_twice(quick):
+    asked = []
+
+    class Once(Slow):
+        async def stream(self, messages, **kw):
+            asked.append(1)
+            async for t in super().stream(messages, **kw):
+                yield t
+
+    assert run(FallbackProvider("a", [], Once)) == ["slow", "er"] and len(asked) == 1

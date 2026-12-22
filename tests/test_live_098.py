@@ -81,7 +81,7 @@ def test_a_second_screenshot_is_not_the_answer_to_send_it(monkeypatch):
 
 def test_a_file_is_never_dragged(monkeypatch):
     async def script(pc):
-        lines = await pc.ask("ضع ملف التقرير في التنزيلات", wait=20)
+        lines = await pc.ask("ضع ملف التقرير اللي قدامي في التنزيلات", wait=20)
         assert lines == ['window move_files "Downloads"']
 
     built = play(

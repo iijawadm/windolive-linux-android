@@ -1040,7 +1040,7 @@ pub const PROBLEM_OTHER: &str =
     "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
 
 /// The client's own refusals, by the code they begin with.
-pub const REFUSALS: [(&str, &str); 26] = [
+pub const REFUSALS: [(&str, &str); 29] = [
     (
         "bad_command: interrupted by the user",
         "You moved the mouse or pressed a key, so I stopped.",
@@ -1076,8 +1076,9 @@ pub const REFUSALS: [(&str, &str); 26] = [
     ),
     (
         "files_place",
-        "Files can go to Desktop, Downloads, Documents, Pictures, Music or Videos.",
+        "I did not understand which folder. Say its name, like: the folder Trip on the desktop.",
     ),
+    ("files_folder", "I found no folder with that name in your folders."),
     ("brightness", "The brightness did not change this time."),
     ("volume", "Windows found no sound output it can set."),
     ("radio_none", "This PC has no Bluetooth that Windows can switch."),
@@ -1090,6 +1091,11 @@ pub const REFUSALS: [(&str, &str); 26] = [
         "The document is not saved yet. Look whether the program is asking you something.",
     ),
     ("recording_none", "Nothing is being recorded now."),
+    (
+        "recording_other",
+        "Windows' own recorder is open. Stop it with its own Stop button.",
+    ),
+    ("recording_failed", "The recording did not work, and there is no video."),
     ("recording_", "Look for the recording box on the screen."),
     ("taskbar_click", "I do not click taskbar icons by guessing."),
     ("folder_exists", "Something with that name is there already."),

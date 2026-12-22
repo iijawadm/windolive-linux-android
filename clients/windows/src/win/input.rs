@@ -302,6 +302,16 @@ impl WinInput {
         if target.is_none() && keys::press_points(events, cursor).iter().any(|p| on_taskbar(p.0, p.1)) {
             return Err("taskbar_click: the taskbar's icons are not clicked by position".into());
         }
+        // Pressing a selected file once more starts renaming it, and whatever
+        // is typed next becomes its name (0.9.9 live test).
+        if target.is_none()
+            && self.held.is_empty()
+            && keys::is_one_click(events)
+            && let Some(&(x, y)) = keys::press_points(events, cursor).first()
+            && super::shell::selected_at(x.floor() as i32, y.floor() as i32)
+        {
+            return Ok("selected-already");
+        }
         // Full screen: the pointer glides where it goes, so the person sees
         // it move. Private mode keeps the exact path checked above.
         let glided;

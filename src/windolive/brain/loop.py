@@ -2413,6 +2413,16 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def _owes(self) -> str | None:
+        """A step the task is about that Windows refused, and nothing did
+        since: then done is not true, whatever the model says."""
+        return None
+
+    def _finished_by(self) -> str | None:
+        """What was done, when the lines of this turn did the whole task and
+        the client checked the result itself: no model has to look again."""
+        return None
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2482,6 +2492,7 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
+        told_owed = False  # done was refused once because a step had failed
         looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
@@ -2639,6 +2650,23 @@ class Brain:
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
+            if self._done_summary is None and not self.cfg.dry_run and (did := self._finished_by()) is not None:
+                self._log("done_check", ok=True, reason="the client checked the only step")
+                result.status, result.summary = "done", did
+                break
+            if self._done_summary is not None and not self.cfg.dry_run and (owed := self._owes()) is not None:
+                self._log("done_check", ok=False, reason="done after its step failed")
+                if told_owed or turn >= self.cfg.max_turns:
+                    result.status, result.summary = "unverified", ""
+                    result.error = f"model said done after {owed}"
+                    break
+                told_owed = True
+                self.feedback.append(
+                    f"You wrote done, but {owed}, so what the user asked for did not happen. Do it another way, or "
+                    "say with say, in the user's language, that it did not work and why. Never say it is done."
+                )
+                self._done_summary = None
+                continue
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None

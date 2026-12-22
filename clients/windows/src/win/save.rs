@@ -6,7 +6,7 @@
 //! its name field, and the file is looked for on the disk afterwards.
 //! A file that is there already is never replaced.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -112,7 +112,7 @@ pub fn save_as(
     mut press: impl FnMut(&[&str]) -> Result<&'static str, String>,
 ) -> Result<&'static str, String> {
     let (place, name) = launch::save_name(target)?;
-    let dir = PathBuf::from(super::launch::known_folder(place)?.to_os_string());
+    let dir = super::files::dir(&place)?;
     let front = window::front();
     let exe = window::list()
         .into_iter()

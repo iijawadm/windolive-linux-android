@@ -548,7 +548,11 @@ class Session(FastSession):
 
     async def tell_switch(self, failed, now, why):
         """The chosen model stopped answering and another took over: say so
-        on screen, once in a while, in the language of the request."""
+        on screen, once in a while, in the language of the request. One that was
+        only slow or busy is no news for the user: the job goes on, and the
+        log has it."""
+        if why == "busy":
+            return
         t = self.clock.now()
         if self.switch_told is not None and 0 <= t - self.switch_told[0] < SWITCH_AGAIN_S:
             return
@@ -1651,7 +1655,7 @@ class Session(FastSession):
         limit = self.cfg.max_seconds
         shown = run is not None and run.plan.kind == "way"
         if (intent.kind == "fast" or intent.label) and not shown:
-            limit = min(limit, self.FAST_TIMEOUT_S)
+            limit = min(limit, self.FAST_TIMEOUT_S) + (run.plan.seconds if run is not None else 0)
         try:
             async with self.limited(limit):
                 await self.fresh(allow_held=True)

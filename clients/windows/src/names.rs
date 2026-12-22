@@ -35,10 +35,57 @@ pub fn file(want: &str, have: &[String]) -> Result<String, usize> {
     };
     let whole = fits(&|n| n.to_string());
     let hits = if whole.is_empty() { fits(&stem) } else { whole };
+    if hits.is_empty() {
+        return near(&wanted, have);
+    }
     match hits[..] {
         [one] => Ok(one.clone()),
         _ => Err(hits.len()),
     }
+}
+
+/// A name that was heard, not read: every word said is in the file's name,
+/// one letter off at most ("العلم" and "علم"). Only when one file fits.
+fn near(wanted: &str, have: &[String]) -> Result<String, usize> {
+    let said: Vec<&str> = wanted.split(' ').filter(|w| w.chars().count() > 1).collect();
+    // One short word fits too much.
+    if said.iter().map(|w| w.chars().count()).sum::<usize>() < 4 {
+        return Err(0);
+    }
+    let hits: Vec<&String> = have
+        .iter()
+        .filter(|n| {
+            let name = normalize(n);
+            let words: Vec<&str> = name.split(' ').collect();
+            said.iter().all(|s| words.iter().any(|w| one_off(s, w)))
+        })
+        .collect();
+    match hits[..] {
+        [one] => Ok(one.clone()),
+        _ => Err(hits.len()),
+    }
+}
+
+/// The same word, or a long enough one with a single letter added, left out
+/// or changed. Numbers are never "nearly" the same.
+fn one_off(a: &str, b: &str) -> bool {
+    let bare = |w: &str| {
+        w.strip_prefix("ال")
+            .filter(|r| r.chars().count() > 2)
+            .unwrap_or(w)
+            .to_string()
+    };
+    let (a, b) = (bare(a), bare(b));
+    if a == b {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 4 || a.len().abs_diff(b.len()) > 1 || a.iter().chain(&b).any(|c| c.is_numeric()) {
+        return false;
+    }
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let end = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+    start + end + 1 >= a.len().max(b.len())
 }
 
 /// Lowercase words only: "Google Chrome.exe" -> "google chrome", and
@@ -267,6 +314,23 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_file_is_found_by_what_was_heard() {
+        let have = names(&[
+            "يا كاتب قصة البحر لا تتعب.docx",
+            "Report 2025.xlsx",
+            "Report 2026.xlsx",
+            "Budget.xlsx",
+        ]);
+        assert_eq!(file("يا كاتب القصة لا تتعب", &have), Ok(have[0].clone()));
+        assert_eq!(file("يا كاتبة قصة البحر لا تتعب", &have), Ok(have[0].clone()));
+        assert_eq!(file("budgets", &have), Ok(have[3].clone()));
+        assert_eq!(file("report", &have), Err(2), "two fit: nobody guesses");
+        assert_eq!(file("report 2026", &have), Ok(have[2].clone()));
+        assert_eq!(file("report 2027", &have), Err(0));
+        assert_eq!(file("تقرير", &have), Err(0));
     }
 
     #[test]

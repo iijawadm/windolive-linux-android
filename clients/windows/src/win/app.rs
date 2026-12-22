@@ -206,7 +206,7 @@ fn log_path() -> PathBuf {
     base.join("Windolive").join("app.log")
 }
 
-fn log(line: &str) {
+pub(super) fn log(line: &str) {
     let file = LOG.get_or_init(|| {
         let path = log_path();
         if let Some(dir) = path.parent() {
@@ -1635,6 +1635,8 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_DESTROY => {
             tray(NIM_DELETE, false);
+            // A video that is not finished cannot be played.
+            let _ = super::film::stop();
             // SAFETY: our own hotkey.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
@@ -3004,15 +3006,24 @@ fn memory_path() -> Option<std::path::PathBuf> {
         .map(|d| d.join("memory.json"))
 }
 
-/// Open the memory file in Notepad, to read or edit it.
+/// Open what Windolive remembers in Notepad, to read, edit or delete from it:
+/// the facts, and the phrases it was taught or learned.
 fn open_memory() {
     let Some(path) = memory_path() else { return };
+    let phrases = path.with_file_name("fast-phrases.json");
+    if phrases.exists() {
+        in_notepad(&phrases);
+    }
     if !path.exists() {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(&path, "{\n  \"version\": 1,\n  \"facts\": [],\n  \"ways\": []\n}\n");
     }
+    in_notepad(&path);
+}
+
+fn in_notepad(path: &std::path::Path) {
     let arg = wide(&format!("\"{}\"", path.display()));
     // SAFETY: strings live for the call.
     unsafe {

@@ -200,18 +200,28 @@ def test_a_broken_or_hand_edited_file_never_stops_matching(tmp_path):
     p = Phrases(f)
     assert run("ارفع الصوت", phrases=p)[0] is not None
     f.write_text(
-        json.dumps({"learned": [{"key": "a", "lines": ["click 1 1"]}, {"key": "b", "lines": ["press cmd+e"]}, 7]}),
+        json.dumps(
+            {
+                "version": 2,
+                "learned": [
+                    {"key": "a", "text": "افتح الرحلة", "lines": ["click 1 1"]},
+                    {"key": "b", "text": "افتح الرحلة", "lines": ['open "الرحلة"']},
+                    {"key": "c", "text": "اخفي الأيقونات", "lines": ["press cmd+d"]},
+                    7,
+                ],
+            }
+        ),
         encoding="utf-8",
     )
     import os
 
     os.utime(f, (1, 1))  # a new mtime
-    assert p.lookup("a") is None and p.lookup("b") == ("press cmd+e",)
+    assert p.lookup("a") is None and p.lookup("c") is None and p.lookup("b") == ('open "الرحلة"',)
 
 
 def test_memory_off_keeps_phrases_in_this_session_only(tmp_path):
     p = Phrases(None)
-    assert p.learn("k", "k", ["press cmd+e"]) and p.lookup("k") == ("press cmd+e",)
+    assert p.learn("k", "open Trip", ['open "Trip"']) and p.lookup("k") == ('open "Trip"',)
     p.block("k")
     assert p.blocked("k")
     assert list(tmp_path.iterdir()) == []

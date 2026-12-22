@@ -24,7 +24,7 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
-NOT_THERE = ("open_not_found", "window_not_found", "files_missing")
+NOT_THERE = ("open_not_found", "window_not_found", "files_missing", "files_folder")
 FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
 WAY_WAITS_S = 600.0  # a shown job waits this long for the user to type a password
 _SAVE_IT = frozenset({"احفظها", "احفظه", "احفظ", "احفظي", "احفظيها", "save"})
@@ -196,6 +196,8 @@ class FastSession:
             return self._run_plan(said, back, mode, decider, user, False)
         if (kept := self._fast_keep(text)) is not None:
             return self.start_reply(text, kept, user=user)
+        if (told := self._fast_learned(text)) is not None:
+            return self.start_reply(text, told, user=user)
         if taught := fast.teach.parse(text):
             return self._teach(text, *taught, user=user)
         if fast.teach.looks(text) and not any(c in text for c in "?؟"):
@@ -452,6 +454,52 @@ class FastSession:
         return [f"press #{now}"]
 
     # ------------------------------------------------------------- teaching
+    def _fast_learned(self, text):
+        """The reply to "what did you learn from me?" and "forget the phrase
+        X": from the file, never from a model's memory."""
+        ar = arabic(text)
+        phrases = self.fast_phrases()
+        if fast.teach.asks_what(text):
+            have = phrases.items()
+            said = [
+                f"«{e['text']}» يعني: {e['means']}" if ar else f"“{e['text']}” means: {e['means']}"
+                for e in have["taught"]
+            ]
+            own = [f"«{e['text']}»" if ar else f"“{e['text']}”" for e in have["learned"]]
+            shown = []
+            if self.cfg.memory and getattr(self.cfg, "data_dir", ""):
+                from ..live.memory import Memory
+
+                ways = Memory.in_data_dir(self.cfg.data_dir).load()["ways"]
+                shown = [f"«{w['name']}»" if ar else f"“{w['name']}”" for w in ways if w.get("shown")]
+            if not (said or own or shown):
+                return "ما تعلمت شي للحين." if ar else "Nothing so far."
+            heads = (
+                ("علمتني بالكلام", "وريتني كيف أسوي", "وصرت أنفذها أسرع")
+                if ar
+                else ("You told me", "You showed me", "I now do these faster")
+            )
+            out = []
+            for head, names in zip(heads, (said, shown, own), strict=True):
+                if names:
+                    more = f" (+{len(names) - 8})" if len(names) > 8 else ""
+                    out.append(f"{head}: {'، '.join(names[-8:]) if ar else ', '.join(names[-8:])}{more}.")
+            return " ".join(out)
+        what = fast.teach.forgets(text)
+        if what is None:
+            return None
+        if not what:
+            return (
+                "أي أمر أنساه؟ قل: انسى أمر، وبعدها اسمه." if ar else "Which one? Say: forget the phrase, and its name."
+            )
+        gone = phrases.drop(what)
+        if len(gone) == 1:
+            return f"نسيت «{gone[0]}»." if ar else f"Forgotten: “{gone[0]}”."
+        if gone:
+            names = "، ".join(f"«{g}»" for g in gone[:5])
+            return f"فيه أكثر من واحد: {names}. قل اسمه كامل." if ar else f"Several fit: {names}. Say its full name."
+        return f"ما عندي أمر محفوظ باسم «{what}»." if ar else f"I have no saved phrase named “{what}”."
+
     def _save_lesson(self, key, phrase, meaning):
         self.teach_pending = None
         self._fast_write(self.fast_phrases().teach, key, phrase, meaning)

@@ -2,9 +2,7 @@
 
 * "ضع الملف على سطح المكتب", "قص الملف وحطه في التنزيلات" ->
   `window move_files "Desktop"`: the files selected in the folder in front.
-* "انقل مجلد الصور من سطح المكتب إلى التنزيلات" ->
-  `window move_files "Desktop/الصور > Downloads"`: that one, by its name.
-  Without the folder it is in, it is the planner's job.
+  Files and folders said by name are in named.py.
 * "فرغ سلة المحذوفات" -> `window empty_bin`: one question, from the gate.
 * "سجل الشاشة فيديو", "وقف التسجيل" -> `window record_start|record_stop`.
 * "اخفي أيقونات سطح المكتب" -> `window hide_icons|show_icons`.
@@ -31,6 +29,7 @@ _FILE = _f(
     "المحدد المحدده المحددين المختار المختاره file files folder photo photos picture pictures video selected selection"
 )
 _THIS = _f("هذا هذه هذي هاذي هاي ذي ذا دي ده دا هذول ذول the this these that it them اللي الي حددته حددتها محدد محدده")
+_FOLDERS = _f("مجلد المجلد فولدر الفولدر")
 _MOVE = _f("انقل انقلي نقل تنقل ضع ضعي تضع حط حطي تحط ودي قص قصي تقص move put cut")
 _COPY = _f("انسخ انسخي نسخ تنسخ copy")
 _PASTE = _f("ضع ضعي حط حطي الصق لصق انقل ودي paste put move")
@@ -81,6 +80,8 @@ def place_files(f: list[str]) -> tuple[str, str] | None:
     else:
         return None
     while i < len(f) and f[i] in _FILE | _THIS:
+        if f[i - 1] in _FOLDERS and f[i] in _FILE:
+            return None  # "مجلد الصور" is a folder's name, not what is selected
         about, i = True, i + 1
     if not about:
         return None
@@ -97,34 +98,8 @@ def place_files(f: list[str]) -> tuple[str, str] | None:
     return ("copy_files" if verb in _COPY else "move_files", to) if to else None
 
 
-def named_file(folded: list[str], source) -> tuple[str, str, str, str] | None:
-    """("move_files" | "copy_files", from, name, to) of "انقل مجلد الصور من
-    سطح المكتب إلى التنزيلات"; None unless all three are said. `source(i, j)`:
-    those words as they were written."""
-    f = folded
-    if len(f) < 6 or f[0] not in _MOVE | _COPY:
-        return None
-    i = 1
-    while f[i] in _f("the my a لي") and i < 3:
-        i += 1
-    i += f[i] in _FILE
-    # Told from the end: a name may have "من" in it too.
-    for n in range(len(f) - 3, i, -1):
-        if f[n] not in _f("من from"):
-            continue
-        for m in range(n + 2, len(f)):
-            at, to = _place(["في", *f[n + 1 : m]]), _place(f[m:])
-            if not at or not to or at == to:
-                continue
-            name = source(i, n).strip()
-            if all(w in _FILE | _THIS for w in f[i:n]) or not name or len(name) > 80 or _BAD.search(name):
-                return None
-            return ("copy_files" if f[0] in _COPY else "move_files", at, name, to)
-    return None
-
-
 _WHERE = _f(
-    "وين وينه وينها وينهم فين فينه فينها راح راحت راحوا صار ملف الملف مجلد المجلد اللي نقلته نقلتها هو هي where is it"
+    "تسجيل التسجيل فيديو الفيديو انحفظ محفوظ وين وينه وينها وينهم فين فينه فينها راح راحت راحوا صار ملف الملف مجلد المجلد اللي نقلته نقلتها هو هي where is it"
 )
 _WHERE_ASKS = _f("وين وينه وينها وينهم فين فينه فينها where")
 _GONE = _f(
@@ -136,13 +111,37 @@ _GONE_SAYS = _f("لقيته لقيتها لقيت اشوفه اشوفها شاي
 
 def where_is_it(f: list[str], last_lines) -> bool:
     """ "وينه؟", "مش موجود", "ما لقيته" right after files were moved."""
-    if not any(str(x).startswith(("window move_files", "window copy_files", "window show_moved")) for x in last_lines):
+    if not any(
+        str(x).startswith(("window move_files", "window copy_files", "window show_moved", "window record_stop"))
+        for x in last_lines
+    ):
         return False
     said = set(f)
     return 0 < len(f) <= 6 and (
         (said <= _WHERE and bool(said & _WHERE_ASKS))
         or (said <= _GONE and bool(said & _GONE_SAYS) and bool(said & _f("ما مو مش not can't cant")))
     )
+
+
+_LATEST = _f("اخر last latest")
+_PLAYS = _f("افتح افتحي افتحلي افتحه افتحها فتح شغل شغلي شغله شغلها وريني ورني وريه open play show")
+_OF_IT = _f(
+    "تسجيل التسجيل تسجيلي فيديو الفيديو شاشه الشاشه للشاشه مقطع المقطع اللي الي سجلته سجلتها سجلناه لي هو هذا الان الحين "
+    "screen recording video the my it i recorded that"
+)
+_MADE = _f("سجلته سجلتها سجلناه recorded")
+_VIDEO_ITSELF = _f("تسجيل التسجيل تسجيلي recording")
+
+
+def last_recording(f: list[str], last_lines=()) -> bool:
+    """ "افتح آخر تسجيل", "شغل الفيديو اللي سجلته"; and right after a recording
+    ended, "افتحه" and "افتح تسجيل الشاشة" as well."""
+    if not f or len(f) > 7 or f[0] not in _PLAYS or not set(f[1:]) <= _OF_IT | _LATEST:
+        return False
+    rest = set(f[1:])
+    if any(str(x).startswith("window record_stop") for x in last_lines):
+        return True
+    return bool(rest & _VIDEO_ITSELF and rest & _LATEST) or bool(rest & _MADE)
 
 
 _EMPTY = _f("فرغ فرغي فرغلي افرغ تفرغ افراغ تفريغ فضي فض تفضي نظف نظفي تنظيف امسح empty clear")
@@ -275,7 +274,9 @@ def bluetooth(f: list[str]) -> tuple[str, bool] | None:
 
 
 _ALL_OF = _f("كل جميع all every everything")
-_WINDOWS = _f("الشبابيك شبابيك النوافذ نوافذ الشاشات البرامج التطبيقات النافذات الصفحات شي شيء المفتوحه windows apps the open other")
+_WINDOWS = _f(
+    "الشبابيك شبابيك النوافذ نوافذ الشاشات البرامج التطبيقات النافذات الصفحات شي شيء المفتوحه windows apps the open other"
+)
 _BUT = _f("الا الي ماعدا عدا غير سوي except but")
 
 
@@ -371,7 +372,7 @@ _IN_PLACE = _f("في ب داخل على علي in inside on to")
 _BAD = re.compile(r'[\\/:*?"<>|]')
 
 
-def save_as(folded: list[str], source) -> tuple[str, str] | None:
+def save_as(folded: list[str], source, folder=None) -> tuple[str, str] | None:
     """(folder, name) of "احفظ المستند على سطح المكتب باسم تقرير"; None
     unless both are said. `source(i, j)`: those words as they were written."""
     f = folded
@@ -383,11 +384,14 @@ def save_as(folded: list[str], source) -> tuple[str, str] | None:
     n = next((k for k in range(i, len(f)) if f[k] in _NAMED), None)
     if n is None:
         return None
+    where = folder or (lambda a, b: _place(f[a:b]))
     if n > i:
-        place, name = _place(f[i:n]), source(n + 1, len(f))
+        place, name = where(i, n), source(n + 1, len(f))
     else:
-        at = max((k for k in range(n + 2, len(f)) if f[k] in _IN_PLACE), default=0)
-        place, name = (_place(f[at:]), source(n + 1, at)) if at else ("", "")
+        # The first place said: "في مجلد الرحلة اللي على سطح المكتب" is one.
+        found = ((where(k, len(f)), k) for k in range(n + 2, len(f)) if f[k] in _IN_PLACE)
+        place, at = next((x for x in found if x[0]), ("", 0))
+        name = source(n + 1, at) if at else ""
     name = name.strip()
     return (place, name) if place and name and len(name) <= 80 and not _BAD.search(name) else None
 

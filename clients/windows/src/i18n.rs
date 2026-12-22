@@ -530,8 +530,8 @@ const TABLE: &[(&str, &str)] = &[
         "ويندوز ما كمّلها. يمكن الملف مفتوح أو كبير أو محمي.",
     ),
     (
-        "Files can go to Desktop, Downloads, Documents, Pictures, Music or Videos.",
-        "أقدر أنقل لسطح المكتب والتنزيلات والمستندات والصور والموسيقى والفيديو.",
+        "I did not understand which folder. Say its name, like: the folder Trip on the desktop.",
+        "ما فهمت أي مجلد. قل اسمه، مثل: مجلد الرحلة اللي على سطح المكتب.",
     ),
     ("The brightness did not change this time.", "السطوع ما تغيّر هالمرة."),
     (
@@ -551,6 +551,18 @@ const TABLE: &[(&str, &str)] = &[
         "The document is not saved yet. Look whether the program is asking you something.",
         "المستند لسه ما انحفظ. شوف إذا البرنامج يسألك عن شي.",
     ),
+    (
+        "I found no folder with that name in your folders.",
+        "ما لقيت مجلد بهذا الاسم في مجلداتك.",
+    ),
+    (
+        "Windows' own recorder is open. Stop it with its own Stop button.",
+        "أداة التسجيل حقت ويندوز مفتوحة. وقفها من زر الإيقاف اللي فيها.",
+    ),
+    (
+        "The recording did not work, and there is no video.",
+        "التسجيل ما ضبط، وما فيه فيديو.",
+    ),
     ("Nothing is being recorded now.", "ما فيه تسجيل شغال الحين."),
     (
         "Look for the recording box on the screen.",
@@ -569,6 +581,7 @@ const TABLE: &[(&str, &str)] = &[
         "وضع التعليم ما بدأ. جربه من الأيقونة جنب الساعة.",
     ),
     ("Learning", "أتعلم"),
+    ("Recording", "أسجل الشاشة"),
     ("Done: show me what you learned", "خلصت: ورّني وش تعلمت"),
     ("Stop teaching without saving", "وقف التعليم بدون حفظ"),
     ("This is what I learned for \"{}\":", "هذا اللي تعلمته لـ «{}»:"),

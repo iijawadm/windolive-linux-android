@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{POINT, PROPERTYKEY};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -13,14 +13,15 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_NamePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationSelectionItemPattern, TreeScope_Descendants,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_ListItemControlTypeId,
+    UIA_NamePropertyId, UIA_SelectionItemPatternId,
 };
 use windows::Win32::UI::Shell::{
     FWF_NOICONS, IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows,
     IWebBrowser2, SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING,
-    SORTCOLUMN, SVGIO_ALLVIEW, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP,
-    SWFO_NEEDDISPATCH, Shell, ShellWindows,
+    SORTCOLUMN, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
+    SWC_DESKTOP, SWFO_NEEDDISPATCH, Shell, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
 use windows::core::{HSTRING, Interface, w};
@@ -229,6 +230,52 @@ fn select(path: &std::path::Path) -> windows::core::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Does the File Explorer window `hwnd` show the folder `path`?
+pub fn shows(hwnd: isize, path: &std::path::Path) -> bool {
+    let want = std::fs::canonicalize(path).ok();
+    with_shell(move || {
+        let Some(view) = folder_view(hwnd)? else {
+            return Ok(false);
+        };
+        // SAFETY: a live view of this thread; the name is copied, then freed once.
+        unsafe {
+            let folder: IShellItem = view.GetFolder()?;
+            let name = folder.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let shown = std::path::PathBuf::from(name.to_hstring().to_os_string());
+            CoTaskMemFree(Some(name.0 as _));
+            Ok(want.is_some() && std::fs::canonicalize(shown).ok() == want)
+        }
+    }) == Some(true)
+}
+
+/// Is what lies at this point of a folder (or the desktop) one file that is
+/// selected already? A second click on it starts renaming it.
+pub fn selected_at(x: i32, y: i32) -> bool {
+    if !files_in_front() {
+        return false;
+    }
+    with_shell(move || {
+        // SAFETY: documented UI Automation calls on this thread's apartment.
+        unsafe {
+            // Among several, a click selects that one alone.
+            if front_folder()?.ItemCount(SVGIO_SELECTION)? != 1 {
+                return Ok(false);
+            }
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+            let walk = uia.ControlViewWalker()?;
+            let mut e = uia.ElementFromPoint(POINT { x, y })?;
+            for _ in 0..3 {
+                if e.CurrentControlType()? == UIA_ListItemControlTypeId {
+                    let item: IUIAutomationSelectionItemPattern = e.GetCurrentPatternAs(UIA_SelectionItemPatternId)?;
+                    return Ok(item.CurrentIsSelected()?.as_bool());
+                }
+                e = walk.GetParentElement(&e)?;
+            }
+            Ok(false)
+        }
+    }) == Some(true)
 }
 
 /// Show `path` selected in a File Explorer window of its folder.

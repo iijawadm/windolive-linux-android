@@ -93,6 +93,33 @@ _WATCH = re.compile(
 )
 MAX_NAME = 60
 
+# "وش تعلمت مني؟", "وش علمتك؟", "what did you learn?"
+_ASKS = re.compile(
+    r"^(?:(?:وش|ايش|شو|ايه|شنو|ما)\s+(?:اللي |الي |هي |هو )?(?:ال)?(?:تعلمت|تعلمتي|تعلمته|تعلمتيه|علمتك|علمتك اياه|اوامر اللي علمتك|"
+    r"اشياء اللي علمتك|اشياء اللي تعلمتها)(?:\s+(?:مني|عني|اليوم|الى الان|لين الحين|الحين|اياه))*"
+    r"|(?:وريني|ورني|اعرض)\s+(?:لي )?(?:وش|ايش|اللي|الي|ايه)\s+(?:تعلمت\w*|علمتك\w*)(?:\s+مني)?"
+    r"|what (?:did you learn|have you learned|did i teach you)(?: from me)?)$"
+)
+# "انسى أمر الشغل", "انسى اللي علمتك عن الشغل", "forget the phrase work"
+_FORGETS = re.compile(
+    r"^(?:انسى|انسي|انس|احذف|امسح|شيل|forget|delete)\s+(?:(?:ال)?(?:امر|جمله|عباره|كلمه|درس)|(?:اللي|الي|ما) (?:تعلمته|تعلمتيه|تعلمت|علمتك|"
+    r"علمتك اياه)(?: (?:عن|على|في))?|(?:the )?(?:phrase|lesson|command)|what i taught you(?: about)?)(?:\s+(?P<what>.+))?$"
+)
+
+
+def _bare(text: str) -> str:
+    return " ".join(fold(re.sub(r"[\"'“”«»،,.!؟?:]", " ", str(text))).split())
+
+
+def asks_what(text: str) -> bool:
+    return bool(_ASKS.match(_bare(text)))
+
+
+def forgets(text: str) -> str | None:
+    """The phrase to forget ("" when none was said), else None."""
+    m = _FORGETS.match(_bare(text))
+    return None if m is None else (m["what"] or "").strip()
+
 
 def watch(text: str) -> str | None:
     """The job's name ("" when none was said) when `text` asks for teach mode."""

@@ -1,13 +1,16 @@
 """Phrases this user taught Windolive by using it.
 
-When the planner does a job that worked, and the job was only a few
-position-free lines (open an app or site, press a shortcut), the request
-that asked for it is kept with those lines: next time the same request (in
-any spelling: matcher.key_of) runs at once, without the planner.
+When the planner does a job that worked, and the job was one line that opens
+or arranges the very thing the request names (`means_it`), the request is
+kept with that line: next time the same request (in any spelling:
+matcher.key_of) runs at once, without the planner. Nothing else is learned: a
+shortcut that was accepted says nothing about what it did, and in the 0.9.9
+live test the app had kept 14 of its own mistakes that way ("show the desktop
+icons" as win+d). The built-in commands come first, always.
 
 When the user corrects a fast command right after it ran ("لا، غلط",
-"no, not that"), that request is blocked: it goes to the planner from then
-on, and any lines learned for it are dropped.
+"no, not that"), that request is blocked for a week: it goes to the planner,
+and any line learned for it is dropped.
 
 Two more things the user says once: `taught`, a phrase and the words it
 stands for (teach.py), and `prefs`, the browser profile to open without
@@ -33,6 +36,11 @@ from ..commands import Rejected, parse_line
 from ..open_links import link_error
 
 FILE_NAME = "fast-phrases.json"
+# 2: what older versions learned or blocked on their own is not read. What the
+# user taught, and their browser profiles, are kept.
+VERSION = 2
+BLOCKED_S = 7 * 86400.0
+MAX_WORDS = 6  # a longer request says more than one line does
 MAX_LEARNED = 200
 MAX_BLOCKED = 200
 MAX_LINES = 3
@@ -87,6 +95,35 @@ def steady_lines(lines: list[str]) -> tuple[str, ...] | None:
     return tuple(kept)
 
 
+def means_it(text: str, lines) -> tuple[str, ...] | None:
+    """The one line that does all of `text`, or None: it must open or arrange
+    a thing the request names, with the request's own verb."""
+    from . import catalog
+    from .files import _THIS
+    from .matcher import clean, guarded
+    from .plan import _NEW, _VERBS, longer_name, names_it
+
+    steady = steady_lines(list(lines))
+    if steady is None or len(steady) != 1:
+        return None
+    w = clean(text)
+    f = w.folded
+    if not 2 <= len(f) <= MAX_WORDS or guarded(text, w) or set(f) & (_THIS | _NEW):
+        return None
+    p = parse_line(steady[0])
+    if p.verb == "open":
+        name = str(p.args["text"])
+        if f[0] not in catalog.OPEN_VERBS or " search " in name or " new folder " in name or name.endswith("?"):
+            return None
+    elif p.verb == "window":
+        name = str(p.args.get("text") or "")
+        if not name or _VERBS.get(f[0]) != p.args["action"]:
+            return None
+    else:
+        return None
+    return steady if names_it(f[1:], name) and longer_name(f[1:], name) is None else None
+
+
 class Phrases:
     """learned: key -> {"text", "lines", "t", "uses"}; blocked: key -> t.
 
@@ -128,11 +165,13 @@ class Phrases:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raw = {}
+        if isinstance(raw, dict) and _num(raw.get("version")) < VERSION:
+            raw = {k: v for k, v in raw.items() if k not in ("learned", "blocked")}
         if isinstance(raw, dict):
             for e in raw.get("learned", []) if isinstance(raw.get("learned"), list) else []:
                 if not isinstance(e, dict) or not isinstance(e.get("key"), str):
                     continue
-                lines = steady_lines(e.get("lines") if isinstance(e.get("lines"), list) else [])
+                lines = means_it(str(e.get("text", "")), e.get("lines") if isinstance(e.get("lines"), list) else [])
                 key = e["key"].strip()
                 if lines and key and len(key) <= MAX_KEY_CHARS:
                     learned[key] = {
@@ -165,7 +204,7 @@ class Phrases:
     def blocked(self, key: str) -> bool:
         with self._lock:
             self._refresh()
-            return key in self._blocked
+            return 0 <= time.time() - self._blocked.get(key, 0.0) < BLOCKED_S
 
     def items(self) -> dict:
         with self._lock:
@@ -192,15 +231,16 @@ class Phrases:
 
     # ----------------------------------------------------------------- write
     def learn(self, key: str, text: str, lines: list[str]) -> bool:
-        """Keep `lines` for `key` when they can be replayed blind. False when
-        not kept (not steady, blocked, or an empty or long key)."""
-        steady = steady_lines(lines)
+        """Keep `lines` for `key` when they are surely what `text` asks for
+        (`means_it`). False when not kept."""
+        steady = means_it(text, lines)
         if not steady or not key or len(key) > MAX_KEY_CHARS:
             return False
         with self._lock:
             self._refresh()
-            if key in self._blocked:
+            if 0 <= time.time() - self._blocked.get(key, 0.0) < BLOCKED_S:
                 return False
+            self._blocked.pop(key, None)
             old = self._learned.pop(key, None)
             self._learned[key] = {
                 "text": " ".join(text.split())[:300],
@@ -269,6 +309,24 @@ class Phrases:
                 del self._blocked[next(iter(self._blocked))]
             self._save()
 
+    def drop(self, text: str) -> list[str]:
+        """Forget the one phrase `text` names; its words are returned. When
+        several fit, nothing is forgotten and all of them are returned."""
+        from .matcher import key_of
+
+        want = key_of(text)
+        if not want:
+            return []
+        with self._lock:
+            self._refresh()
+            have = {k: v["text"] for d in (self._learned, self._taught) for k, v in d.items()}
+            hits = [k for k in have if k == want] or [k for k in have if want in k or want in key_of(have[k])]
+            if len(hits) == 1:
+                self._learned.pop(hits[0], None)
+                self._taught.pop(hits[0], None)
+                self._save()
+            return [have[k] for k in hits]
+
     def forget(self, text: str = "") -> int:
         """Drop learned and blocked phrases whose key or text contains `text`
         (all of them when empty); returns how many."""
@@ -297,7 +355,7 @@ class Phrases:
         if self.path is None:
             return
         data = {
-            "version": 1,
+            "version": VERSION,
             "learned": [{"key": k, **v} for k, v in self._learned.items()],
             "blocked": [{"key": k, "t": t} for k, t in self._blocked.items()],
             "taught": [{"key": k, **v} for k, v in self._taught.items()],

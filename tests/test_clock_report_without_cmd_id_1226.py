@@ -30,7 +30,7 @@ def test_a_refused_shortcut_with_a_changed_screen_does_not_crash_the_task(monkey
     async def run():
         async with client("background", platform="windows") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            await send(ws, "input.text.append", text="open Notepad and type hello")
+            await send(ws, "input.text.append", text="use Notepad to greet my team")
             # win+r is refused in the brain: no computer.commands for it, and
             # the next turn's line comes first.
             done = (await until(ws, "computer.commands"))["cmds"][0]
