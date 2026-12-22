@@ -801,6 +801,23 @@ fn escape_twice_mid_batch_stops_before_the_next_command_in_any_mode() {
 }
 
 #[test]
+fn a_level_set_beside_a_job_leaves_the_key_the_job_holds() {
+    // The brain sets the volume beside a running job, under an id of its
+    // own ("q_…"). The job's held key stays down and nothing is typed.
+    let (mut c, mut brain, h) = drive_session();
+    command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    let before = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("q_000000000001", "window volume \"30\"")]),
+    );
+    assert_eq!(r[0]["cmd_id"], json!("q_000000000001"));
+    assert!(!h.held.borrow().is_empty(), "the job still holds its key");
+    assert_eq!(h.posted.borrow().len(), before, "a level is not typed or clicked");
+}
+
+#[test]
 fn the_runner_loop_sees_takeover_while_the_agent_holds_a_key() {
     // Between brain messages nothing is in flight; a held key still makes the agent busy.
     let (mut c, mut brain, h) = drive_session();

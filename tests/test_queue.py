@@ -231,6 +231,38 @@ def test_undo_stops_only_the_running_job(monkeypatch):
     play(monkeypatch, script)
 
 
+def test_the_order_of_priority_in_one_place(monkeypatch):
+    """One job runs and two requests wait. In the order the rules give:
+    a level is set at once and disturbs nobody; "تراجع" stops the running
+    job and leaves what waits; "وقف" beats everything and empties the queue."""
+
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        await pc.command('open "Downloads"')
+        await pc.say("افتح الوورد")
+        await pc.say("افتح الآلة الحاسبة")
+        await pc.waiting(2)
+        # 3rd in rank: the volume, beside the job; the queue is as it was.
+        await pc.say("خلي الصوت 30")
+        await pc.answer('window volume "30"')
+        await pc.pump(lambda: any("تم" in said for said in pc.said))
+        assert pc.s.turn_busy() and len(pc.s.waiting) == 2
+        # 2nd: undo stops the running job only; the next one takes its turn.
+        await pc.say("تراجع")
+        await pc.fresh()
+        await pc.command('open "Word"')
+        assert len(pc.s.waiting) == 1
+        # 1st: stop ends the job and drops what waits.
+        await pc.say("وقف")
+        await pc.waiting(0)
+        await pc.fresh()
+        await pc.quiet()
+        assert pc.lines == ['open "Downloads"', 'window volume "30"', 'open "Word"']
+        assert not pc.s.waiting and not pc.s.turn_busy()
+
+    play(monkeypatch, script)
+
+
 def test_forget_the_rest_keeps_the_running_job(monkeypatch):
     async def script(pc):
         await pc.say("افتح التنزيلات")

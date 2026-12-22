@@ -82,6 +82,7 @@ def test_the_timed_request_runs_its_second_half_later(monkeypatch):
 def test_stop_and_undo_are_never_queued_or_planned(monkeypatch):
     async def script(pc):
         await pc.ask("افتح التنزيلات")
+        assert pc.s.plain_done, "a direct command that ran is answered with a word, not a sentence"
         assert await pc.ask("تراجع") == ['window minimize "Downloads"']
 
     play(monkeypatch, script)

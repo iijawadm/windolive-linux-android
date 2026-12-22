@@ -385,6 +385,9 @@ UNSEEN_NOTE = (
     " [The steps ran, and nobody has checked on the screen that they worked. Say in a few words what was done and ask "
     "the user to look. Never say it worked, is ready or was successful.]"
 )
+# A direct command is done in under a second; a sentence about it takes the
+# voice three or four (0.9.10 log: "تم إظهار أيقونات سطح المكتب بنجاح").
+BRIEF_NOTE = " [Done, and checked. Say so in two or three words (like 'تم' or 'Done'), and nothing more.]"
 ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
 
 
@@ -1326,11 +1329,13 @@ class LiveAgent:
         if not job.done():
             return None
         state, note = self._outcome(task_id)
+        mode = getattr(self.s, "mode", "dry-run")
+        plain = state == "done" and "[" not in note and task_id in getattr(self.s, "plain_done", ())
         return {
             "ok": True,
             "task_id": task_id,
             "state": state,
-            "note": delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")),
+            "note": delegate_note(task_id, state, note, mode) + (BRIEF_NOTE if plain else ""),
         }
 
     async def _until_quiet(self) -> None:

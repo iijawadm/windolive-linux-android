@@ -447,6 +447,7 @@ class Session(QueueSession, FastSession):
         # Background the planner reads with a task but the person never sees
         # (Live's remembered preferences): task id -> text.
         self.quick_task = None  # the task that runs without a model
+        self.plain_done: set[int] = set()  # direct commands that ran and were checked
         self.time_limit = None  # the running task's asyncio.timeout
         self.task_context: dict[int, str] = {}
         self.routines = {}  # supplied by this client only, never read from another session
@@ -1789,6 +1790,8 @@ class Session(QueueSession, FastSession):
                         self.fast_done = None
                     else:
                         self.undo_push(t.title, run.plan.lines)
+                    if not b.cfg.dry_run and t.id not in self.unseen:
+                        self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
             self.stopped.add(t.id)
