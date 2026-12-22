@@ -42,9 +42,10 @@ struct Film {
 
 static NOW: Mutex<Option<Film>> = Mutex::new(None);
 
-/// Is the screen being recorded by Windolive now?
+/// Is the screen being recorded by Windolive now? Never waits: the bar asks
+/// while it draws, and starting or taking the lock may take seconds.
 pub fn on() -> bool {
-    NOW.lock()
+    NOW.try_lock()
         .is_ok_and(|n| n.as_ref().is_some_and(|f| !f.thread.is_finished()))
 }
 
