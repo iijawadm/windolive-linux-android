@@ -24,6 +24,7 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
+UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
 NOT_THERE = ("open_not_found", "window_not_found", "files_missing", "files_folder")
 FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
 WAY_WAITS_S = 600.0  # a shown job waits this long for the user to type a password
@@ -87,7 +88,6 @@ class FastSession:
             k: getattr(self, k)
             for k in (
                 "last_fast",
-                "fast_done",
                 "fast_target",
                 "open_question",
                 "switch_told",
@@ -103,6 +103,8 @@ class FastSession:
             "mode": self.mode,
             "marks": {k: v for k, v in marks.items() if v is not None},
             "choice": self.fast_choice,
+            "ops": list(self.fast_ops),
+            "undo_t": self._undo_t,
             # A model that is over its limit is not asked again by each new
             # request: the one that took over goes on (providers/fallback.py).
             "planners": dict(self._planners),
@@ -124,6 +126,39 @@ class FastSession:
             setattr(self, name, (t + shift, *rest))
         if (c := short["choice"]) is not None:
             self.fast_choice = replace(c, t=c.t + shift)
+        self.fast_ops = [replace(o, t=o.t + shift) for o in short.get("ops", [])]
+        self._undo_t = None if short.get("undo_t") is None else short["undo_t"] + shift
+
+    # ------------------------------------------ what was done, for "تراجع"
+    @property
+    def fast_done(self):
+        """(brain clock, lines) of the last direct command that has not been
+        taken back; None when there is none."""
+        return (self.fast_ops[-1].t, self.fast_ops[-1].lines) if self.fast_ops else None
+
+    @fast_done.setter
+    def fast_done(self, value):
+        if value is None:
+            self.fast_ops.clear()  # a planner job, or a new start: nothing of ours is on top any more
+            self._undo_t = None
+        elif self.fast_ops and tuple(value[1]) == self.fast_ops[-1].lines:
+            self.fast_ops[-1] = replace(self.fast_ops[-1], t=value[0])
+        else:
+            self.undo_push("", value[1], t=value[0])
+
+    def undo_push(self, words, lines, t=None):
+        """Record a direct command that ran, with whether it can be taken
+        back and how (fast/undo.py `Op`): decided now, not when asked."""
+        self.fast_ops.append(fast.undo.op(self.clock.now() if t is None else t, words, lines))
+        del self.fast_ops[:-UNDO_DEEP]
+        self._undo_t = None
+
+    def undo_took(self):
+        """Our undo ran: that operation is off the record, and a "تراجع"
+        said right after means the one before it."""
+        if self.fast_ops:
+            self.fast_ops.pop()
+        self._undo_t = self.clock.now()
 
     def note_question(self, request: str, question: str) -> None:
         self.open_question = (self.clock.now(), str(request)[:300], str(question)[:400])
@@ -312,9 +347,12 @@ class FastSession:
     def _fast_undo(self, text):
         """The plan that takes the last fast command back, when asked to: or
         what to say when taking it back would delete something."""
-        if self.fast_done is None:
+        if not self.fast_ops:
             return None
-        t, lines = self.fast_done
+        op = self.fast_ops[-1]
+        t, lines = op.t, op.lines
+        if self._undo_t is not None:
+            t = max(t, self._undo_t)  # right after our undo: one step further back
         if (name := fast.undo.new_folder(lines)) and fast.undo.asked(text, self.clock.now() - t):
             return (
                 f"آخر شي سويته هو مجلد «{name}». التراجع عنه يعني أحذفه، فاحذفه أنت لو ما تبيه."
@@ -322,8 +360,12 @@ class FastSession:
                 else f"The last thing I did was make the folder “{name}”. Taking that back means deleting it, "
                 "so delete it yourself if you do not want it."
             )
-        if not fast.undo.asked(text, self.clock.now() - t) or (back := fast.undo.reverse(lines)) is None:
+        if not fast.undo.asked(text, self.clock.now() - t):
             return None
+        if (back := op.back) is None:
+            # Keys and text in a program are that program's to undo (Ctrl+Z,
+            # as before). Anything else: said plainly, never promised.
+            return None if op.why == fast.undo.APPS else fast.undo.cannot(op, arabic(text))
         return fast.Plan(
             back,
             "تراجع" if arabic(text) else "undo",

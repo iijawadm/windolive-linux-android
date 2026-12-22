@@ -468,7 +468,10 @@ class Session(QueueSession, FastSession):
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
-        self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
+        # What direct commands did, newest last, each with whether and how it
+        # can be taken back (fast/undo.py Op); `fast_done` is the newest.
+        self.fast_ops = []
+        self._undo_t = None  # when our last undo ran
         self.fast_target = None  # (brain clock, Target): what "it" is in the next request
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -1773,7 +1776,12 @@ class Session(QueueSession, FastSession):
                     if run.plan.target is not None or run.plan.clears_target:
                         self.note_target(run.plan.target)
                     undone = run.plan.kind == "undo" or shown or b.cfg.dry_run
-                    self.fast_done = None if undone else (self.clock.now(), run.plan.lines)
+                    if run.plan.kind == "undo" and run.plan.id == "undo":
+                        self.undo_took()
+                    elif undone:
+                        self.fast_done = None
+                    else:
+                        self.undo_push(t.title, run.plan.lines)
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
             self.stopped.add(t.id)
