@@ -55,6 +55,12 @@ pub trait Accessibility {
     fn front(&mut self) -> Option<TargetBinding> {
         None
     }
+    /// The windows that are open now (full screen), the one in front first:
+    /// each program's name and window title, as the person sees them.
+    /// `privacy::open_for_wire` decides what of it may be sent.
+    fn open_windows(&mut self) -> Vec<(String, String, bool)> {
+        Vec::new()
+    }
 }
 
 /// What `Accessibility::act` answers to an insert when the element takes no

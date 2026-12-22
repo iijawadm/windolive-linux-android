@@ -268,8 +268,16 @@ def _raw_name(w: Words, start: int, end: int) -> str:
         return ""
     if sum(len(x) for x in words) < 3 or any(x in _VERBS or x in catalog.SEARCH_VERBS for x in words):
         return ""
+    if any(_second_verb(x) for x in words[1:]):
+        return ""  # "الرسام وارسم شجرة": a second job, not a longer name
     name = " ".join(w.written[start:end])
     return name if len(name) <= 40 else ""
+
+
+def _second_verb(word: str) -> bool:
+    """ "وارسم", "واكتب": "and" glued to a command ("ا" opens the Arabic
+    imperative), where no program known by name starts that way."""
+    return len(word) >= 4 and word.startswith("وا") and stem(word) not in _APPS and word not in ("واي", "واتس")
 
 
 # ---------------------------------------------------------------- windows
@@ -339,6 +347,10 @@ def match_window(w: Words, key: str) -> Plan | None:
         return None
     if action == "front" and (t.web or (f[0] in _GO and t.window not in _BROWSERS)):
         return None  # "ودني لليوتيوب": opened, as before
+    if action == "close" and t.web and app is not None and any(x in _APP_WORDS for x in rest):
+        # "قفل تطبيق ChatGPT": the program of that name, said as a program.
+        # (The client never takes a browser's tab for it.)
+        return _window("close", Target(app.label), key, tries=True)
     if action == "close" and (
         t.web or t.window == "Settings" and "اعدادات" not in " ".join(rest) and "settings" not in rest
     ):
@@ -351,6 +363,38 @@ def match_window(w: Words, key: str) -> Plan | None:
 
 
 _SIDES = {**dict.fromkeys(_RIGHT, "right"), **dict.fromkeys(_LEFT, "left")}
+
+# "المفكرة المفتوحة حالياً", "الوورد اللي كان مفتوح": the one already open.
+_OPEN_NOW = _f("المفتوحه المفتوح مفتوحه مفتوح الشغاله الشغال شغاله شغال open running")
+_OPEN_WHEN = _f(
+    "حاليا الحين الان دحين دلوقتي هسه سابقا قبل شوي قبله اللي الي التي الذي كانت كان هي هو "
+    "now currently already before earlier that which is was"
+)
+
+
+def match_open_one(w: Words, key: str) -> Plan | None:
+    """ "افتح المفكرة المفتوحة حالياً": that window in front, not a new one;
+    opened only when it turns out not to be open."""
+    f = w.folded
+    if len(f) < 3 or not (f[0] in catalog.OPEN_VERBS or f[0] in _FRONT | _GO):
+        return None
+    at = next((i for i in range(2, len(f)) if f[i] in _OPEN_NOW), None)
+    if at is None or any(x not in _OPEN_NOW | _OPEN_WHEN for x in f[at:]):
+        return None
+    end = at
+    while end > 2 and f[end - 1] in _OPEN_WHEN:
+        end -= 1
+    app = _named(f[1:end])
+    if app is not None:
+        t = target_of(app)
+        if t is None or t.web:
+            return None  # a page: which tab is the planner's to find
+        return _window("front", t, key, fallback=(t.open,) if t.open else ())
+    name = _raw_name(w, 1, end)
+    return _window("front", Target(name), key, tries=True) if name else None
+
+
+_APP_WORDS = _f("تطبيق التطبيق برنامج البرنامج app application program")
 
 
 def match_sort(w: Words, key: str, last: Target | None) -> Plan | None:
@@ -1051,6 +1095,7 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
         match_place(w, key),
         match_previous(w, key),
         match_all_but(whole, key),
+        match_open_one(w, key),
         match_it(w, key, last),
         match_sort(w, key, last),
         match_profile(w, key),

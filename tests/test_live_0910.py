@@ -250,3 +250,90 @@ def test_a_dangerous_text_is_still_refused(monkeypatch):
     cmd = parse_line('type #1 "a\\nformat c: /y"', width=1000, height=1000, elements=table)
     v = asyncio.run(SafetyGate(LocalDecider(), platform="windows").assess(cmd, None, "Task: x"))
     assert v.action == "deny", v
+
+
+# ------------------------------- a pressed control that the screen answered
+
+
+def _press_then_done(monkeypatch, screen_changes):
+    import test_fast_flow as flow
+    from test_instant import frame, send
+    from test_numbers import button, ready
+
+    real_ack = flow.ack
+
+    async def ack(ws, c, **kw):
+        await real_ack(ws, c, **kw)
+        if screen_changes and c["line"] == "press #1":
+            await ws.send(frame(seq=40, color="red", ts=9.0))  # the dialog is gone
+            await send(ws, "media.frame.meta", seq=40, display=7)
+
+    monkeypatch.setattr(flow, "ack", ack)
+    ran = []
+
+    async def script(pc):
+        ready(pc, button("Don't save", 10))
+        ran.extend(await pc.ask("اختر عدم الحفظ", wait=20))
+
+    built = play(
+        monkeypatch,
+        script,
+        planner=['press #1\ndone "chose not to save"\n', 'open "Paint"\n', 'done "ok"\n'],
+        decider="local",
+    )
+    return ran, built
+
+
+def test_a_pressed_button_the_screen_answered_needs_no_second_look(monkeypatch):
+    """0.9.10, his marked request: after "Don't save" closed the program, the
+    extra look let the weaker model open the program again."""
+    ran, built = _press_then_done(monkeypatch, screen_changes=True)
+    assert ran == ["press #1"], ran
+    assert len(built) == 1, "one model turn: nothing was asked again"
+
+
+def test_a_pressed_button_with_no_answer_on_screen_is_still_looked_at(monkeypatch):
+    ran, built = _press_then_done(monkeypatch, screen_changes=False)
+    assert len(built) >= 2 and "Find on it the thing that proves" in str(built[1])
+
+
+# ------------------------------------------ the open windows, told to the model
+
+
+def test_the_model_is_told_which_windows_are_open(monkeypatch):
+    import test_fast_flow as flow
+    from test_numbers import button, ready
+
+    real_send = flow.send
+
+    async def send(ws, kind, **data):
+        if kind == "ax.result":
+            data["open"] = [
+                {"app": "Notepad", "title": "notes.txt"},
+                {"app": "Chrome", "title": "x" * 300, "minimized": True},
+                {"app": "", "title": "nameless"},
+                "junk",
+            ]
+        await real_send(ws, kind, **data)
+
+    monkeypatch.setattr(flow, "send", send)
+
+    async def script(pc):
+        ready(pc, button("Save", 10))
+        await pc.ask("سوي الشي الغريب في البرنامج", wait=20)
+
+    built = play(monkeypatch, script, planner='done "nothing to do"\n', decider="local")
+    told = str(built[0])
+    assert "Windows open now" in told and "Notepad: notes.txt" in told and "(minimized)" in told
+    assert "x" * 49 not in told and "nameless" not in told
+
+
+def test_open_windows_are_cut_to_size_and_junk_is_dropped():
+    from windolive.elements import OPEN_MOST, open_text, open_windows
+
+    assert open_windows(None) == [] and open_text([]) == ""
+    many = open_windows([{"app": f"App{i}", "title": "t"} for i in range(40)])
+    assert len(many) == OPEN_MOST
+    assert open_windows([{"app": 5}, {"title": "no app"}, {"app": "  "}]) == []
+    one = open_windows([{"app": "Paint", "title": "Paint"}])
+    assert "Paint: Paint" not in open_text(one)  # a title that only repeats the name is not said twice

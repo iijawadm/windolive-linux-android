@@ -488,6 +488,20 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
         ]
     };
     let mut b = win::backends(Some(target), false).unwrap();
+    // The fixture has to be in front, as the app the person works in is. A
+    // window started right after another program closed (a browser, in the
+    // test before this one) is not always given the front by Windows.
+    let until = Instant::now() + Duration::from_secs(5);
+    while win::window::front() != main.0 as isize && Instant::now() < until {
+        let _ = win::window::switch_to(main);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        win::window::front(),
+        main.0 as isize,
+        "the fixture is not in front: {:?}",
+        win::window::list()
+    );
     let mut events = click(fx_, fy);
     events.push(PlannedEvent::Unicode {
         text: "hello drive".into(),
@@ -1437,10 +1451,18 @@ fn a_document_is_saved_by_name() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+    // Notepad's window is listed before it takes keys on a machine that
+    // starts it for the first time: the person saves a document they have
+    // been writing in, not one that is still loading.
+    std::thread::sleep(Duration::from_secs(3));
     let line = format!("Desktop/{name}");
     let since = Instant::now();
     let saved = b.input.window("save_as", &line);
-    eprintln!("window save_as: {saved:?} in {} ms", since.elapsed().as_millis());
+    eprintln!(
+        "window save_as: {saved:?} in {} ms; front {:?}",
+        since.elapsed().as_millis(),
+        win::window::list().first()
+    );
     let there = file.exists();
     let again = b.input.window("save_as", &line);
     let _ = b.input.window("close", "Notepad");
@@ -1734,4 +1756,79 @@ fn my_lessons_page_changes_steps_with_its_buttons() {
     page::close();
     pump(100);
     assert!(page::window().is_none());
+}
+
+/// Acceptance 1, on a real desktop: a program is opened by its name, by the
+/// client alone. No brain and no model are part of this process.
+#[test]
+fn acceptance_a_program_really_opens_by_its_name() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let chrome = || {
+        win::window::list()
+            .into_iter()
+            .filter(|(_, w)| w.exe.eq_ignore_ascii_case("chrome.exe"))
+            .count()
+    };
+    let before = chrome();
+    let since = Instant::now();
+    let via = b.input.open("Chrome");
+    eprintln!("open Chrome: {via:?} in {} ms", since.elapsed().as_millis());
+    via.unwrap();
+    let until = Instant::now() + Duration::from_secs(120);
+    while chrome() == before {
+        assert!(Instant::now() < until, "Chrome did not open: {:?}", win::window::list());
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    eprintln!("Chrome's window was there after {} ms", since.elapsed().as_millis());
+    // Leave the desktop as it was found: the tests after this one need their
+    // own window in front. A first run of Chrome can open a second window
+    // after the first is closed, so on a machine that had no Chrome open the
+    // processes this test started are always ended.
+    let closed = b.input.window("close", "Chrome");
+    let until = Instant::now() + Duration::from_secs(10);
+    while chrome() > before && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    eprintln!(
+        "close Chrome: {closed:?}, {} of its windows left",
+        chrome() - before.min(chrome())
+    );
+    if before == 0 {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/IM", "chrome.exe"])
+            .output();
+        let until = Instant::now() + Duration::from_secs(10);
+        while chrome() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    assert_eq!(chrome(), before, "Chrome was left open: {:?}", win::window::list());
+}
+
+/// Acceptance 2, on a real desktop: "make a folder named Projects" leaves a
+/// folder of that name on the disk, and a second one is refused, not faked.
+#[test]
+fn acceptance_a_folder_named_projects_is_really_there() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let path = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap())
+        .join("Downloads")
+        .join("Projects");
+    assert!(!path.exists(), "the test machine already has {path:?}");
+    assert_eq!(b.input.open("Downloads new folder Projects").unwrap(), "new-folder");
+    assert!(path.is_dir(), "{path:?}");
+    assert!(
+        b.input
+            .open("Downloads new folder Projects")
+            .unwrap_err()
+            .starts_with("folder_exists")
+    );
+    std::fs::remove_dir(&path).unwrap();
 }

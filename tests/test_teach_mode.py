@@ -145,6 +145,21 @@ def test_a_shown_job_is_done_by_its_name_without_a_model(monkeypatch, tmp_path):
     assert shown(monkeypatch, tmp_path, script, screen, planner='done "x"\n') == []
 
 
+def test_a_job_named_with_a_whole_teaching_sentence_is_asked_for_by_its_phrase(monkeypatch, tmp_path):
+    """0.9.10 on his PC: the job was named "لما أقول X، Y". Saying X went to
+    the model, which pressed something else and called it done."""
+
+    async def script(pc):
+        for said in ("وضع الدراسة", "شغل وضع الدراسة", "سوّ وضع الدراسة"):
+            assert await pc.ask(said) == ['open "Reports"', "press #2", 'type "ads"', "press #1"], said
+        assert not pc.problems
+
+    screen = [el("button", "Export", x=70), el("textfield", "Search")]
+    name = "لما أقول وضع الدراسة، افتح التقارير وابحث عن الإعلانات"
+    assert shown(monkeypatch, tmp_path, script, screen, name=name, planner='done "x"\n') == []
+    assert ways.named("وضع القراءة", [dict(name=name, steps=STEPS, shown=True)]) is None
+
+
 def test_a_step_that_is_not_there_goes_to_the_planner_with_the_rest(monkeypatch, tmp_path):
     monkeypatch.setattr("windolive.server.fast_session.FIND_S", 0.1)
 

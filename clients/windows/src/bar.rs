@@ -181,6 +181,82 @@ impl Button {
     }
 }
 
+/// "queue: 2 open Word" (`runner::progress_lines`): how many requests wait
+/// their turn, and the words of the next one.
+pub fn queue_of(line: &str) -> Option<(u32, &str)> {
+    let rest = line.strip_prefix("queue: ")?;
+    let (count, next) = rest.split_once(' ').unwrap_or((rest, ""));
+    Some((count.parse().ok()?, next.trim()))
+}
+
+/// The bar's small second line while requests wait: the next one, and how
+/// many come after it. Empty when nothing waits.
+pub fn next_line(count: u32, next: &str, arabic: bool) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let next = next.trim();
+    let more = count - 1;
+    match (arabic, next.is_empty(), more) {
+        (true, true, _) => format!("ينتظر دوره: {count}"),
+        (true, false, 0) => format!("بعدها: {next}"),
+        (true, false, n) => format!("بعدها: {next} (+{n})"),
+        (false, true, _) => format!("Waiting: {count}"),
+        (false, false, 0) => format!("Next: {next}"),
+        (false, false, n) => format!("Next: {next} (+{n})"),
+    }
+}
+
+/// Requests typed while one runs, outside a Live conversation: each is its
+/// own run, so they wait here and start one after another. Stop empties it.
+#[derive(Debug, Default)]
+pub struct Pending(pub std::collections::VecDeque<String>);
+
+/// As many as the brain lets wait in a conversation (queue_session.py).
+pub const MAX_PENDING: usize = 8;
+
+impl Pending {
+    /// Its place in the line. The same words are not added twice; a full
+    /// line refuses one more.
+    pub fn push(&mut self, text: &str) -> Result<usize, &'static str> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Err("empty");
+        }
+        if let Some(at) = self.0.iter().position(|t| *t == text) {
+            return Ok(at + 1);
+        }
+        if self.0.len() >= MAX_PENDING {
+            return Err("full");
+        }
+        self.0.push_back(text);
+        Ok(self.0.len())
+    }
+
+    pub fn pop(&mut self) -> Option<String> {
+        self.0.pop_front()
+    }
+
+    /// Drop them all. How many there were.
+    pub fn clear(&mut self) -> usize {
+        let n = self.0.len();
+        self.0.clear();
+        n
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn line(&self, arabic: bool) -> String {
+        next_line(self.0.len() as u32, self.0.front().map_or("", String::as_str), arabic)
+    }
+}
+
 /// What the buttons depend on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
@@ -204,6 +280,9 @@ pub struct State {
     pub paused: bool,
     /// Teach mode saw at least one step.
     pub steps: bool,
+    /// A typed or spoken request runs outside a conversation: what is typed
+    /// now waits its turn.
+    pub running: bool,
 }
 
 /// Whether `b` does something now (a button that cannot is drawn dim).
@@ -220,7 +299,7 @@ pub fn enabled(b: Button, s: &State) -> bool {
         Button::Voice => true,
         Button::Missed => s.asked,
         Button::Stop => s.busy || s.recording,
-        Button::Type => s.live || !s.busy,
+        Button::Type => s.live || !s.busy || s.running,
         Button::End => true,
     }
 }
@@ -364,6 +443,39 @@ pub fn place(saved: Option<(i32, i32)>, size: (i32, i32), work: [i32; 4], lift: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_says_what_runs_next() {
+        assert_eq!(queue_of("queue: 2 افتح الوورد"), Some((2, "افتح الوورد")));
+        assert_eq!(queue_of("queue: 0"), Some((0, "")));
+        assert_eq!(queue_of("queue: many"), None);
+        assert_eq!(queue_of("task: queue: 2 x"), None);
+        assert_eq!(next_line(0, "x", true), "");
+        assert_eq!(next_line(1, "افتح الوورد", true), "بعدها: افتح الوورد");
+        assert_eq!(next_line(3, "افتح الوورد", true), "بعدها: افتح الوورد (+2)");
+        assert_eq!(next_line(2, "open Word", false), "Next: open Word (+1)");
+        assert_eq!(next_line(2, "", true), "ينتظر دوره: 2");
+    }
+
+    #[test]
+    fn typed_requests_wait_in_order_and_stop_empties_them() {
+        let mut p = Pending::default();
+        assert_eq!(p.push("افتح  الوورد "), Ok(1));
+        assert_eq!(p.push("افتح الحاسبة"), Ok(2));
+        assert_eq!(p.push("افتح الوورد"), Ok(1)); // said again: not twice
+        assert_eq!(p.len(), 2);
+        assert_eq!(p.line(true), "بعدها: افتح الوورد (+1)");
+        assert_eq!(p.push("  "), Err("empty"));
+        assert_eq!(p.pop().as_deref(), Some("افتح الوورد"));
+        assert_eq!(p.line(true), "بعدها: افتح الحاسبة");
+        for i in 0..MAX_PENDING {
+            let _ = p.push(&format!("طلب {i}"));
+        }
+        assert_eq!(p.len(), MAX_PENDING);
+        assert_eq!(p.push("واحد زيادة"), Err("full"));
+        assert_eq!(p.clear(), MAX_PENDING);
+        assert!(p.is_empty() && p.line(true).is_empty());
+    }
 
     #[test]
     fn lines_set_the_phase() {

@@ -164,7 +164,7 @@ SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forge
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
 You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
-- While it works: answer questions, and if the user changes or adds something to that job, call task with op "change" and the whole updated request. Never stop a job on your own: not because it is slow, and not because you did not understand what you heard.
+- While it works: answer questions, and if the user changes or adds something to that job, call task with op "change" and the whole updated request. When they ask for another job meanwhile, delegate it like any job: it waits its turn and runs after this one, and the answer says so; tell the user in a few words that it is next, and never send it twice. Never stop a job on your own: not because it is slow, and not because you did not understand what you heard.
 - When the user asks again for something that did not work, delegate it again, every time. Never answer from an earlier failure: what failed a minute ago may work now.
 - Ask which profile, app or window only when the operator's note is that question. A note that it is done has no question in it.
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
@@ -385,6 +385,9 @@ UNSEEN_NOTE = (
     " [The steps ran, and nobody has checked on the screen that they worked. Say in a few words what was done and ask "
     "the user to look. Never say it worked, is ready or was successful.]"
 )
+# A direct command is done in under a second; a sentence about it takes the
+# voice three or four (0.9.10 log: "تم إظهار أيقونات سطح المكتب بنجاح").
+BRIEF_NOTE = " [Done, and checked. Say so in two or three words (like 'تم' or 'Done'), and nothing more.]"
 ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
 
 
@@ -1157,7 +1160,9 @@ class LiveAgent:
                 # One step: a stop alone left the user with nothing running
                 # when the new request never came (0.9.9 live test).
                 self.last_delegate = None
-                await s.stop(notify=False, why="the voice assistant replaced it with a changed request")
+                await s.stop(
+                    notify=False, why="the voice assistant replaced it with a changed request", keep_queue=True
+                )
             if (again := self._same_delegate(text)) is not None:
                 return again
             broken = getattr(self, "model_broken", None)
@@ -1180,19 +1185,22 @@ class LiveAgent:
                 # The live model wrote this text: never a user task for memory.
                 # It is the user's spoken job in a few words, so a job that
                 # worked may still become a fast phrase (src/windolive/fast).
-                t = await s.start(text, user=False, context=context, learn=True)
+                # While another job runs it waits its turn (server/queue_session.py).
+                t = await s.ask(
+                    text,
+                    user=False,
+                    context=context,
+                    learn=True,
+                    started=lambda t, said=text: self._queued_started(said, t),
+                )
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if "task_id" not in t:
+                return self._not_a_task(t)
             self.last_delegate = (_norm_step(text), s.clock.now(), t["task_id"])
             if (quick := await self._quick_result(t["task_id"])) is not None:
                 return quick
-            job = s.job
-            self.working_on, self.hush = t["task_id"], self.spoke
-            watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
-            self.tasks.add(watcher)
-            watcher.add_done_callback(self.tasks.discard)
-            # A watcher cancelled before its first step never reached the job.
-            watcher.add_done_callback(lambda w: job.cancel() if job is not None and w.cancelled() else None)
+            self._watch(t["task_id"])
             return {
                 "ok": True,
                 "task_id": t["task_id"],
@@ -1208,13 +1216,14 @@ class LiveAgent:
         if op == "stop":
             running = bool(getattr(s, "current", None))
             self.last_delegate = None  # the same words after a stop are a new request
-            await s.stop(why="the voice assistant called stop")
+            dropped = await s.stop(why="the voice assistant called stop")
+            waited = f" {dropped} request(s) that waited were dropped too: say so." if dropped else ""
             if not running:
-                return {"ok": True, "note": "Nothing was running. Say only that."}
+                return {"ok": True, "note": "Nothing was running. Say only that." + waited}
             return {
                 "ok": True,
                 "note": "Stopped. The job was NOT finished, and a step that was waiting for the user's yes did not "
-                "happen. Say only that you stopped; never say that anything was done or closed.",
+                "happen. Say only that you stopped; never say that anything was done or closed." + waited,
             }
         if op == "wrong":
             # The last fast command (src/windolive/fast) was the wrong thing:
@@ -1222,6 +1231,57 @@ class LiveAgent:
             self.last_delegate = None  # what comes next may be the same words, meant another way
             return {"ok": True, "corrected": s.fast_wrong()}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+
+    def _watch(self, task_id: int) -> None:
+        """Follow a delegated job to its end: the note the model waits for."""
+        job = self.s.job
+        self.working_on, self.hush = task_id, self.spoke
+        watcher = asyncio.create_task(self._watch_delegate(task_id))
+        self.tasks.add(watcher)
+        watcher.add_done_callback(self.tasks.discard)
+        # A watcher cancelled before its first step never reached the job.
+        watcher.add_done_callback(lambda w: job.cancel() if job is not None and w.cancelled() else None)
+
+    def _queued_started(self, text: str, t: dict) -> None:
+        """A request that waited has started: it gets its end note like one
+        delegated just now."""
+        self.last_delegate = (_norm_step(text), self.s.clock.now(), t["task_id"])
+        self._watch(t["task_id"])
+
+    @staticmethod
+    def _not_a_task(t: dict) -> dict:
+        """The tool's answer when a delegate did not become a running task
+        (server/queue_session.py: it waits, or was dealt with at once)."""
+        if "queued" in t:
+            if t.get("same"):
+                where = "running now" if t["queued"] == 0 else "waiting its turn already"
+                return {"ok": True, "state": "queued", "note": f"That request is {where}. Do not send it again."}
+            ahead = t["queued"] - 1
+            return {
+                "ok": True,
+                "state": "queued",
+                "position": t["queued"],
+                "note": "NOT started yet: it waits its turn and runs after the job that is running"
+                + (f" and {ahead} more before it" if ahead else "")
+                + ". Say in a few words that it is next (like 'بعد ما أخلص' or 'right after this'). "
+                "Do not send it again; a note comes when it ends.",
+            }
+        if "beside" in t:
+            if t["beside"]:
+                return {
+                    "ok": True,
+                    "state": "done",
+                    "note": f"Done at once: {t['say']} The other job is still running: say only this, briefly.",
+                }
+            return {"ok": False, "error": t["say"]}
+        if t.get("stopped"):
+            return {
+                "ok": True,
+                "state": "stopped",
+                "note": "The running job was stopped at the user's word. It was NOT finished and nothing was "
+                "taken back. Say only that you stopped it.",
+            }
+        return {"ok": True, "note": t.get("say", "")}
 
     def _same_delegate(self, text: str) -> dict | None:
         """The voice model sometimes sends one spoken request two or three
@@ -1269,11 +1329,13 @@ class LiveAgent:
         if not job.done():
             return None
         state, note = self._outcome(task_id)
+        mode = getattr(self.s, "mode", "dry-run")
+        plain = state == "done" and "[" not in note and task_id in getattr(self.s, "plain_done", ())
         return {
             "ok": True,
             "task_id": task_id,
             "state": state,
-            "note": delegate_note(task_id, state, note, getattr(self.s, "mode", "dry-run")),
+            "note": delegate_note(task_id, state, note, mode) + (BRIEF_NOTE if plain else ""),
         }
 
     async def _until_quiet(self) -> None:

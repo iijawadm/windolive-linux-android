@@ -24,6 +24,7 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
+UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
 NOT_THERE = ("open_not_found", "window_not_found", "files_missing", "files_folder")
 FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
 WAY_WAITS_S = 600.0  # a shown job waits this long for the user to type a password
@@ -63,6 +64,22 @@ def same_element(old: dict, table) -> int | None:
     return like[0][0] if len(like) == 1 and element_name(old) else None
 
 
+# Drawing or handwriting with the mouse (0.9.10: the weak model pressed the
+# pencil button again and again, then asked the person to write it himself).
+_FREEHAND = {"ارسم", "ارسمي", "ارسملي", "بالقلم", "بالفرشاه", "بالريشه", "draw", "sketch", "handwrite", "pencil"}
+FREEHAND_HINT = (
+    "This asks for drawing or handwriting with the mouse. Choose the tool once, then draw with `drag` "
+    "strokes on the canvas: several short drags make a shape or a letter. Never press the same tool again "
+    "when nothing changed, and never ask the user to do the drawing themselves. If you cannot do it, say "
+    "so plainly in one sentence and end."
+)
+
+
+def freehand_hint(text):
+    """For the planner, when the request is to draw or write by hand."""
+    return FREEHAND_HINT if _FREEHAND & set(fast.words(text)) else None
+
+
 class FastSession:
     """Mixed into Session. State: `_fast_phrases`, `last_fast`,
     `fast_runs`, `fast_choice`, `fast_target`, `fast_done`,
@@ -87,7 +104,6 @@ class FastSession:
             k: getattr(self, k)
             for k in (
                 "last_fast",
-                "fast_done",
                 "fast_target",
                 "open_question",
                 "switch_told",
@@ -103,6 +119,8 @@ class FastSession:
             "mode": self.mode,
             "marks": {k: v for k, v in marks.items() if v is not None},
             "choice": self.fast_choice,
+            "ops": list(self.fast_ops),
+            "undo_t": self._undo_t,
             # A model that is over its limit is not asked again by each new
             # request: the one that took over goes on (providers/fallback.py).
             "planners": dict(self._planners),
@@ -124,6 +142,39 @@ class FastSession:
             setattr(self, name, (t + shift, *rest))
         if (c := short["choice"]) is not None:
             self.fast_choice = replace(c, t=c.t + shift)
+        self.fast_ops = [replace(o, t=o.t + shift) for o in short.get("ops", [])]
+        self._undo_t = None if short.get("undo_t") is None else short["undo_t"] + shift
+
+    # ------------------------------------------ what was done, for "تراجع"
+    @property
+    def fast_done(self):
+        """(brain clock, lines) of the last direct command that has not been
+        taken back; None when there is none."""
+        return (self.fast_ops[-1].t, self.fast_ops[-1].lines) if self.fast_ops else None
+
+    @fast_done.setter
+    def fast_done(self, value):
+        if value is None:
+            self.fast_ops.clear()  # a planner job, or a new start: nothing of ours is on top any more
+            self._undo_t = None
+        elif self.fast_ops and tuple(value[1]) == self.fast_ops[-1].lines:
+            self.fast_ops[-1] = replace(self.fast_ops[-1], t=value[0])
+        else:
+            self.undo_push("", value[1], t=value[0])
+
+    def undo_push(self, words, lines, t=None):
+        """Record a direct command that ran, with whether it can be taken
+        back and how (fast/undo.py `Op`): decided now, not when asked."""
+        self.fast_ops.append(fast.undo.op(self.clock.now() if t is None else t, words, lines))
+        del self.fast_ops[:-UNDO_DEEP]
+        self._undo_t = None
+
+    def undo_took(self):
+        """Our undo ran: that operation is off the record, and a "تراجع"
+        said right after means the one before it."""
+        if self.fast_ops:
+            self.fast_ops.pop()
+        self._undo_t = self.clock.now()
 
     def note_question(self, request: str, question: str) -> None:
         self.open_question = (self.clock.now(), str(request)[:300], str(question)[:400])
@@ -198,6 +249,8 @@ class FastSession:
             return self.start_reply(text, kept, user=user)
         if (told := self._fast_learned(text)) is not None:
             return self.start_reply(text, told, user=user)
+        if (mine := fast.mine.told(text)) is not None:
+            return self.start_reply(text, self._mine_keep(text, mine), user=user)
         if taught := fast.teach.parse(text):
             return self._teach(text, *taught, user=user)
         if fast.teach.looks(text) and not any(c in text for c in "?؟"):
@@ -212,6 +265,66 @@ class FastSession:
                 "Or say: teach mode, and do it once in front of me.",
                 user=user,
             )
+        # «ذاكرتي»: the person's own words are read as what they said they
+        # mean, before the built-in catalogue is asked (fast/mine.py). A
+        # lesson with exactly these words is theirs too, and more exact.
+        mine = self.fast_mine()
+        meant, used = mine.apply(text)
+        if used and phrases.meaning(fast.key_of(text)) is None and not self._names_a_way(text):
+            started = self._fast_rest(meant, said, app, mode, decider, user, False, phrases)
+            if started is None:
+                # Not one direct command with their meaning either: the model
+                # plans it as it was said, and is told what they mean.
+                self.mine_hint = mine.hint(text)
+                log("fast command: none (the user's own word; the planner is told its meaning)")
+            else:
+                self._fast_write(mine.used, used)
+            return started
+        return self._fast_rest(text, said, app, mode, decider, user, learn, phrases)
+
+    def fast_mine(self):
+        """«ذاكرتي» of this user: on disk only while Memory is on."""
+        on = bool(getattr(self.cfg, "memory", False) and getattr(self.cfg, "data_dir", ""))
+        if self._fast_mine is None or (self._fast_mine.path is not None) != on:
+            self._fast_mine = fast.mine.Mine.in_data_dir(self.cfg.data_dir if on else None)
+        return self._fast_mine
+
+    def _mine_keep(self, text, entry):
+        """The reply to "لما أقول X أقصد Y": kept, or why not, in words."""
+        ar = arabic(text)
+        mine = self.fast_mine()
+        why = mine.add(entry)
+        if why == fast.mine.TAKEN:
+            why = mine.edit(entry, entry)  # said again with a new meaning: the new one
+        said = entry.get("say") or fast.mine.KINDS[entry["what"]][0]
+        if not why:
+            return (
+                f"حفظتها في ذاكرتي: لما تقول «{said}» تقصد «{entry['mean']}»."
+                if ar
+                else f"Kept in My memory: “{said}” means “{entry['mean']}”."
+            )
+        if why == fast.mine.RESERVED:
+            return (
+                f"«{said}» كلمة لها أمرها، ما أقدر أغيّر معناها."
+                if ar
+                else f"“{said}” is a command of its own; I cannot change what it means."
+            )
+        if why == fast.mine.FULL:
+            return "ذاكرتي امتلت. احذف شي منها أول." if ar else "My memory is full. Delete something from it first."
+        return (
+            "ما حفظت شي. قلها كذا: لما أقول الشغل أقصد مجلد المشاريع."
+            if ar
+            else "Nothing was kept. Say it like: when I say work I mean the Projects folder."
+        )
+
+    def mine_hint_once(self):
+        """For the planner: what the user's own words in this request mean."""
+        hint, self.mine_hint = self.mine_hint, None
+        return hint
+
+    def _fast_rest(self, text, said, app, mode, decider, user, learn, phrases):
+        """`text` (the request, with the user's own words already read as
+        what they mean) as a direct command, or None."""
         if (name := fast.teach.watch(text)) is not None:
             ar = arabic(text)
             plan = fast.Plan(
@@ -225,6 +338,25 @@ class FastSession:
             label = "فتح دروسي" if arabic(text) else "open My lessons"
             plan = fast.Plan(("window lessons",), label, kind="teach", id="lessons")
             return self._run_plan(said, plan, mode, decider, user, False)
+        if (timed := fast.later.split(text)) is not None and (halves := self._timed(timed, app)) is not None:
+            # "شغل البلوتوث دقيقتين ثم قفله": the first half now, the second
+            # on a timer. Nothing waits, and no model plans time.
+            now, then = halves
+            ar = arabic(text)
+            when = fast.later.spoken(timed.seconds, ar)
+            self.later_add(timed.seconds, then, then.label)
+            if now is None:
+                return self.start_reply(
+                    text, f"تمام، بعد {when}: {then.label}." if ar else f"OK, in {when}: {then.label}.", user=user
+                )
+            label = f"{now.label}، وبعد {when}: {then.label}" if ar else f"{now.label}; in {when}: {then.label}"
+            return self._run_plan(said, replace(now, label=label), mode, decider, user, False)
+        if (page := fast.own.page(text)) is not None:
+            # Its own name is its own window, never a program to look for.
+            label = fast.own.LABELS[page][0 if arabic(text) else 1]
+            return self._run_plan(
+                said, fast.Plan((f"window {page}",), label, kind="teach", id=page), mode, decider, user, False
+            )
         if (way := self._shown_way(text)) is not None:
             return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):
@@ -260,10 +392,32 @@ class FastSession:
                 )
         if plan is None:
             log(f"fast command: none ({why})")
+            if (hint := freehand_hint(text)) and not self.mine_hint:
+                self.mine_hint = hint
             return None
         if any(line.startswith("numbers ") for line in plan.lines) and not self.can_number():
             return None
         return self._run_plan(said, plan, mode, decider, user, learn)
+
+    def _timed(self, timed, app):
+        """(what runs now or None, what runs later) for a request with a time
+        in it; None when either half is not a command this path knows for
+        sure (the planner is then told it cannot keep time: see `timed_hint`)."""
+
+        def plan(words, last):
+            p, _ = fast.plan(words, platform=self.platform, front_app=app, last=last)
+            return None if p is None or p.scroll or p.kind in ("learned", "numbers") else p
+
+        now = plan(timed.now, self.fast_last()) if timed.now else None
+        if timed.now and now is None:
+            return None
+        if timed.then:
+            then = plan(timed.then, (now.target if now else None) or self.fast_last())
+        else:
+            back = fast.later.opposite(now.lines) or fast.undo.reverse(now.lines)
+            label = fast.speak.step(back[0], True) if back and len(back) == 1 else "إرجاعه"
+            then = fast.Plan(tuple(back), label, kind="undo", id="later") if back else None
+        return None if then is None else (now, then)
 
     def _run_plan(self, text, plan, mode, decider, user, learn):
         lines = fast.choices.with_saved(plan.lines, self.fast_phrases().profiles())
@@ -273,9 +427,12 @@ class FastSession:
     def _fast_undo(self, text):
         """The plan that takes the last fast command back, when asked to: or
         what to say when taking it back would delete something."""
-        if self.fast_done is None:
+        if not self.fast_ops:
             return None
-        t, lines = self.fast_done
+        op = self.fast_ops[-1]
+        t, lines = op.t, op.lines
+        if self._undo_t is not None:
+            t = max(t, self._undo_t)  # right after our undo: one step further back
         if (name := fast.undo.new_folder(lines)) and fast.undo.asked(text, self.clock.now() - t):
             return (
                 f"آخر شي سويته هو مجلد «{name}». التراجع عنه يعني أحذفه، فاحذفه أنت لو ما تبيه."
@@ -283,8 +440,12 @@ class FastSession:
                 else f"The last thing I did was make the folder “{name}”. Taking that back means deleting it, "
                 "so delete it yourself if you do not want it."
             )
-        if not fast.undo.asked(text, self.clock.now() - t) or (back := fast.undo.reverse(lines)) is None:
+        if not fast.undo.asked(text, self.clock.now() - t):
             return None
+        if (back := op.back) is None:
+            # Keys and text in a program are that program's to undo (Ctrl+Z,
+            # as before). Anything else: said plainly, never promised.
+            return None if op.why == fast.undo.APPS else fast.undo.cannot(op, arabic(text))
         return fast.Plan(
             back,
             "تراجع" if arabic(text) else "undo",
@@ -548,6 +709,14 @@ class FastSession:
             return None
         self.way_left = None
         return fast.Plan(tuple(way["steps"]), way["name"], kind="way", id="way")
+
+    def _names_a_way(self, text):
+        """Is `text` the name of a job the user showed? Changes nothing."""
+        if not self.cfg.memory or not getattr(self.cfg, "data_dir", ""):
+            return False
+        from ..live.memory import Memory
+
+        return fast.ways.named(text, Memory.in_data_dir(self.cfg.data_dir).load()["ways"]) is not None
 
     async def run_way(self, b, name, steps, ar):
         """Do the steps in order; each control is looked up by its name just

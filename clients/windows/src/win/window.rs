@@ -263,6 +263,9 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::ShowMoved
             | WindowAction::Teach
             | WindowAction::Lessons
+            | WindowAction::OwnSettings
+            | WindowAction::Memory
+            | WindowAction::Problems
             | WindowAction::BluetoothOn
             | WindowAction::BluetoothOff
             | WindowAction::SaveAs => {

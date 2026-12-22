@@ -13,6 +13,8 @@ from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 
+from websockets.exceptions import ConnectionClosed
+
 
 from .. import draw, fast, instant
 from ..app_notes import AppNotes
@@ -45,6 +47,7 @@ from ..types import Frame
 from .fast_session import FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
+from .queue_session import QueueSession
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -65,6 +68,16 @@ class LiveStartError(ValueError):
 
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
+
+
+# A request with a time in it that the timer path could not take (0.9.10:
+# on, off three seconds later, and "it will go off in two minutes").
+TIMED_HINT = (
+    "This request has a time in it (after or for some minutes). You cannot wait that long and you cannot "
+    "schedule anything: `wait` is for a few seconds only. Do only the part that is done now. Never do the later "
+    "part early, and never say it will happen later: end with `say` telling the user plainly which part you did "
+    "and that they have to ask for the other part when the time comes."
+)
 
 
 def memory_hint(text):
@@ -271,6 +284,8 @@ LIVE_RESTARTS, LIVE_RESTART_WINDOW_S = 2, 300.0  # a dropped conversation comes 
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+STOP_CONFIRM_S = 2.0  # how long a new command waits for the app's `computer.stopped`
+STOP_PENDING = "The stop is not confirmed yet: the app has not answered. Nothing new starts until it does."
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -293,7 +308,7 @@ def switch_text(failed: str, now: str, why: str, in_arabic: bool) -> str:
     return f"{what}, so I went on with {now}. It may be less accurate. You can change the model in Settings."
 
 
-class Session(FastSession):
+class Session(QueueSession, FastSession):
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
@@ -323,7 +338,7 @@ class Session(FastSession):
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
-        self.job = None
+        self._queue_init()
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -393,6 +408,9 @@ class Session(FastSession):
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
+        self.stop_seq = 0  # the last `computer.stop` sent (capability `stop`)
+        self.stop_confirmed = None  # set when the app answered it
+        self.stop_pending = False  # the app did not answer in time: nothing new starts
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -429,6 +447,7 @@ class Session(FastSession):
         # Background the planner reads with a task but the person never sees
         # (Live's remembered preferences): task id -> text.
         self.quick_task = None  # the task that runs without a model
+        self.plain_done: set[int] = set()  # direct commands that ran and were checked
         self.time_limit = None  # the running task's asyncio.timeout
         self.task_context: dict[int, str] = {}
         self.routines = {}  # supplied by this client only, never read from another session
@@ -439,6 +458,8 @@ class Session(FastSession):
         # that ran (brain clock, phrase key) so "لا، غلط" right after it
         # blocks that phrase, and planner tasks whose request may be learned.
         self._fast_phrases = None
+        self._fast_mine = None  # «ذاكرتي» (fast/mine.py)
+        self.mine_hint = None  # what the user's own words mean, for the planner of this request
         self.last_fast = None
         self.fast_learn: dict[int, str] = {}
         self.fast_runs: dict[int, FastRun] = {}
@@ -452,7 +473,10 @@ class Session(FastSession):
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
-        self.fast_done = None  # (brain clock, lines) of the last fast command, for "تراجع"
+        # What direct commands did, newest last, each with whether and how it
+        # can be taken back (fast/undo.py Op); `fast_done` is the newest.
+        self.fast_ops = []
+        self._undo_t = None  # when our last undo ran
         self.fast_target = None  # (brain clock, Target): what "it" is in the next request
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -490,6 +514,8 @@ class Session(FastSession):
             await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
+        if kind == "computer.commands" and not await self.stop_answered():
+            return None  # the stop is still pending: nothing new is handed to the app
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
@@ -499,6 +525,28 @@ class Session(FastSession):
             return None
         finally:
             self.pending.pop(key, None)
+
+    async def stop_answered(self):
+        """Hold a new command until the app has said that the last stop took
+        hold: what it dropped, what it let go of. The stop is ahead of the
+        command on the wire, so the app handles it first either way; this
+        wait is so the brain never plans on a stop it only assumes."""
+        confirmed = self.stop_confirmed
+        if confirmed is None or confirmed.is_set():
+            return True
+        if not self.stop_pending:
+            try:
+                async with asyncio.timeout(STOP_CONFIRM_S):
+                    await confirmed.wait()
+                return True
+            except TimeoutError:
+                pass
+            # Stop pending: never said to be stopped, and nothing new starts
+            # until the app answers. Said once per stop.
+            self.stop_pending = True
+            log(f"stop {self.stop_seq}: pending, the app has not confirmed it after {STOP_CONFIRM_S:g} s")
+            await self.emit("error", code="stop_pending", message=STOP_PENDING)
+        return confirmed.is_set()
 
     @asynccontextmanager
     async def limited(self, seconds):
@@ -794,7 +842,7 @@ class Session(FastSession):
                 await self.stop(why="the user said stop")
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.ask(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -941,7 +989,7 @@ class Session(FastSession):
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    await self.ask(d["text"], user=not replay, wait=False)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -969,6 +1017,19 @@ class Session(FastSession):
                     current = getattr(self, "cmd_id", None)
                     if current is not None and isinstance(r, dict) and r.get("cmd_id") == current:
                         self.resolve(current, r)
+                    elif isinstance(r, dict) and r.get("cmd_id") in self.beside_ids:
+                        self.resolve(r["cmd_id"], r)  # a level set beside the job (queue_session)
+            case "computer.stopped":
+                if d.get("stop_id") == self.stop_seq and self.stop_confirmed is not None:
+                    dropped, released = d.get("cmd_ids") or [], d.get("released") or []
+                    log(
+                        f"stop {self.stop_seq}: the app confirmed it"
+                        f" ({len(dropped)} command(s) dropped, {len(released)} key(s) or button(s) let go)"
+                    )
+                    if self.stop_pending:
+                        log(f"stop {self.stop_seq}: it was pending, and now holds")
+                    self.stop_pending = False
+                    self.stop_confirmed.set()
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
@@ -1188,6 +1249,9 @@ class Session(FastSession):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide and (hint := self.mine_hint_once()):
+            b.hints.append(hint)
+            b.private_hints.append(hint)
         if planning and not guide and (hint := self.question_hint()):
             b.hints.append(hint)
             b.private_hints.append(hint)
@@ -1297,6 +1361,8 @@ class Session(FastSession):
         except Exception:
             self.mode = previous
             raise
+        if not b.cfg.guide and fast.later.split(text) is not None:
+            b.hints.append(TIMED_HINT)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1718,7 +1784,14 @@ class Session(FastSession):
                     if run.plan.target is not None or run.plan.clears_target:
                         self.note_target(run.plan.target)
                     undone = run.plan.kind == "undo" or shown or b.cfg.dry_run
-                    self.fast_done = None if undone else (self.clock.now(), run.plan.lines)
+                    if run.plan.kind == "undo" and run.plan.id == "undo":
+                        self.undo_took()
+                    elif undone:
+                        self.fast_done = None
+                    else:
+                        self.undo_push(t.title, run.plan.lines)
+                    if not b.cfg.dry_run and t.id not in self.unseen:
+                        self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:
             self.stopped.add(t.id)
@@ -1998,6 +2071,8 @@ class Session(FastSession):
             yield True
         finally:
             self.acting, self.acting_owner = False, None
+            if self.waiting:
+                self._advance()  # a request waited for this batch to end
 
     async def live_act(self, lines):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
@@ -2063,7 +2138,11 @@ class Session(FastSession):
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True, why=""):
+    async def stop(self, notify=True, why="", keep_queue=False):
+        """keep_queue: only the running job is stopped (it was replaced, or
+        taken back); what waits still runs. Any other stop, the user's above
+        all, empties the queue too."""
+        dropped = 0 if keep_queue else self.clear_queue(why or "stopped")
         self.stopping = True
         if self.job is not None and not self.job.done() and self.job is not asyncio.current_task():
             log(f"stopped before it ended: {why or 'the app or the session asked for it'}")
@@ -2081,6 +2160,20 @@ class Session(FastSession):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
+            if "stop" in self.capabilities:
+                # After the cancels, so no command of the stopped job can
+                # follow it on the wire. The app cuts what it is doing, even
+                # a long text half typed, drops what it holds and answers
+                # `computer.stopped`.
+                self.stop_seq += 1
+                self.stop_confirmed = asyncio.Event()
+                self.stop_pending = False
+                try:
+                    await self.emit("computer.stop", stop_id=self.stop_seq)
+                except (ConnectionClosed, OSError):
+                    # The app is gone (the session is closing): nothing is
+                    # left there to stop, and the rest of the stop still runs.
+                    self.stop_confirmed.set()
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
@@ -2099,11 +2192,17 @@ class Session(FastSession):
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
             self.stopping = False
+        if dropped:
+            await self._tell_queue()
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
+        if keep_queue:
+            self._turn_freed()
+        return dropped
 
     async def close(self):
+        self.clear_queue("the session closed")
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)

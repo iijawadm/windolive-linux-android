@@ -1615,6 +1615,10 @@ def build_parser() -> argparse.ArgumentParser:
     les.add_argument("--config", help="TOML config path")
     les.add_argument("lessons_cmd", choices=("edit", "delete"))
     les.set_defaults(func=cmd_lessons)
+    mine = sub.add_parser("mine", help="change My memory (JSON on stdin; the Windows app's My memory page)")
+    mine.add_argument("--config", help="TOML config path")
+    mine.add_argument("mine_cmd", choices=("add", "edit", "delete"))
+    mine.set_defaults(func=cmd_mine)
 
     fp = sub.add_parser("fast", help="fast commands: check a phrase, list or forget the phrases Windolive learned")
     fp.add_argument("--config", help="TOML config path")
@@ -1740,6 +1744,42 @@ def cmd_lessons(args) -> int:
                 why = "" if phrases.unteach(old) else "gone: no lesson has this name"
             else:
                 why = phrases.reteach(old, str(ask.get("name", "")), str(ask.get("means", "")))
+            if why:
+                raise ValueError(why)
+    except (MemoryError_, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print("ok")
+    return 0
+
+
+def cmd_mine(args) -> int:
+    """What «ذاكرتي» does in the Windows app: `add`, `edit` and `delete` one
+    entry, as JSON on stdin: {"entry": {...}, "old": {...}}. An entry is a
+    preferred program or a word's meaning (fast/mine.py), or a note for the
+    model (live/memory.py). A refusal is one line on stderr."""
+    from .fast import mine as mine_
+    from .live.memory import Memory, MemoryError_
+
+    _speak_utf8()
+    data_dir = _config_from_args(args).data_dir
+    try:
+        ask = json.loads(sys.stdin.read() or "{}")
+        entry, old = (ask.get(k) if isinstance(ask, dict) else None for k in ("entry", "old"))
+        entry, old = (x if isinstance(x, dict) else {} for x in (entry, old))
+        cmd = args.mine_cmd
+        if (entry if cmd == "add" else old).get("kind") == "note":
+            notes = Memory.in_data_dir(data_dir)
+            new = " ".join(str(entry.get("text", "")).split())
+            if cmd != "delete" and not new:
+                raise ValueError(mine_.BAD)
+            if cmd != "add" and not notes.forget_fact(str(old.get("text", ""))):
+                raise ValueError(mine_.GONE)
+            if cmd != "delete" and notes.remember(new) != "remembered":
+                raise ValueError(mine_.TAKEN)
+        else:
+            store = mine_.Mine.in_data_dir(data_dir)
+            why = store.add(entry) if cmd == "add" else store.edit(old, entry) if cmd == "edit" else store.delete(old)
             if why:
                 raise ValueError(why)
     except (MemoryError_, ValueError, OSError) as exc:

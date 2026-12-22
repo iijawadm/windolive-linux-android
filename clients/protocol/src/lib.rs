@@ -55,14 +55,19 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Requests that wait their turn (the `queue` capability).
+    pub const QUEUE_UPDATED: &str = "queue.updated";
+    pub const STOP: &str = "computer.stop";
+    pub const STOPPED: &str = "computer.stopped";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
+    ev::STOPPED,
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
@@ -78,7 +83,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,10 +99,13 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::QUEUE_UPDATED,
+    ev::STOP,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// `queue`: a request made while a job runs waits its turn.
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "queue", "stop"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -330,6 +338,18 @@ pub struct AxResult {
     /// Full screen: the id element lines carry back (`press #N`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
+    /// Full screen: the windows that are open now, the one in front first.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub open: Vec<OpenWindow>,
+}
+
+/// One open window, as the planner is told of it: a name and a short title.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub app: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub minimized: bool,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -472,6 +492,27 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+/// How many requests wait their turn, and the words of the next one.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct QueueUpdated {
+    pub count: u32,
+    pub next: String,
+}
+
+/// The job was stopped: drop what is held, cut what runs, and answer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Stop {
+    pub stop_id: u64,
+}
+
+/// The client's answer to [`Stop`]: nothing of that job runs any more.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Stopped {
+    pub stop_id: u64,
+    pub cmd_ids: Vec<String>,
+    pub released: Vec<String>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -483,6 +524,8 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    QueueUpdated(QueueUpdated),
+    Stop(Stop),
     LiveState(LiveState),
     LiveTranscript(LiveTranscript),
     LiveActivity(LiveActivity),
@@ -514,6 +557,8 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::QUEUE_UPDATED => BrainEvent::QueueUpdated(data(&env)?),
+            ev::STOP => BrainEvent::Stop(data(&env)?),
             ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
             ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),

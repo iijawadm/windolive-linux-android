@@ -1,0 +1,293 @@
+"""«ذاكرتي»: the person's own words, used by the direct path without a model.
+
+Three things are kept, all written by the person (on the page, or by saying
+"لما أقول X أقصد Y"):
+
+- the program they prefer for a kind of work ("my browser is Edge");
+- what they mean by a word of their own ("شغلي" is the folder "Projects",
+  "المفكرة" is another program than Notepad);
+- notes for the model, which stay in memory.json (live/memory.py).
+
+An entry never runs a command. It only puts the person's meaning in place of
+their word, and the request is then planned like any other: the same guards
+(a negation, a question, a second job go to the model), the same safety
+gate, the same confirmations. When their word is also a word of the built-in
+catalogue, their meaning wins, because it is put in before the catalogue is
+asked. When the request with their meaning is not one direct command, the
+request goes on as it was said, and the model is told the meaning.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+from ..audio.utterance import is_stop
+from . import catalog
+from .text import fold, stem, words
+
+FILE_NAME = "my-memory.json"
+VERSION = 1
+MAX_ENTRIES = 100
+MAX_SAY = 60
+MAX_MEAN = 120
+
+# The kinds of program a preference is for, and the words that ask for one.
+KINDS: dict[str, tuple[str, ...]] = {
+    "browser": ("المتصفح", "متصفح", "البراوزر", "براوزر", "browser", "the browser", "my browser"),
+    "notes": ("المفكرة", "مفكرة", "الملاحظات", "notes", "my notes"),
+    "mail": ("الايميل", "ايميل", "البريد", "الميل", "mail", "email", "my mail", "my email"),
+    "music": ("الموسيقى", "الاغاني", "اغاني", "music", "my music"),
+}
+
+BAD = "bad: write the word and what it means"
+TAKEN = "taken: this word already has a meaning"
+GONE = "gone: this entry is not there any more"
+FULL = "full: delete an entry first"
+RESERVED = "reserved: this word is a command of its own"
+
+
+def _key(text: str) -> tuple[str, ...]:
+    return tuple(stem(w) for w in words(text))
+
+
+def _reserved(say: str) -> bool:
+    """A word that must keep its own meaning: stop, no, a question word."""
+    ws = words(say)
+    return is_stop(say) or all(w in catalog.NEGATIONS or w in catalog.QUESTIONS or w in catalog.SEQUENCE for w in ws)
+
+
+class Mine:
+    """entries: {"kind": "prefer", "what": kind, "mean"} or {"kind": "means",
+    "say", "mean"}; each with "uses" and "last" (unix time, 0 = never).
+
+    `path` None keeps everything in this process only (Memory off)."""
+
+    def __init__(self, path: str | Path | None):
+        self.path = Path(path).expanduser() if path else None
+        self._lock = threading.RLock()
+        self._entries: list[dict] = []
+        self._mtime: float | None = None
+
+    @classmethod
+    def in_data_dir(cls, data_dir: str | Path | None) -> Mine:
+        return cls(Path(data_dir).expanduser() / FILE_NAME if data_dir else None)
+
+    # ------------------------------------------------------------------ file
+    def _refresh(self) -> None:
+        if self.path is None:
+            return
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            self._entries, self._mtime = [], None
+            return
+        if mtime == self._mtime:
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = data["entries"] if isinstance(data, dict) and data.get("version") == VERSION else []
+        except (OSError, ValueError, KeyError):
+            raw = []  # a broken file never stops a command
+        self._entries = [e for e in (_valid(x) for x in raw if isinstance(x, dict)) if e][:MAX_ENTRIES]
+        self._mtime = mtime
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"version": VERSION, "entries": self._entries}, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+        os.replace(tmp, self.path)
+        try:
+            self._mtime = self.path.stat().st_mtime
+        except OSError:
+            self._mtime = None
+
+    # ------------------------------------------------------------------ read
+    def entries(self) -> list[dict]:
+        with self._lock:
+            self._refresh()
+            return [dict(e) for e in self._entries]
+
+    def _says(self) -> list[tuple[tuple[str, ...], dict]]:
+        """(key of the words said, entry), the longest first."""
+        out = []
+        for e in self._entries:
+            for say in KINDS[e["what"]] if e["kind"] == "prefer" else (e["say"],):
+                if k := _key(say):
+                    out.append((k, e))
+        return sorted(out, key=lambda x: -len(x[0]))
+
+    def apply(self, text: str) -> tuple[str, list[dict]]:
+        """`text` with the person's meaning in place of their words, and the
+        entries that were used. One pass: a meaning is never read again."""
+        with self._lock:
+            self._refresh()
+            says = self._says()
+        if not says:
+            return text, []
+        tokens = text.split()
+        keys = [_key(t) for t in tokens]
+        out, used, i = [], [], 0
+        while i < len(tokens):
+            for k, e in says:
+                n, j, got = 0, i, []
+                # A token can fold to no word at all (a lone comma): skipped.
+                while j < len(tokens) and n < len(k):
+                    if keys[j]:
+                        if keys[j] != (k[n],):
+                            break
+                        got.append(j)
+                        n += 1
+                    j += 1
+                if n == len(k) and got and got[0] == i:
+                    lead = "في " if len(got) == 1 and fold(tokens[i]).startswith("بال") else ""
+                    tail = tokens[got[-1]][len(tokens[got[-1]].rstrip("،,.!؛;:")) :]
+                    out.append(lead + e["mean"] + tail)
+                    used.append(e)
+                    i = got[-1] + 1
+                    break
+            else:
+                out.append(tokens[i])
+                i += 1
+        return (" ".join(out), used) if used else (text, [])
+
+    def hint(self, text: str) -> str:
+        """For the model, when the request is not one direct command: what
+        the person's own words in it mean."""
+        _, used = self.apply(text)
+        parts = []
+        for e in used:
+            said = KINDS[e["what"]][0] if e["kind"] == "prefer" else e["say"]
+            parts.append(f"«{said}» means «{e['mean']}»")
+        return ("The user's own words (they told you; it never overrides safety): " + "; ".join(parts)) if parts else ""
+
+    # ----------------------------------------------------------------- write
+    def add(self, entry: dict) -> str:
+        """Keep a new entry. "" when kept, else why not (BAD, TAKEN, ...)."""
+        new = _valid(entry)
+        if new is None:
+            return BAD
+        if new["kind"] == "means" and _reserved(new["say"]):
+            return RESERVED
+        with self._lock:
+            self._refresh()
+            if any(_same(new, e) for e in self._entries):
+                return TAKEN
+            if len(self._entries) >= MAX_ENTRIES:
+                return FULL
+            self._entries.append(new)
+            self._save()
+        return ""
+
+    def edit(self, old: dict, entry: dict) -> str:
+        new = _valid(entry)
+        if new is None:
+            return BAD
+        if new["kind"] == "means" and _reserved(new["say"]):
+            return RESERVED
+        with self._lock:
+            self._refresh()
+            at = next((i for i, e in enumerate(self._entries) if _same(old, e)), None)
+            if at is None:
+                return GONE
+            if any(_same(new, e) for i, e in enumerate(self._entries) if i != at):
+                return TAKEN
+            new["uses"], new["last"] = self._entries[at]["uses"], self._entries[at]["last"]
+            self._entries[at] = new
+            self._save()
+        return ""
+
+    def delete(self, old: dict) -> str:
+        with self._lock:
+            self._refresh()
+            left = [e for e in self._entries if not _same(old, e)]
+            if len(left) == len(self._entries):
+                return GONE
+            self._entries = left
+            self._save()
+        return ""
+
+    def used(self, entries: list[dict]) -> None:
+        """These entries just ran a command: counted, for "last used"."""
+        with self._lock:
+            self._refresh()
+            hit = False
+            for e in self._entries:
+                if any(_same(u, e) for u in entries):
+                    e["uses"], e["last"], hit = e["uses"] + 1, int(time.time()), True
+            if hit:
+                self._save()
+
+
+def _text(v: object, cap: int) -> str:
+    return " ".join(str(v).split())[:cap] if isinstance(v, str) else ""
+
+
+def _valid(e: dict) -> dict | None:
+    mean = _text(e.get("mean"), MAX_MEAN)
+    uses = e.get("uses") if isinstance(e.get("uses"), int) else 0
+    last = e.get("last") if isinstance(e.get("last"), int) else 0
+    if not mean or not words(mean):
+        return None
+    if e.get("kind") == "prefer" and e.get("what") in KINDS:
+        return {"kind": "prefer", "what": e["what"], "mean": mean, "uses": uses, "last": last}
+    say = _text(e.get("say"), MAX_SAY)
+    if e.get("kind") == "means" and _key(say) and _key(say) != _key(mean):
+        return {"kind": "means", "say": say, "mean": mean, "uses": uses, "last": last}
+    return None
+
+
+def _same(a: dict, b: dict) -> bool:
+    """The same word of the person (whatever it means)."""
+    if a.get("kind") != b.get("kind"):
+        return False
+    if a.get("kind") == "prefer":
+        return a.get("what") == b.get("what")
+    return _key(str(a.get("say", ""))) == _key(str(b.get("say", "")))
+
+
+# "لما أقول X أقصد Y", "متصفحي المفضل ايدج": said or typed, kept at once.
+_MEANS_AR = ("لما اقول", "اذا قلت", "لما اقولك", "اذا قلت لك", "لا قلت")
+_MEAN_AR = ("اقصد", "قصدي", "يعني", "اعني")
+_MINE_AR = {"متصفحي": "browser", "مفكرتي": "notes", "ايميلي": "mail", "بريدي": "mail"}
+_FILLER = {"المفضل", "المفضله", "هو", "هي", "is", "خليه", "خله"}
+
+
+def told(text: str) -> dict | None:
+    """The entry a sentence teaches, or None. Only the plain forms: a
+    sentence that is not surely one of them is left to the rest."""
+    ws = words(text)
+    f = " ".join(ws)
+    for lead in _MEANS_AR + ("when i say",):
+        if f.startswith(lead + " "):
+            rest = ws[len(lead.split()) :]
+            for mark in (*_MEAN_AR, "mean"):
+                if mark in rest[1:]:
+                    say, mean = _raw_around(text, len(lead.split()), mark)
+                    if say and mean:
+                        return {"kind": "means", "say": say, "mean": mean}
+            return None
+    if ws and ws[0] in _MINE_AR and len(ws) > 1:
+        mean = " ".join(w for w in text.split()[1:] if fold(w) not in _FILLER).strip(" .،")
+        return {"kind": "prefer", "what": _MINE_AR[ws[0]], "mean": mean} if mean else None
+    if ws[:2] == ["my", "browser"] and len(ws) > 3 and ws[2] == "is":
+        return {"kind": "prefer", "what": "browser", "mean": " ".join(text.split()[3:]).strip(" .")}
+    return None
+
+
+def _raw_around(text: str, lead: int, mark: str) -> tuple[str, str]:
+    """(the word said, what it means) as they were written: names keep their
+    letters. `lead`: how many words open the sentence."""
+    tokens = [t for t in text.split() if words(t)]
+    for i, t in enumerate(tokens):
+        if i > lead and words(t) == [mark]:
+            say = [x.strip(" .،,") for x in tokens[lead:i] if words(x) != ["i"]]
+            return " ".join(say), " ".join(tokens[i + 1 :]).strip(" .،")
+    return "", ""

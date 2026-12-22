@@ -154,6 +154,18 @@ class Memory(AppNotes):
                 self._save({"facts": facts, "ways": ways})
         return gone
 
+    def forget_fact(self, text: str) -> bool:
+        """Drop the one note that is exactly `text` (case and spaces aside).
+        Lessons are never touched: «ذاكرتي» deletes a note by its own card."""
+        want = _key(text or "")
+        with self._locked():
+            data = self.load()
+            facts = [f for f in data["facts"] if _key(f["text"]) != want]
+            if not want or len(facts) == len(data["facts"]):
+                return False
+            self._save({"facts": facts, "ways": data["ways"]})
+        return True
+
     def learn(self, name: str, steps: list[str], shown: bool = False) -> str:
         """Save (or replace) the steps of a job that worked under `name`.
         `shown`: the user did it in front of us (teach mode) and said yes to

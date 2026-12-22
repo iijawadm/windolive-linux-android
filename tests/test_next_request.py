@@ -57,7 +57,9 @@ def test_it_and_undo_reach_the_last_request(monkeypatch, tmp_path):
         ['open "Downloads"'],
         ['window minimize "Downloads"'],
         ['window front "Downloads"'],
-        ["press control+z"],
+        # 0.9.11: said again, undo goes one step further back in its record
+        # (the open), where it used to press Ctrl+Z into whatever was in front.
+        ['window minimize "Downloads"'],
     ]
 
 

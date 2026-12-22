@@ -224,7 +224,11 @@ def _way(word: str) -> str | None:
 
 
 def _polite(f: list[str]) -> list[str]:
-    return f[1:] if len(f) > 1 and f[0] in _f("قم قومي سوي") else f
+    """Without the words said before the verb: "قم بـ", "الآن" (0.9.10:
+    "الآن أظهر أيقونات" went to the model)."""
+    while len(f) > 1 and f[0] in _f("قم قومي سوي الان الحين هلا هلق دلوقتي طيب يلا now ok"):
+        f = f[1:]
+    return f
 
 
 def icons(f: list[str]) -> str | None:

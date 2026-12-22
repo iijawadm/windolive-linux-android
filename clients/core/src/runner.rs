@@ -549,6 +549,8 @@ pub fn progress_lines<T: Transport>(
         Some(BrainEvent::Label(l)) if !l.label.trim().is_empty() => out.push(format!("status: {}", l.label)),
         Some(BrainEvent::Error(e)) => out.push(format!("error: {}", e.message)),
         Some(BrainEvent::Say(s)) => out.push(format!("say: {}", s.text)),
+        // "queue: 2 open Word": how many wait, then the words of the next one.
+        Some(BrainEvent::QueueUpdated(q)) => out.push(format!("queue: {} {}", q.count, q.next).trim_end().to_string()),
         _ => {}
     }
     for (i, r) in c.results.iter().enumerate().skip(*shown) {
@@ -622,6 +624,9 @@ pub fn describe_line(line: &str) -> String {
         "window" if nums.first() == Some(&"bluetooth_off") => "turn Bluetooth off".into(),
         "window" if nums.first() == Some(&"teach") => "start teach mode".into(),
         "window" if nums.first() == Some(&"lessons") => "open My lessons".into(),
+        "window" if nums.first() == Some(&"settings") => "open Windolive's settings".into(),
+        "window" if nums.first() == Some(&"memory") => "open My memory".into(),
+        "window" if nums.first() == Some(&"problems") => "open Latest problems".into(),
         "window" if nums.first() == Some(&"show_moved") => "show where the files went".into(),
         "window" if matches!(nums.first(), Some(&"move_files" | &"copy_files")) && rest.contains(" > ") => {
             let (action, what) = rest.split_once(' ').unwrap_or((rest, ""));

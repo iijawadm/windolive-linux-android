@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -74,6 +74,7 @@ const TIMER_TALK: usize = 1;
 const TIMER_HIDE: usize = 2;
 /// Quit asked during a task: quit now even if the task has not ended.
 const TIMER_QUIT: usize = 3;
+const TIMER_MISSED: usize = 4;
 
 const ID_TYPE: usize = 10;
 const ID_DRIVE: usize = 11;
@@ -202,7 +203,7 @@ fn settings_path() -> Option<PathBuf> {
     home().map(|h| app::settings_path(&h))
 }
 
-fn log_path() -> PathBuf {
+pub(super) fn log_path() -> PathBuf {
     let base = env("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -281,6 +282,12 @@ fn show_unlogged(text: &str, phase: Phase) {
 /// A progress line of the run: on the bar (in its state's color), in the
 /// command log, and in app.log.
 fn progress(line: &str) {
+    if let Some((count, next)) = barlogic::queue_of(line) {
+        // The words stay on the bar; the log keeps only how many wait.
+        log(&format!("queue: {count} waiting"));
+        super::bar::next(&barlogic::next_line(count, next, i18n::arabic()));
+        return;
+    }
     log(line);
     remember(line);
     if let Some(text) = app::bar_line(line, i18n::arabic()) {
@@ -339,6 +346,7 @@ right-click it and choose Quit, then start Windolive again.",
         return 0;
     }
     log(&format!("Windolive app {}", env!("CARGO_PKG_VERSION")));
+    super::cmdlog::start_history(env!("CARGO_PKG_VERSION"));
     TRACE.store(env("WINDOLIVE_APP_TRACE").as_deref() == Some("1"), Ordering::Relaxed);
     // No console: a panic's message goes to the log instead.
     std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
@@ -795,6 +803,27 @@ fn submit(request: Request) {
         return;
     }
     if BUSY.load(Ordering::SeqCst) {
+        // A typed request while another runs waits its turn (each is a run
+        // of its own; in a conversation the brain keeps the line).
+        if let Request::Text(text) = &request
+            && RUNNING.load(Ordering::SeqCst)
+            && let Ok(mut waiting) = TYPED_NEXT.lock()
+        {
+            match waiting.push(text) {
+                Ok(_) => {
+                    log(&format!("queue: a typed request waits ({} waiting)", waiting.len()));
+                    super::bar::next(&waiting.line(i18n::arabic()));
+                }
+                Err(_) => {
+                    show(
+                        "Too many requests are waiting. Wait for one to finish, or press Esc twice to stop them all.",
+                        Phase::Problem,
+                    );
+                    hide_later(4000);
+                }
+            }
+            return;
+        }
         show(
             "Still working on the last task. Press Esc twice to stop it.",
             Phase::Problem,
@@ -887,6 +916,54 @@ fn say_into_live(t: Typed) {
     }
 }
 
+/// Where the request marked "it got me wrong" starts in the command log,
+/// until it is written down; NONE_MISSED when none waits.
+static MISSED_AT: AtomicUsize = AtomicUsize::new(NONE_MISSED);
+static MISSED_DONE: AtomicUsize = AtomicUsize::new(NONE_MISSED);
+const NONE_MISSED: usize = usize::MAX;
+const MISSED_AFTER_MS: u32 = 2500;
+
+/// Write the marked request down now (its timer, a new mark, or quitting).
+fn keep_missed() {
+    let at = MISSED_AT.swap(NONE_MISSED, Ordering::SeqCst);
+    if at == NONE_MISSED {
+        return;
+    }
+    let Some(one) = super::cmdlog::request_at(at) else {
+        return;
+    };
+    MISSED_DONE.store(at, Ordering::SeqCst);
+    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
+        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
+        Err(e) => log(&e),
+    }
+}
+
+/// «آخر المشاكل»: how many requests were marked "it got me wrong".
+pub fn missed_count() -> usize {
+    crate::missed::count(&crate::missed::read(&missed_path()))
+}
+
+/// «آخر المشاكل»: the marked requests go to the clipboard (never sent).
+pub fn missed_copy(over: HWND) {
+    keep_missed();
+    let s = load_settings();
+    let all = crate::missed::read(&missed_path());
+    let report = crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"));
+    super::cmdlog::copy(over, &report);
+}
+
+/// «آخر المشاكل»: the marked requests are deleted from this PC.
+pub fn missed_clear() -> bool {
+    match std::fs::remove_file(missed_path()) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!("got me wrong: could not delete the list: {e}"));
+            false
+        }
+    }
+}
+
 fn missed_path() -> PathBuf {
     log_path().with_file_name("missed.txt")
 }
@@ -895,12 +972,23 @@ fn missed_path() -> PathBuf {
 /// (never sent anywhere), it does not run that way again, and the person is
 /// asked for it in other words.
 fn got_me_wrong() {
-    let Some(one) = super::cmdlog::last_request() else {
+    let Some(at) = super::cmdlog::last_start() else {
         return;
     };
-    match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
-        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
-        Err(e) => log(&e),
+    // Written down a moment later, with the step it is about: the button is
+    // often pressed before that step has come back.
+    // Pressed twice for one request: still one record.
+    if MISSED_AT.load(Ordering::SeqCst) != at {
+        keep_missed();
+    }
+    if MISSED_DONE.load(Ordering::SeqCst) != at {
+        MISSED_AT.store(at, Ordering::SeqCst);
+    }
+    if let Some(&main) = MAIN.get() {
+        // SAFETY: a timer on our own window.
+        unsafe {
+            SetTimer(Some(HWND(main as _)), TIMER_MISSED, MISSED_AFTER_MS, None);
+        }
     }
     let again = "Noted, on this PC only. Say it another way, or type it.";
     if LIVE_ON.load(Ordering::SeqCst) {
@@ -1039,6 +1127,7 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
                 // Esc twice: lets go of every key and button at once.
                 super::monitor::stop_task();
                 LIVE_STOP.store(true, Ordering::SeqCst);
+                RUN_STOPPED.store(true, Ordering::SeqCst); // what waits is dropped too
                 show("Stopping now…", Phase::Problem);
             }
         }
@@ -1046,8 +1135,8 @@ fn bar_button(hwnd: HWND, b: barlogic::Button) {
             if recording() {
                 cancel_recording(hwnd);
                 show_ask();
-            } else if live || !BUSY.load(Ordering::SeqCst) {
-                show_ask();
+            } else if live || !BUSY.load(Ordering::SeqCst) || RUNNING.load(Ordering::SeqCst) {
+                show_ask(); // while a request runs, the next one waits its turn
             }
         }
         Button::End => {
@@ -1127,15 +1216,18 @@ fn menu(hwnd: HWND) {
     // SAFETY: a menu of this thread, destroyed after use.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        // Five entries (0.9.11): everything else is in Settings, under More.
         let _ = AppendMenuW(menu, MF_STRING, ID_TYPE, PCWSTR(wide(&tr("Type a request…")).as_ptr()));
-        let flags = if drive { MF_STRING | MF_CHECKED } else { MF_STRING };
-        let _ = AppendMenuW(
-            menu,
-            flags,
-            ID_DRIVE,
-            PCWSTR(wide(&tr("Real control (mouse and keyboard)")).as_ptr()),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        if !drive {
+            // Preview only: nothing is clicked or typed until this is on. Shown
+            // only while it is off, so the person is never left wondering.
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_DRIVE,
+                PCWSTR(wide(&tr("Real control (mouse and keyboard)")).as_ptr()),
+            );
+        }
         if super::teach::recording() {
             let _ = AppendMenuW(
                 menu,
@@ -1152,53 +1244,12 @@ fn menu(hwnd: HWND) {
             );
         }
         let _ = AppendMenuW(menu, MF_STRING, ID_LESSONS, PCWSTR(wide(&tr("My lessons…")).as_ptr()));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_MEMORY,
-            PCWSTR(wide(&tr("What Windolive remembers…")).as_ptr()),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_CMDLOG,
-            PCWSTR(wide(&tr("What Windolive did…")).as_ptr()),
-        );
-        let missed = crate::missed::count(&crate::missed::read(&missed_path()));
-        if missed > 0 {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            // What the two items below are about (a line, not a choice).
-            let about = wide(&tr(&format!(
-                "Requests you marked \"It got me wrong\": {missed}, on this PC only"
-            )));
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(about.as_ptr()));
-            let copy = wide(&tr("Copy these requests (to paste to support yourself)"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
-            let clear = wide(&tr("Delete these requests from this PC"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        }
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, PCWSTR(wide(&tr("Settings…")).as_ptr()));
         if let Some(v) = pending_version() {
+            // A newer version is waiting: one press away, only then.
             let label = wide(&tr(&format!("Update now to {v}")));
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, PCWSTR(label.as_ptr()));
-        } else {
-            let label = wide(&tr("Check for updates now"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, PCWSTR(label.as_ptr()));
         }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_SETTINGS,
-            PCWSTR(wide(&tr("Settings (key, model, shortcut)…")).as_ptr()),
-        );
-        let _ = AppendMenuW(menu, MF_STRING, ID_TOUR, PCWSTR(wide(&tr("Welcome tour")).as_ptr()));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_LOG,
-            PCWSTR(wide(&tr("Fault log (for support)")).as_ptr()),
-        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(wide(&tr("Quit Windolive")).as_ptr()));
         let mut at = POINT::default();
@@ -1229,7 +1280,10 @@ fn command(hwnd: HWND, id: usize) {
         ID_MEMORY => open_memory(),
         ID_CMDLOG => open_command_log(),
         ID_LESSONS => super::lessons::open(lessons_on_disk()),
-        ID_MISSED_COPY => copy_missed(hwnd),
+        ID_MISSED_COPY => {
+            keep_missed();
+            copy_missed(hwnd)
+        }
         ID_MISSED_CLEAR => {
             if let Err(e) = std::fs::remove_file(missed_path()) {
                 log(&format!("got me wrong: could not delete the list: {e}"));
@@ -1284,13 +1338,7 @@ fn command(hwnd: HWND, id: usize) {
             }
         }
         ID_SETTINGS => show_settings(),
-        ID_LOG => {
-            let path = wide(&log_path().to_string_lossy());
-            // SAFETY: strings live for the call.
-            unsafe {
-                ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
-            }
-        }
+        ID_LOG => open_problems(),
         ID_QUIT => match crate::stop::on_quit(BUSY.load(Ordering::SeqCst)) {
             crate::stop::Quit::Now => {
                 // SAFETY: our own window.
@@ -1544,6 +1592,14 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_MISSED => {
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_MISSED);
+            }
+            keep_missed();
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_HIDE => {
             // SAFETY: our own timer.
             unsafe {
@@ -1605,7 +1661,12 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LESSONS => {
-            super::lessons::open(lessons_on_disk());
+            match wparam.0 {
+                1 => show_settings(),
+                2 => open_memory(),
+                3 => open_problems(),
+                _ => super::lessons::open(lessons_on_disk()),
+            }
             LRESULT(0)
         }
         WM_TAUGHT => {
@@ -1619,6 +1680,31 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_DONE => {
             BUSY.store(false, Ordering::SeqCst);
             super::monitor::stop_used_up();
+            // What waited in a conversation ended with it; a typed request
+            // that waited for a run starts now, unless that run was stopped.
+            let stopped = RUN_STOPPED.swap(false, Ordering::SeqCst) || QUIT_AFTER_TASK.load(Ordering::SeqCst);
+            let next = TYPED_NEXT.lock().ok().and_then(|mut waiting| {
+                if stopped {
+                    let n = waiting.clear();
+                    if n > 0 {
+                        log(&format!("queue: {n} waiting request(s) dropped (stopped)"));
+                    }
+                    None
+                } else {
+                    waiting.pop()
+                }
+            });
+            super::bar::next(&TYPED_NEXT.lock().map(|w| w.line(i18n::arabic())).unwrap_or_default());
+            if let Some(text) = next
+                && TEACH_AFTER.lock().map(|t| t.is_none()).unwrap_or(true)
+            {
+                super::bar::state(|s| {
+                    s.live = false;
+                    s.muted = false;
+                });
+                submit(Request::Text(text));
+                return LRESULT(0);
+            }
             super::bar::state(|s| {
                 s.busy = false;
                 s.live = false;
@@ -1666,6 +1752,7 @@ fn main_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_DESTROY => {
+            keep_missed();
             tray(NIM_DELETE, false);
             // A video that is not finished cannot be played.
             let _ = super::film::stop();
@@ -1807,6 +1894,8 @@ fn worker(rx: Receiver<Job>) {
             }
         };
         TAKEN_BACK.store(false, Ordering::SeqCst);
+        RUNNING.store(true, Ordering::SeqCst);
+        super::bar::state(|s| s.running = true);
         let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
             let a = app::args(&ensured.url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
@@ -1819,9 +1908,19 @@ fn worker(rx: Receiver<Job>) {
                 Some(confirmer),
                 Some(progress),
                 WRONG.swap(false, Ordering::SeqCst),
-                |line| log(&line),
+                |line| {
+                    if line.starts_with("stopped:") {
+                        RUN_STOPPED.store(true, Ordering::SeqCst); // Esc twice
+                    }
+                    log(&line)
+                },
             )
         });
+        RUNNING.store(false, Ordering::SeqCst);
+        super::bar::state(|s| s.running = false);
+        if matches!(&result, Err(e) if e.starts_with("task stopped")) {
+            RUN_STOPPED.store(true, Ordering::SeqCst); // the person took over, or said stop
+        }
         if let Err(e) = &result {
             log(&format!("error: {e}"));
             // A brain that died is started again on the next request.
@@ -1869,6 +1968,12 @@ fn confirmer() -> windolive_client_core::session::Confirmer {
 /// The brain is not waiting for the answer to the question on screen any
 /// more (the user said "stop"): the question goes away, as a no.
 static TAKEN_BACK: AtomicBool = AtomicBool::new(false);
+/// A typed or spoken request runs (not a conversation, teaching or an update).
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// That run was stopped by the person: what waited for it is dropped.
+static RUN_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Typed requests that wait for the run to end (`barlogic::Pending`).
+static TYPED_NEXT: Mutex<barlogic::Pending> = Mutex::new(barlogic::Pending(std::collections::VecDeque::new()));
 
 /// The microphone and the speaker of a Live conversation, on the voice
 /// lane's own thread: no command and no dialog makes the voice wait.
@@ -2792,6 +2897,18 @@ fn settings_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
             open_command_log();
             LRESULT(0)
         }
+        WM_COMMAND if id == ID_S_MEMORY => {
+            open_memory();
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_PROBLEMS => {
+            open_problems();
+            LRESULT(0)
+        }
+        WM_COMMAND if id == ID_S_UPDATE => {
+            check_updates_now();
+            LRESULT(0)
+        }
         WM_COMMAND if id == IDOK.0 => {
             save_settings();
             LRESULT(0)
@@ -2878,7 +2995,7 @@ fn take_shots(dir: &std::path::Path) {
             }
         }
     };
-    for (lang, pages) in [(true, &[0usize, 1, 2, 3, 4][..]), (false, &[0, 3][..])] {
+    for (lang, pages) in [(true, &[0usize, 1, 2, 3, 4, 5][..]), (false, &[0, 3][..])] {
         i18n::set_arabic(lang);
         rebuild_settings();
         show_settings();
@@ -2923,6 +3040,10 @@ fn take_shots(dir: &std::path::Path) {
         }
         show("Typing: مرحبا", Phase::Acting);
         shot(bar(), 16, "bar-working");
+        // Two more requests wait their turn.
+        super::bar::next(&barlogic::next_line(2, "افتح الوورد", true));
+        shot(bar(), 16, "bar-next");
+        super::bar::next("");
         super::bar::state(|s| {
             *s = barlogic::State {
                 teaching: true,
@@ -3068,6 +3189,79 @@ fn take_shots(dir: &std::path::Path) {
             super::lessons::open(Vec::new());
             shot(super::lessons::window(), 0, "lessons-empty");
             super::lessons::close();
+            // «ذاكرتي» and «آخر المشاكل», with made-up entries.
+            use crate::cmdlog::{Entry, Kind, Outcome};
+            use crate::mine::Item;
+            let word = |say: &str, mean: &str, uses| Item::Means {
+                say: say.into(),
+                mean: mean.into(),
+                uses,
+            };
+            super::lessons::open_memory(vec![
+                Item::Prefer {
+                    what: "browser".into(),
+                    mean: "Edge".into(),
+                    uses: 12,
+                },
+                word("شغلي", "مجلد المشاريع", 4),
+                word("المفكرة", "Notepad++", 0),
+                Item::Note {
+                    text: "أحب الخط الكبير في المستندات".into(),
+                },
+            ]);
+            shot(super::lessons::window(), 0, "memory");
+            super::lessons::press("word", 0);
+            pump(200);
+            shot(super::lessons::window(), 0, "memory-new-word");
+            let e = |at: &str, kind: Kind, text: &str| Entry {
+                at: at.into(),
+                kind,
+                text: text.into(),
+            };
+            let run = |version: &str, day: &str, entries: Vec<Entry>| crate::history::Run {
+                version: version.into(),
+                day: day.into(),
+                at: "21:40:02".into(),
+                entries,
+            };
+            super::lessons::open_problems(vec![
+                run(
+                    "0.9.10",
+                    "2026-12-21",
+                    vec![
+                        e("18:02:11", Kind::Task, "سجّل الشاشة"),
+                        e(
+                            "18:02:13",
+                            Kind::Step(Outcome::Failed),
+                            "بدء تسجيل الشاشة (ما تمّت: ما لقيت مسجّل يشتغل على هالجهاز)",
+                        ),
+                    ],
+                ),
+                run(
+                    env!("CARGO_PKG_VERSION"),
+                    "2026-12-22",
+                    vec![
+                        e("21:44:29", Kind::Task, "افتح التنزيلات"),
+                        e("21:44:30", Kind::Step(Outcome::Done), "فتح: التنزيلات"),
+                        e("21:50:26", Kind::Task, "نقّص السطوع إلى 10%"),
+                        e(
+                            "21:50:27",
+                            Kind::Step(Outcome::Failed),
+                            "ضبط سطوع الشاشة: 10 (ما تمّت: هذي الشاشة ما تخلي ويندوز يغيّر سطوعها)",
+                        ),
+                        e("21:53:20", Kind::Task, "افتح ملف التقرير الشهري"),
+                        e(
+                            "21:53:22",
+                            Kind::Step(Outcome::Failed),
+                            "فتح: \"التقرير الشهري\" (ما تمّت: ما فيه برنامج أو مجلد بهذا الاسم على جهازك)",
+                        ),
+                    ],
+                ),
+            ]);
+            shot(super::lessons::window(), 0, "problems");
+            super::lessons::open_problems(Vec::new());
+            shot(super::lessons::window(), 0, "problems-empty");
+            super::lessons::close();
         }
         super::cmdlog::open();
         shot(super::cmdlog::window(), 0, "command-log");
@@ -3094,16 +3288,31 @@ pub fn lessons_on_disk() -> Vec<crate::lessons::Lesson> {
     crate::lessons::read(&read(&path), &read(&path.with_file_name("fast-phrases.json")))
 }
 
-/// `window lessons`, from the brain: "وريني دروسي".
-pub fn open_lessons() -> Result<&'static str, String> {
+/// The app's own pages the brain can open by name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Lessons = 0,
+    Settings = 1,
+    Memory = 2,
+    Problems = 3,
+}
+
+/// `window lessons|settings|memory|problems`, from the brain: "وريني دروسي",
+/// "افتح ويندو لايف".
+pub fn open_page(page: Page) -> Result<&'static str, String> {
     let Some(&main) = MAIN.get() else {
         return Err("lessons: only the Windolive app has this page".into());
     };
     // SAFETY: posting to our own window; the UI thread opens the page.
     unsafe {
-        PostMessageW(Some(HWND(main as _)), WM_LESSONS, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())?;
+        PostMessageW(Some(HWND(main as _)), WM_LESSONS, WPARAM(page as usize), LPARAM(0)).map_err(|e| e.to_string())?;
     }
-    Ok("lessons")
+    Ok(match page {
+        Page::Lessons => "lessons",
+        Page::Settings => "settings",
+        Page::Memory => "memory",
+        Page::Problems => "problems",
+    })
 }
 
 /// A yes or no question about a lesson, over its page. Enter is No.
@@ -3143,36 +3352,35 @@ pub fn run_lesson(name: String) -> bool {
     true
 }
 
-/// Open what Windolive remembers in Notepad, to read, edit or delete from it:
-/// the facts, and the phrases it was taught or learned.
-fn open_memory() {
-    let Some(path) = memory_path() else { return };
-    let phrases = path.with_file_name("fast-phrases.json");
-    if phrases.exists() {
-        in_notepad(&phrases);
-    }
-    if !path.exists() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, "{\n  \"version\": 1,\n  \"facts\": [],\n  \"ways\": []\n}\n");
-    }
-    in_notepad(&path);
+/// What went wrong lately, for the person to read.
+fn open_problems() {
+    super::lessons::open_problems(history_on_disk());
 }
 
-fn in_notepad(path: &std::path::Path) {
-    let arg = wide(&format!("\"{}\"", path.display()));
+/// The runs the record holds now (`crate::history`).
+pub fn history_on_disk() -> Vec<crate::history::Run> {
+    crate::history::read(&std::fs::read_to_string(super::cmdlog::history_path()).unwrap_or_default())
+}
+
+/// «ذاكرتي» as the files on this PC hold it now.
+pub fn mine_on_disk() -> Vec<crate::mine::Item> {
+    let Some(path) = memory_path() else { return Vec::new() };
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
+    crate::mine::read(&read(&path.with_file_name("my-memory.json")), &read(&path))
+}
+
+/// The technical file (app.log), for support: internals, in English.
+pub fn open_technical_log() {
+    let path = wide(&log_path().to_string_lossy());
     // SAFETY: strings live for the call.
     unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            w!("notepad.exe"),
-            PCWSTR(arg.as_ptr()),
-            None,
-            SW_SHOWNORMAL,
-        );
+        ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
     }
+}
+
+/// «ذاكرتي»: what the person told Windolive about their own words.
+fn open_memory() {
+    super::lessons::open_memory(mine_on_disk());
 }
 
 /// The box that asks for a job's name was closed without one.

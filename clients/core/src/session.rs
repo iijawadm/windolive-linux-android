@@ -22,6 +22,14 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
+/// The most characters of a long `type` that go out before the client looks
+/// for a stop again (about a second of typing).
+pub const TYPE_PIECE: usize = 60;
+/// A command the brain's stop dropped or cut.
+pub const STOPPED_ERROR: &str = "bad_command: stopped";
+/// The most messages kept while a command runs.
+const EARLY_MOST: usize = 256;
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "windolive-windows/0.2".
@@ -145,6 +153,11 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Commands a stop cut while they ran, for the answer to it.
+    cut: Vec<String>,
+    /// Messages read while a command ran, to look for a stop: handled next,
+    /// in the order they came.
+    early: VecDeque<String>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -208,6 +221,8 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            early: VecDeque::new(),
+            cut: Vec::new(),
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -264,6 +279,8 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        capabilities.push(CAPABILITIES[2].to_string()); // a request made while a job runs waits
+        capabilities.push(CAPABILITIES[3].to_string()); // a stop is obeyed mid-command, and answered
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -486,6 +503,11 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        if let Some(text) = self.early.pop_front() {
+            let event = BrainEvent::parse(&text)?;
+            self.handle(&event)?;
+            return Ok(Some(event));
+        }
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
@@ -593,9 +615,11 @@ impl<T: Transport> Client<T> {
                     },
                     _ => (Vec::new(), None),
                 };
-                let app = match &self.cfg.scope {
-                    CaptureScope::Private { name, .. } => Some(name.clone()),
-                    CaptureScope::FullScreen { .. } => None,
+                let (app, open) = match &self.cfg.scope {
+                    CaptureScope::Private { name, .. } => (Some(name.clone()), Vec::new()),
+                    // The whole screen is shared already; with a target app
+                    // no other app is ever named.
+                    CaptureScope::FullScreen { .. } => (None, privacy::open_for_wire(self.b.ax.open_windows())),
                 };
                 self.send(
                     ev::AX_RESULT,
@@ -605,6 +629,7 @@ impl<T: Transport> Client<T> {
                         elements,
                         frame,
                         table,
+                        open,
                     },
                 )?;
             }
@@ -618,7 +643,33 @@ impl<T: Transport> Client<T> {
             BrainEvent::LiveActivity(_)
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::TaskUpdated(_)
+            | BrainEvent::QueueUpdated(_)
             | BrainEvent::Other(_) => {}
+            BrainEvent::Stop(s) => {
+                // Nothing of the stopped job runs after this answer.
+                let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+                self.wake = None;
+                let released = self.release_input();
+                let at = self.now();
+                self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
+                    cmd_id: id.clone(),
+                    ok: false,
+                    at,
+                    error: Some(STOPPED_ERROR.into()),
+                    observed: None,
+                }));
+                let mut cut = std::mem::take(&mut self.cut);
+                cut.extend(cmd_ids);
+                self.send(
+                    ev::STOPPED,
+                    &Stopped {
+                        stop_id: s.stop_id,
+                        cmd_ids: cut,
+                        released,
+                    },
+                )?;
+                self.send_results()?;
+            }
         }
         Ok(())
     }
@@ -630,6 +681,11 @@ impl<T: Transport> Client<T> {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
             if self.poll_user()? != Decision::Ignore {
+                break;
+            }
+            // The brain's stop comes first too: it may have arrived while the
+            // command before this one ran.
+            if self.stop_arrived()? {
                 break;
             }
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
@@ -722,7 +778,13 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        let posted = match &line {
+            // Long text goes out in pieces, so a stop said meanwhile cuts it
+            // within a second instead of after the last character.
+            Line::Type { text } if text.chars().count() > TYPE_PIECE => self.type_in_pieces(c, text, &mapping, target),
+            _ => self.b.input.post(&events, self.cfg.mode, target),
+        };
+        match posted {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -744,6 +806,61 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// Has the brain's stop arrived? Reads what is waiting on the connection
+    /// without blocking and keeps it for `pump`, in order.
+    fn stop_arrived(&mut self) -> Result<bool, String> {
+        let is_stop = |text: &str| match BrainEvent::parse(text) {
+            Ok(BrainEvent::Stop(_)) => true,
+            Ok(BrainEvent::Label(l)) => matches!(l.label.as_str(), "Paused" | "Listening"),
+            _ => false,
+        };
+        if self.early.iter().any(|t| is_stop(t)) {
+            return Ok(true);
+        }
+        while self.early.len() < EARLY_MOST {
+            match self.t.recv(Duration::ZERO)? {
+                None => break,
+                Some(Incoming::Binary(_)) => {}
+                Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
+                Some(Incoming::Text(t)) => {
+                    let stop = is_stop(&t);
+                    self.early.push_back(t);
+                    if stop {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// `type` of a long text, a piece at a time, looking for a stop between
+    /// pieces. What was typed stays; the rest never goes out.
+    fn type_in_pieces(
+        &mut self,
+        c: &WireCommand,
+        text: &str,
+        mapping: &Mapping,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut via = "";
+        for (i, piece) in chars.chunks(TYPE_PIECE).enumerate() {
+            if i > 0 && self.stop_arrived()? {
+                self.cut.push(c.cmd_id.clone());
+                return Err(STOPPED_ERROR.into());
+            }
+            let events = plan::plan(
+                &Line::Type {
+                    text: piece.iter().collect(),
+                },
+                mapping,
+            )?;
+            via = self.b.input.post(&events, self.cfg.mode, target)?;
+        }
+        Ok(via)
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop

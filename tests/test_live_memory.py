@@ -130,7 +130,7 @@ def test_smart_mode_hands_every_job_to_the_operator(tmp_path):
         job = None
         clock = SessionClock()
 
-        async def start(self, text, user=False, context="", learn=None):
+        async def ask(self, text, user=False, context="", learn=None, **when):
             started.append((text, context))
             assert learn is True  # the user's spoken job may become a fast phrase
             return {"task_id": 1, "state": "running"}

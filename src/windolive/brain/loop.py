@@ -24,6 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from ..elements import open_text
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -574,6 +575,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._run_verbs: set[str] = set()  # every verb of the run, for "did it do anything?"
         self._turn_unseen: set[str] = set()  # this turn's verbs whose result nobody has seen
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
@@ -1396,6 +1398,7 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        self._run_verbs.add(cmd.verb)
         if nobody_saw(cmd):
             self._turn_unseen.add(cmd.verb)
         if self.refuses(cmd):
@@ -1813,6 +1816,8 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if told := open_text(getattr(self.elements, "open", None) or []):
+            self.feedback.append(told)  # read for this frame, so never an older list
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2100,6 +2105,13 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _asked_then_done(self) -> bool:
+        """The whole run only put a question to the user and wrote `done`."""
+        if "say" not in self._turn_verbs or not self._run_verbs <= {"say", "note", "task", "done"}:
+            return False
+        said = (self.said[-1] if self.said else "").strip()
+        return said.endswith(("?", "؟"))
+
     def _pressed_enough(self, cmd: Command) -> bool:
         """True when a key whose effect the screenshot does not show (the
         volume) or that only goes on and off (win+a, mute) was already
@@ -2296,6 +2308,17 @@ class Brain:
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _press_took(self, changes0) -> bool:
+        """Did the screen change after this turn's press of a numbered
+        control? Counted frames, as `_moved_since_mutation` does."""
+        if changes0 is None or self.cfg.dry_run:
+            return False
+        if self._last_dispatch_t is not None:
+            await self.ring.wait_change_after(
+                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+            )
+        return getattr(self.ring, "changes", changes0) != changes0
 
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame
@@ -2643,6 +2666,15 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if self._done_summary is not None and self._asked_then_done():
+                # A question to the user and `done` in one breath, with no
+                # step: nothing was done, and the voice must not say it was
+                # ("قفل تطبيق ChatGPT", 0.9.10: asked what he meant, then
+                # "قفلت لك التطبيق").
+                self._done_summary = None
+                result.status, result.summary = "asked", self.said[-1]
+                self._log("asked", turn=turn, said=self.said[-1], with_done=True)
+                break
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
@@ -2676,6 +2708,13 @@ class Brain:
                     and bool(self._turn_unseen)
                     and getattr(self.decider, "name", "") == "local"
                 )
+                if blind and self._turn_unseen == {"el_press"} and await self._press_took(changes0):
+                    # The client pressed that very control, by its number, and
+                    # the screen answered: a dialog closed, a page changed. No
+                    # model has to look again (0.9.10: the weaker model used
+                    # its extra look to reopen the program it had just closed).
+                    self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
+                    blind = False
                 if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.

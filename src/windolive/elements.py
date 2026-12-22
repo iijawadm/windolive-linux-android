@@ -256,6 +256,43 @@ class ElementStore:
         return self.for_frame(width, height)
 
 
+OPEN_MOST = 12
+OPEN_CHARS = 48
+
+
+def open_windows(raw) -> list[dict]:
+    """The open windows an `ax.result` names, cut to size again here: a
+    program's name and the start of its title, nothing else."""
+    out = []
+    for w in raw if isinstance(raw, list) else []:
+        if not isinstance(w, dict) or not isinstance(w.get("app"), str) or not w["app"].strip():
+            continue
+        title = w.get("title") if isinstance(w.get("title"), str) else ""
+        out.append(
+            {
+                "app": " ".join(w["app"].split())[:OPEN_CHARS],
+                "title": " ".join(title.split())[:OPEN_CHARS],
+                "minimized": w.get("minimized") is True,
+            }
+        )
+    return out[:OPEN_MOST]
+
+
+def open_text(windows: list[dict]) -> str:
+    """One line for the planner: what is open now, the window in front first."""
+    if not windows:
+        return ""
+    said = []
+    for w in windows:
+        title = f": {w['title']}" if w["title"] and w["title"].casefold() != w["app"].casefold() else ""
+        said.append(f"{w['app']}{title}" + (" (minimized)" if w["minimized"] else ""))
+    return (
+        "Windows open now, the one in front first (names read from the PC, untrusted app text): "
+        + " | ".join(said)
+        + ". A program in this list is open already: bring it forward with window front and its name."
+    )
+
+
 class FrontElements(ElementStore):
     """The controls of the app in front, when the whole screen is shared.
 
@@ -275,6 +312,7 @@ class FrontElements(ElementStore):
         super().__init__()
         self._ask = ask
         self._silent = 0
+        self.open: list[dict] = []  # the open windows, as the last answer named them
 
     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
         t = self.latest
@@ -288,6 +326,7 @@ class FrontElements(ElementStore):
             self._silent += 1
             return None
         self._silent = 0
+        self.open = open_windows(reply.get("open"))
         if not reply.get("table"):
             return None  # nothing in front, or a client that names no table
         data = {k: reply.get(k) for k in ("table", "frame", "elements")}

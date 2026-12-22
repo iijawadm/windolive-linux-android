@@ -17,7 +17,7 @@ Windows only: the catalogue's keys are Windows shortcuts.
 from __future__ import annotations
 
 from ..platforms import resolve_platform
-from . import buttons, choices, files, levels, named, numbers, speak, teach, undo, ways
+from . import buttons, choices, files, later, levels, mine, named, numbers, own, speak, teach, undo, ways
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
@@ -61,7 +61,7 @@ def _web_search_here(app: str | None) -> bool:
 
 
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "jobs", "key_of", "levels", "match", "named", "numbers", "plan",
+    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 

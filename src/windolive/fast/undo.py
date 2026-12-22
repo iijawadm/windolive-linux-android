@@ -8,6 +8,8 @@ app in front.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from ..commands import LEVEL_ACTIONS, parse_line, quote
 from .matcher import key_of
 
@@ -95,6 +97,71 @@ def _reverse(line: str) -> str | None:
             return None
         return f"window minimize {quote(text.partition(' profile ')[0].rpartition('/')[2])}"
     return None
+
+
+# Why a line of ours cannot be taken back, by what the user is told.
+GONE = "gone"  # deleted for good
+MADE = "made"  # it made or saved something; taking it back would delete it
+SHOWN = "shown"  # it only opened or showed something
+APPS = "apps"  # keys or text in a program: only that program can undo them
+
+
+def why_not(lines) -> str | None:
+    """Why `lines` cannot be taken back; None when `reverse` can."""
+    if reverse(lines) is not None:
+        return None
+    worst = SHOWN
+    for line in lines:
+        p = parse_line(line)
+        verb = getattr(p, "verb", "")
+        if verb == "window" and p.args["action"] == "empty_bin":
+            return GONE
+        if verb == "open" and NEW_FOLDER in str(p.args["text"]):
+            worst = MADE
+        elif verb == "window" and p.args["action"] in ("record_stop", "save_as", "copy_files"):
+            worst = MADE
+        elif verb in ("press", "type", "el_press", "el_type", "click", "double", "drag") and worst == SHOWN:
+            worst = APPS
+    return worst
+
+
+@dataclass(frozen=True)
+class Op:
+    """One thing a direct command did, with whether it can be taken back
+    and how: decided when it ran, never promised later."""
+
+    t: float
+    words: str
+    lines: tuple[str, ...]
+    back: tuple[str, ...] | None
+    why: str | None  # GONE, MADE, SHOWN, APPS when `back` is None
+
+    @property
+    def can(self) -> bool:
+        return self.back is not None
+
+
+def op(t: float, words: str, lines) -> Op:
+    lines = tuple(lines)
+    return Op(t, words, lines, reverse(lines), why_not(lines))
+
+
+def cannot(o: Op, arabic: bool) -> str:
+    """What to say for an operation that cannot be taken back."""
+    what = " ".join(o.words.split())[:80]
+    ar = {
+        GONE: f"آخر شي سويته «{what}»، وهذا ما يرجع: اللي انحذف راح.",
+        MADE: f"آخر شي سويته «{what}». التراجع عنه يعني أحذف اللي انحفظ، وأنا ما أحذف من عندي، فاحذفه أنت لو ما تبيه.",
+        SHOWN: f"آخر شي سويته «{what}»، وما فيه شي أرجّعه: هو بس فتح أو عرض. سكّره لو ما تبيه.",
+    }
+    en = {
+        GONE: f"The last thing I did was “{what}”, and that cannot be taken back: what was deleted is gone.",
+        MADE: f"The last thing I did was “{what}”. Taking it back means deleting what was saved, and I do not "
+        "delete on my own, so delete it yourself if you do not want it.",
+        SHOWN: f"The last thing I did was “{what}”, and there is nothing to take back: it only opened or showed "
+        "something. Close it if you do not want it.",
+    }
+    return (ar if arabic else en)[o.why or SHOWN]
 
 
 def reverse(lines) -> tuple[str, ...] | None:

@@ -381,9 +381,80 @@ pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope
     }
 }
 
+/// Words in a window's title or program name that keep it out of the list
+/// the planner is told: private browsing, and programs that hold passwords.
+const NEVER_NAMED: [&str; 19] = [
+    "inprivate",
+    "incognito",
+    "private browsing",
+    "private window",
+    "تصفح خاص",
+    "التصفح المتخفي",
+    "نافذة خاصة",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "nordpass",
+    "proton pass",
+    "roboform",
+    "enpass",
+    "password",
+    "كلمة السر",
+    "كلمة المرور",
+];
+pub const OPEN_MOST: usize = 12;
+pub const OPEN_CHARS: usize = 48;
+
+/// What of the open windows may be told to the planner: at most
+/// [`OPEN_MOST`], each a program's name and the start of its title, and
+/// never a private browser window or a password manager.
+pub fn open_for_wire(windows: Vec<(String, String, bool)>) -> Vec<crate::protocol::OpenWindow> {
+    let short = |s: &str| {
+        let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.chars().take(OPEN_CHARS).collect::<String>()
+    };
+    windows
+        .into_iter()
+        .filter(|(app, title, _)| {
+            let both = format!("{} {}", app.to_lowercase(), title.to_lowercase());
+            !app.trim().is_empty() && !NEVER_NAMED.iter().any(|w| both.contains(w))
+        })
+        .take(OPEN_MOST)
+        .map(|(app, title, minimized)| crate::protocol::OpenWindow {
+            app: short(&app),
+            title: short(&title),
+            minimized,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_windows_are_named_shortly_and_private_ones_never() {
+        let w = |app: &str, title: &str| (app.to_string(), title.to_string(), false);
+        let long = "x".repeat(200);
+        let told = open_for_wire(vec![
+            w("Notepad", "notes.txt"),
+            w("Chrome", "Bank login - InPrivate"),
+            w("Edge", "New tab - Incognito"),
+            w("Firefox", "صفحة — تصفح خاص"),
+            w("KeePassXC", "vault.kdbx"),
+            w("Bitwarden", "Bitwarden"),
+            w("Chrome", "Change your password"),
+            w("", "nameless"),
+            w("Word", &long),
+        ]);
+        let named: Vec<&str> = told.iter().map(|o| o.app.as_str()).collect();
+        assert_eq!(named, ["Notepad", "Word"]);
+        assert_eq!(told[1].title.chars().count(), OPEN_CHARS);
+        let many: Vec<_> = (0..40).map(|i| w("App", &format!("w{i}"))).collect();
+        assert_eq!(open_for_wire(many).len(), OPEN_MOST);
+    }
 
     const APP: TargetBinding = TargetBinding {
         pid: 42,
