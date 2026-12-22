@@ -455,6 +455,8 @@ class Session(QueueSession, FastSession):
         # that ran (brain clock, phrase key) so "لا، غلط" right after it
         # blocks that phrase, and planner tasks whose request may be learned.
         self._fast_phrases = None
+        self._fast_mine = None  # «ذاكرتي» (fast/mine.py)
+        self.mine_hint = None  # what the user's own words mean, for the planner of this request
         self.last_fast = None
         self.fast_learn: dict[int, str] = {}
         self.fast_runs: dict[int, FastRun] = {}
@@ -1244,6 +1246,9 @@ class Session(QueueSession, FastSession):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide and (hint := self.mine_hint_once()):
+            b.hints.append(hint)
+            b.private_hints.append(hint)
         if planning and not guide and (hint := self.question_hint()):
             b.hints.append(hint)
             b.private_hints.append(hint)

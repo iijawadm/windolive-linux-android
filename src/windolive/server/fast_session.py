@@ -233,6 +233,8 @@ class FastSession:
             return self.start_reply(text, kept, user=user)
         if (told := self._fast_learned(text)) is not None:
             return self.start_reply(text, told, user=user)
+        if (mine := fast.mine.told(text)) is not None:
+            return self.start_reply(text, self._mine_keep(text, mine), user=user)
         if taught := fast.teach.parse(text):
             return self._teach(text, *taught, user=user)
         if fast.teach.looks(text) and not any(c in text for c in "?؟"):
@@ -247,6 +249,66 @@ class FastSession:
                 "Or say: teach mode, and do it once in front of me.",
                 user=user,
             )
+        # «ذاكرتي»: the person's own words are read as what they said they
+        # mean, before the built-in catalogue is asked (fast/mine.py). A
+        # lesson with exactly these words is theirs too, and more exact.
+        mine = self.fast_mine()
+        meant, used = mine.apply(text)
+        if used and phrases.meaning(fast.key_of(text)) is None and not self._names_a_way(text):
+            started = self._fast_rest(meant, said, app, mode, decider, user, False, phrases)
+            if started is None:
+                # Not one direct command with their meaning either: the model
+                # plans it as it was said, and is told what they mean.
+                self.mine_hint = mine.hint(text)
+                log("fast command: none (the user's own word; the planner is told its meaning)")
+            else:
+                self._fast_write(mine.used, used)
+            return started
+        return self._fast_rest(text, said, app, mode, decider, user, learn, phrases)
+
+    def fast_mine(self):
+        """«ذاكرتي» of this user: on disk only while Memory is on."""
+        on = bool(getattr(self.cfg, "memory", False) and getattr(self.cfg, "data_dir", ""))
+        if self._fast_mine is None or (self._fast_mine.path is not None) != on:
+            self._fast_mine = fast.mine.Mine.in_data_dir(self.cfg.data_dir if on else None)
+        return self._fast_mine
+
+    def _mine_keep(self, text, entry):
+        """The reply to "لما أقول X أقصد Y": kept, or why not, in words."""
+        ar = arabic(text)
+        mine = self.fast_mine()
+        why = mine.add(entry)
+        if why == fast.mine.TAKEN:
+            why = mine.edit(entry, entry)  # said again with a new meaning: the new one
+        said = entry.get("say") or fast.mine.KINDS[entry["what"]][0]
+        if not why:
+            return (
+                f"حفظتها في ذاكرتي: لما تقول «{said}» تقصد «{entry['mean']}»."
+                if ar
+                else f"Kept in My memory: “{said}” means “{entry['mean']}”."
+            )
+        if why == fast.mine.RESERVED:
+            return (
+                f"«{said}» كلمة لها أمرها، ما أقدر أغيّر معناها."
+                if ar
+                else f"“{said}” is a command of its own; I cannot change what it means."
+            )
+        if why == fast.mine.FULL:
+            return "ذاكرتي امتلت. احذف شي منها أول." if ar else "My memory is full. Delete something from it first."
+        return (
+            "ما حفظت شي. قلها كذا: لما أقول الشغل أقصد مجلد المشاريع."
+            if ar
+            else "Nothing was kept. Say it like: when I say work I mean the Projects folder."
+        )
+
+    def mine_hint_once(self):
+        """For the planner: what the user's own words in this request mean."""
+        hint, self.mine_hint = self.mine_hint, None
+        return hint
+
+    def _fast_rest(self, text, said, app, mode, decider, user, learn, phrases):
+        """`text` (the request, with the user's own words already read as
+        what they mean) as a direct command, or None."""
         if (name := fast.teach.watch(text)) is not None:
             ar = arabic(text)
             plan = fast.Plan(
@@ -629,6 +691,14 @@ class FastSession:
             return None
         self.way_left = None
         return fast.Plan(tuple(way["steps"]), way["name"], kind="way", id="way")
+
+    def _names_a_way(self, text):
+        """Is `text` the name of a job the user showed? Changes nothing."""
+        if not self.cfg.memory or not getattr(self.cfg, "data_dir", ""):
+            return False
+        from ..live.memory import Memory
+
+        return fast.ways.named(text, Memory.in_data_dir(self.cfg.data_dir).load()["ways"]) is not None
 
     async def run_way(self, b, name, steps, ar):
         """Do the steps in order; each control is looked up by its name just
