@@ -71,7 +71,9 @@ fn picked() -> Result<Vec<PathBuf>, String> {
     match shell::with_shell_for(LOOK, || Ok(selected().map(|s| (s.paths, s.shown)))) {
         None => Err("files_look: File Explorer did not answer in time".into()),
         Some(Err(e)) => Err(format!("files_look: the folder in front could not be read ({e})")),
-        Some(Ok((paths, shown))) if paths.is_empty() => Err(format!(
+        // Explorer goes on listing a file for a moment after it was moved away:
+        // one that is gone is not selected.
+        Some(Ok((paths, shown))) if !paths.iter().any(|p| p.exists()) => Err(format!(
             "files_none: no file is selected in the folder in front ({} in it)",
             shown
         )),
