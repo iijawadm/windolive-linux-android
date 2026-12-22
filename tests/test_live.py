@@ -1090,7 +1090,9 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
                 # Dispatch through Live so the stop call itself is in the set of active tools.
                 await s.live._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
                 await asyncio.gather(*s.live.tasks, return_exceptions=True)
-                assert s.live.backend.results == [("task", {"ok": True})], s.live.backend.results
+                [(tool, told)] = s.live.backend.results
+                # The voice model must not call the stopped job done.
+                assert tool == "task" and told["ok"] and "NOT finished" in told["note"], told
                 assert s.job.cancelled() and not s.pending and not s.stopping
                 assert (await s.call("task_status", id=task["task_id"]))["state"] == "stopped"
 

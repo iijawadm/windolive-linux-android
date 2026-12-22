@@ -117,6 +117,7 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 
 class GeminiInteractionsBackend:
+    comes_back = True  # a dropped conversation is started again
     max_fps = 1.0
     audio_rate = IN_RATE
     prefers_crops = False  # frames are a video stream: keep them whole

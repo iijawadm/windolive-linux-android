@@ -30,6 +30,7 @@ from ..audio.utterance import is_stop
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .memory import Memory, MemoryError_
@@ -366,7 +367,16 @@ PREVIEW_NOTE = (
 
 
 QUICK_RESULT_S = 1.0  # a fast command's answer is waited for this long
+SAME_WORDS_S = 60.0  # the same job again without the user speaking in between is a slip
+SAME_WORDS_BLIND_S = 10.0  # ... for a voice model that does not tell when the user speaks
+SAME_BREATH_S = 2.5  # nobody says a request, hears it done and says it again this fast
 QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
+
+
+NOT_DONE_NOTE = (
+    " [This job did NOT finish. Say in a few words what did not work and why, as written here. Never say it was done.]"
+)
+ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
 
 
 def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
@@ -376,6 +386,8 @@ def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
     desktop" while nothing happened (0.9.4 test log)."""
     head = f"[Windolive note] Delegated task #{task_id} ended ({state}): "
     tail = PREVIEW_NOTE if mode == "dry-run" else ""
+    if state == "stopped":
+        tail = NOT_DONE_NOTE + tail
     return head + note[: max(0, 600 - len(head))] + tail
 
 
@@ -453,6 +465,7 @@ class LiveAgent:
         # `learn` saves when the model names no steps. Cleared after a save.
         self.worked: list[str] = []
         self.request = ""  # the user's last finished request, the name a way is saved under
+        self.last_delegate: tuple | None = None  # (words, time, task id) of the last delegated job
         self.ran_since_user: list[str] = []  # typed text and opened things since the user last spoke
         self.backend = backend
         self.resolver = resolver
@@ -764,6 +777,7 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            print(f"Live: {redact(ev.text)[:300]}", file=sys.stderr, flush=True)  # why, in the app's log
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -1109,6 +1123,8 @@ class LiveAgent:
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            if (again := self._same_delegate(text)) is not None:
+                return again
             broken = getattr(self, "model_broken", None)
             if broken and self.s.clock.now() - broken[0] < (broken[2] if len(broken) > 2 else MODEL_BROKEN_S):
                 return {"ok": False, "error": f"not started: {broken[1]}"}
@@ -1132,6 +1148,7 @@ class LiveAgent:
                 t = await s.start(text, user=False, context=context, learn=True)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            self.last_delegate = (_norm_step(text), s.clock.now(), t["task_id"])
             if (quick := await self._quick_result(t["task_id"])) is not None:
                 return quick
             job = s.job
@@ -1151,13 +1168,53 @@ class LiveAgent:
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
         if op == "stop":
+            running = bool(getattr(s, "current", None))
+            self.last_delegate = None  # the same words after a stop are a new request
             await s.stop()
-            return {"ok": True}
+            if not running:
+                return {"ok": True, "note": "Nothing was running. Say only that."}
+            return {
+                "ok": True,
+                "note": "Stopped. The job was NOT finished, and a step that was waiting for the user's yes did not "
+                "happen. Say only that you stopped; never say that anything was done or closed.",
+            }
         if op == "wrong":
             # The last fast command (src/windolive/fast) was the wrong thing:
             # that request goes to the planner from now on.
+            self.last_delegate = None  # what comes next may be the same words, meant another way
             return {"ok": True, "corrected": s.fast_wrong()}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+
+    def _same_delegate(self, text: str) -> dict | None:
+        """The voice model sometimes sends one spoken request two or three
+        times, about a second apart: "minimize it" then minimized two
+        windows. The copy gets the first one's answer. A user who says it
+        again is heard speaking in between, and is always obeyed."""
+        last, s = getattr(self, "last_delegate", None), self.s
+        if last is None or last[0] != _norm_step(text):
+            return None
+        ago = s.clock.now() - last[1]
+        starts = [t for t, active in self.metrics.speech_events if active]
+        limit = SAME_WORDS_S if starts else SAME_WORDS_BLIND_S
+        spoke = bool(starts) and starts[-1] > last[1]
+        if not 0 <= ago <= limit or (spoke and ago > SAME_BREATH_S):
+            return None
+        self.trace.append({"t": round(s.clock.now(), 3), "same_delegate": True})
+        if s.current == last[2]:
+            return {
+                "ok": True,
+                "task_id": last[2],
+                "state": "active",
+                "note": "already working on it; wait for the note",
+            }
+        state, note = self._outcome(last[2])
+        note = delegate_note(last[2], state, note, getattr(s, "mode", "dry-run"))
+        return {
+            "ok": True,
+            "task_id": last[2],
+            "state": state,
+            "note": note + (ONCE_NOTE if state != "stopped" else ""),
+        }
 
     async def _quick_result(self, task_id: int) -> dict | None:
         """A fast command is over before the model says a word: its result is
@@ -1206,6 +1263,8 @@ class LiveAgent:
             # again (ten tries in a row in one user's log). Say why instead.
             self.model_broken = (self.s.clock.now(), hint, trouble_block_s(note))
             note = f"{note[:200]} -> {hint}"
+        if left := getattr(self.s, "not_done", {}).get(task_id):
+            note = f"{note[:300]} [Steps that did NOT happen: {', '.join(left)}. Say so.]"
         if task_id in self.s.asked:
             note = (
                 f"{note[:400]} [Nothing more happened yet: ask the user exactly this now, then delegate their "

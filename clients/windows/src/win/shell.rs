@@ -12,16 +12,18 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView2, IShellBrowser, IShellDispatch, IShellWindows, IWebBrowser2, SID_STopLevelBrowser, SORT_ASCENDING,
-    SORT_DESCENDING, SORTCOLUMN, Shell, ShellWindows,
+    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellWindows, IWebBrowser2,
+    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, Shell, ShellWindows,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
-use windows::core::{Interface, w};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
+use windows::core::{HSTRING, Interface, w};
 
 use crate::launch::WindowAction;
+use crate::winlist::FOLDER_CLASSES;
 
 const WAIT: Duration = Duration::from_secs(3);
 
@@ -102,26 +104,77 @@ pub fn sort(hwnd: isize, action: WindowAction) -> bool {
     .unwrap_or(false)
 }
 
+/// Show `path` selected in a File Explorer window of its folder.
+pub fn reveal(path: &std::path::Path) -> bool {
+    let path = HSTRING::from(path.as_os_str());
+    with_shell(move || {
+        // SAFETY: the list is made from a NUL-ended path and freed once.
+        unsafe {
+            let item = ILCreateFromPathW(&path);
+            if item.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let shown = SHOpenFolderAndSelectItems(item, None, 0);
+            ILFree(Some(item));
+            shown
+        }
+    })
+    .is_some()
+}
+
+/// Is File Explorer or the desktop in front, so keys act on the user's files?
+pub fn files_in_front() -> bool {
+    // SAFETY: plain reads of the window in front.
+    let class = unsafe {
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(GetForegroundWindow(), &mut name).max(0) as usize;
+        String::from_utf16_lossy(&name[..n])
+    };
+    FOLDER_CLASSES.contains(&class.as_str()) || ["Progman", "WorkerW"].contains(&class.as_str())
+}
+
 /// The names on the taskbar's buttons (pinned and running apps), read from
 /// its UI Automation tree: what "the one on the taskbar" can mean.
 pub fn taskbar() -> Vec<String> {
+    let mut names = Vec::new();
+    for (name, _) in taskbar_buttons() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The taskbar's buttons, each with where it is on the screen.
+pub fn taskbar_buttons() -> Vec<(String, crate::cue::Area)> {
     with_shell(|| {
-        let mut names = Vec::new();
+        let mut buttons_seen = Vec::new();
         // SAFETY: read-only UI Automation calls on the taskbar's window.
         unsafe {
             let bar = FindWindowW(w!("Shell_TrayWnd"), None)?;
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let buttons =
                 uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0))?;
-            let found = uia.ElementFromHandle(bar)?.FindAll(TreeScope_Descendants, &buttons)?;
+            // Read in one call: asking for each button apart is slow.
+            let read = uia.CreateCacheRequest()?;
+            read.AddProperty(UIA_NamePropertyId)?;
+            read.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            let found = uia
+                .ElementFromHandle(bar)?
+                .FindAllBuildCache(TreeScope_Descendants, &buttons, &read)?;
             for i in 0..found.Length()?.min(60) {
-                let name = found.GetElement(i)?.CurrentName()?.to_string();
-                if !name.trim().is_empty() && !names.contains(&name) {
-                    names.push(name);
+                let (name, r) = (
+                    found.GetElement(i)?.CachedName()?,
+                    found.GetElement(i)?.CachedBoundingRectangle()?,
+                );
+                let name = name.to_string();
+                if !name.trim().is_empty() {
+                    let at = [r.left, r.top, r.right - r.left, r.bottom - r.top];
+                    buttons_seen.push((name, at));
                 }
             }
         }
-        Ok(names)
+        Ok(buttons_seen)
     })
     .unwrap_or_default()
 }
