@@ -8,7 +8,7 @@ app in front.
 
 from __future__ import annotations
 
-from ..commands import parse_line, quote
+from ..commands import LEVEL_ACTIONS, parse_line, quote
 from .matcher import key_of
 
 BARE_S = 15.0  # a bare "تراجع" is about our command only this soon after it
@@ -33,7 +33,6 @@ _WINDOW = {"minimize": "front", "maximize": "restore", "left": "restore", "right
 _PRESS = {
     ("volumeup",): "volumedown",
     ("volumedown",): "volumeup",
-    ("mute",): "mute",
     ("playpause",): "playpause",
     ("nexttrack",): "prevtrack",
     ("cmd", "d"): "cmd+d",  # show the desktop, and back
@@ -70,6 +69,14 @@ def _reverse(line: str) -> str | None:
         name, action = str(p.args["text"]), p.args["action"]
         if action == "desktop":
             return "window restore_all"
+        if action == "move_files":
+            return "window undo_files"  # asked about first (safety/gate.py)
+        if action == "record_start":
+            return "window record_stop"
+        if action in LEVEL_ACTIONS:
+            return f'window {action} "back"'  # the client knows where it was
+        if action in ("mute", "unmute"):
+            return "window unmute" if action == "mute" else "window mute"
         if action in ("brighter", "dimmer"):
             return "window dimmer" if action == "brighter" else "window brighter"
         if action == "close":

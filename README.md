@@ -165,7 +165,7 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 | **Brain** (`src/windolive`) | Python | Planner, decision model, safety gate, tasks, speech-to-text, MCP server |
 | **Client** (`clients/windows`) | Rust | Screen capture, UI Automation tree, input, Esc-twice hooks, consent |
 
-**Fast commands.** The jobs most people ask for (show the desktop, volume up or down, mute, a screenshot, open YouTube, WhatsApp, Settings or Downloads, search Google or YouTube, close or switch a window, copy and paste...) run at once, with no model call: the brain recognizes them on your PC in Arabic (Saudi, Gulf, Egyptian, Levantine, standard) and English, from a built-in phrase set (`src/windolive/fast`). A request that is not clearly one of them (two jobs, a question, a "don't", an app it does not know, a phrase two commands fit) goes to the planner as before. They run through the same safety gate and mode as any other step. With Memory on, a request the planner did with only open-and-shortcut steps becomes fast next time, and saying "لا، غلط" / "no, that's wrong" right after a fast command sends that request to the planner from then on. Check a phrase with `windolive fast test "ورني سطح المكتب"`; `windolive fast list` and `windolive fast forget` show and clear what it learned.
+**Fast commands.** The jobs most people ask for (show the desktop, volume up or down or to an exact level ("خلي الصوت 50"), mute, a screenshot, open YouTube, WhatsApp, Settings or Downloads, search Google or YouTube, close or switch a window, copy and paste...) run at once, with no model call: the brain recognizes them on your PC in Arabic (Saudi, Gulf, Egyptian, Levantine, standard) and English, from a built-in phrase set (`src/windolive/fast`). A request that is not clearly one of them (two jobs, a question, a "don't", an app it does not know, a phrase two commands fit) goes to the planner as before. They run through the same safety gate and mode as any other step. With Memory on, a request the planner did with only open-and-shortcut steps becomes fast next time, and saying "لا، غلط" / "no, that's wrong" right after a fast command sends that request to the planner from then on. Check a phrase with `windolive fast test "ورني سطح المكتب"`; `windolive fast list` and `windolive fast forget` show and clear what it learned.
 
 **It does what you said, by name.**
 
@@ -173,6 +173,7 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 - **Several jobs in one sentence** ("ارفع الصوت وافتح التنزيلات ورتبها بالتاريخ") run in order, and **"صغّرها" / "minimize it"** is about the window of the last command, also in your next request.
 - **When several things fit, it asks.** "Open the browser" with several Chrome profiles asks which one, by their names. Answer "دايم الشغل" / "always Work" and it stops asking; "اسألني عن البروفايل كل مرة" brings the question back.
 - **Teach it in one sentence:** "إذا قلت الشغل افتح كروم وجيميل" / "when I say work open Chrome and Gmail".
+- **Files, the Recycle Bin and recording** are done by Windows itself: "ضع الملف على سطح المكتب" moves the selected file and checks that it arrived (never replacing another), "فرغ سلة المحذوفات" asks once, "سجل الشاشة" and "وقف التسجيل" record the screen.
 - **"تراجع" / "undo"** right after a command takes it back where Windows can.
 - **"ورني الأرقام" / "show numbers"** puts a number on every button of the app in front; "اضغط 5" / "press 5" presses that one. The button is read again first, and Send or Delete still asks.
 - **"وين أضغط؟" / "where do I click?"** is answered on the screen: a circle, an arrow or a box drawn over the place, for you to click. Nothing is clicked for you, and the drawing never gets in the way of the mouse.
@@ -207,7 +208,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 press #N            type #N "text"      focus #N             (UI Automation element N)
 open "Notepad"      say "short reply"   done "summary"
-window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer
+window minimize "Downloads"   (maximize, restore, close, front, left, right, sort_date...)   window desktop   window brighter   window dimmer   window move_files "Desktop"   window empty_bin   window record_start
 point X Y ["label"] circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H   (Guide mode)
 ```
 
@@ -282,6 +283,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Speech-to-text on your own PC for push to talk (Whisper, when your key has no speech of its own)
 - [x] Commands by name: installed apps, windows, follow-ups, several jobs at once, asking when several things fit, and an accuracy figure for every version (0.9.7)
 - [x] Says which part of a request did not happen and why, points at what it is about to change, and comes back by itself when the live connection drops (0.9.8)
+- [x] Sets the volume and a laptop's brightness to the exact level you say, and reads it back (0.9.9)
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens

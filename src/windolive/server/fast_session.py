@@ -21,6 +21,7 @@ from ..elements import ElementStore, parse_table
 from ..fast.text import is_arabic
 from ..platforms import resolve_platform
 
+PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
 NOT_THERE = ("open_not_found", "window_not_found")
@@ -81,7 +82,15 @@ class FastSession:
             return None
         marks = {
             k: getattr(self, k)
-            for k in ("last_fast", "fast_done", "fast_target", "open_question", "switch_told", "numbered")
+            for k in (
+                "last_fast",
+                "fast_done",
+                "fast_target",
+                "open_question",
+                "switch_told",
+                "numbered",
+                "last_picture",
+            )
         }
         phrases = self._fast_phrases
         return {
@@ -131,6 +140,11 @@ class FastSession:
         if self.fast_target is None or not 0 <= self.clock.now() - self.fast_target[0] <= TARGET_S:
             return None
         return self.fast_target[1]
+
+    def has_picture(self) -> bool:
+        """Is the last screenshot recent enough to be "the picture"?"""
+        up = self.last_picture
+        return up is not None and 0 <= self.clock.now() - up[0] <= PICTURE_S
 
     def note_target(self, target: fast.Target | None) -> None:
         self.fast_target = (self.clock.now(), target) if target is not None else None
@@ -185,6 +199,9 @@ class FastSession:
                 user=user,
             )
         plan, why = fast.plan(text, platform=self.platform, phrases=phrases, front_app=app, last=self.fast_last())
+        done = self.fast_done
+        if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):
+            plan = fast.again(text, fast.levels.about(done[1])) or plan
         if plan is None:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app

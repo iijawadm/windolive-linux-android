@@ -31,6 +31,7 @@ use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::launch::WindowAction;
 use crate::winlist;
+use windolive_client_core::lines::Level;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
@@ -382,8 +383,24 @@ impl Input for WinInput {
         if action == WindowAction::UndoFiles {
             return self.undo_files();
         }
-        if let WindowAction::Brighter | WindowAction::Dimmer = action {
-            return super::brightness::change(action == WindowAction::Brighter);
+        match action {
+            WindowAction::MoveFiles | WindowAction::CopyFiles => {
+                return super::files::send(name, action == WindowAction::CopyFiles);
+            }
+            WindowAction::EmptyBin => return super::files::empty_bin(),
+            WindowAction::RecordStart | WindowAction::RecordStop => {
+                return super::record::switch(action == WindowAction::RecordStart, || self.record_keys());
+            }
+            _ => {}
+        }
+        if action.of_the_pc() {
+            let level = || Level::parse(name).ok_or("bad_command: not a level");
+            return match action {
+                WindowAction::Volume => super::sound::set(level()?),
+                WindowAction::Mute | WindowAction::Unmute => super::sound::mute(action == WindowAction::Mute),
+                WindowAction::Brightness => super::brightness::set(level()?),
+                _ => super::brightness::change(action == WindowAction::Brighter),
+            };
         }
         super::window::run(action, name)
     }
@@ -422,6 +439,14 @@ impl Input for WinInput {
 }
 
 impl WinInput {
+    /// Win+Alt+R, once.
+    fn record_keys(&mut self) -> Result<&'static str, String> {
+        let keys = ["cmd", "option", "r"].map(String::from);
+        let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.clone() });
+        let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.clone() });
+        self.drive(&down.chain(up).collect::<Vec<_>>(), None)
+    }
+
     /// Ctrl+Z in File Explorer, once the user said yes to it: their answer
     /// may have left it a moment before it is in front again.
     fn undo_files(&mut self) -> Result<&'static str, String> {

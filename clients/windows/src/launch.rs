@@ -784,6 +784,18 @@ pub enum WindowAction {
     /// The screen, not a window: its brightness.
     Brighter,
     Dimmer,
+    Brightness,
+    /// The sound of the whole PC.
+    Volume,
+    Mute,
+    Unmute,
+    /// The selected files, to one of the user's folders.
+    MoveFiles,
+    CopyFiles,
+    EmptyBin,
+    /// The screen, as a video.
+    RecordStart,
+    RecordStop,
 }
 
 impl WindowAction {
@@ -805,8 +817,23 @@ impl WindowAction {
             "undo_files" => WindowAction::UndoFiles,
             "brighter" => WindowAction::Brighter,
             "dimmer" => WindowAction::Dimmer,
+            "brightness" => WindowAction::Brightness,
+            "volume" => WindowAction::Volume,
+            "mute" => WindowAction::Mute,
+            "unmute" => WindowAction::Unmute,
+            "move_files" => WindowAction::MoveFiles,
+            "copy_files" => WindowAction::CopyFiles,
+            "empty_bin" => WindowAction::EmptyBin,
+            "record_start" => WindowAction::RecordStart,
+            "record_stop" => WindowAction::RecordStop,
             _ => return None,
         })
+    }
+
+    /// The PC's own sound or screen: no window is touched.
+    pub fn of_the_pc(self) -> bool {
+        use WindowAction::*;
+        matches!(self, Brighter | Dimmer | Brightness | Volume | Mute | Unmute)
     }
 
     pub fn sorts(self) -> bool {

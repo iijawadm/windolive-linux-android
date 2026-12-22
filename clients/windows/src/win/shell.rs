@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IServiceProvider,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    IServiceProvider,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -16,8 +17,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellWindows, IWebBrowser2,
-    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, Shell, ShellWindows,
+    IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows, IWebBrowser2,
+    SHOpenFolderAndSelectItems, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SVGIO_ALLVIEW, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    Shell, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow, IsWindowVisible};
 use windows::core::{HSTRING, Interface, w};
@@ -29,16 +32,22 @@ const WAIT: Duration = Duration::from_secs(3);
 /// How long sorting a folder may take: Explorer is slow right after it opens one.
 const SORT_WAIT: Duration = Duration::from_secs(8);
 const SORT_RETRY: Duration = Duration::from_secs(2);
+/// How long a folder that opens may take to show the item to select in it.
+const SELECT_FOR: Duration = Duration::from_millis(2500);
+/// A folder with more than this is not searched to the end.
+const SELECT_AMONG: i32 = 2000;
 const SORT_AGAIN: Duration = Duration::from_millis(100);
 
 /// Run `job` on its own thread with a COM apartment; None when it takes too
 /// long (it goes on alone and its answer is dropped).
-fn with_shell<T: Send + 'static>(job: impl FnOnce() -> windows::core::Result<T> + Send + 'static) -> Option<T> {
+pub(super) fn with_shell<T: Send + 'static>(
+    job: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
+) -> Option<T> {
     with_shell_for(WAIT, job)
 }
 
 /// The same with its own limit, for a job a busy Explorer answers late.
-fn with_shell_for<T: Send + 'static>(
+pub(super) fn with_shell_for<T: Send + 'static>(
     wait: Duration,
     job: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
 ) -> Option<T> {
@@ -102,6 +111,20 @@ pub fn sort(hwnd: isize, action: WindowAction) -> bool {
 }
 
 fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
+    let Some(view) = folder_view(hwnd)? else {
+        return Ok(false);
+    };
+    // SAFETY: a live view.
+    unsafe {
+        view.SetSortColumns(&[by])?;
+        let mut now = [SORTCOLUMN::default()];
+        view.GetSortColumns(&mut now)?;
+        Ok(now[0] == by)
+    }
+}
+
+/// The folder shown in the File Explorer window `hwnd`.
+fn folder_view(hwnd: isize) -> windows::core::Result<Option<IFolderView2>> {
     // SAFETY: documented shell interfaces; every one is released when dropped.
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
@@ -121,11 +144,64 @@ fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
             if !IsWindowVisible(view.GetWindow()?).as_bool() {
                 continue;
             }
-            let view: IFolderView2 = view.cast()?;
-            view.SetSortColumns(&[by])?;
-            let mut now = [SORTCOLUMN::default()];
-            view.GetSortColumns(&mut now)?;
-            return Ok(now[0] == by);
+            return view.cast().map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// The folder a person means by "this file": the desktop when it is in front,
+/// else the topmost open folder, else the desktop.
+pub(super) fn front_folder() -> windows::core::Result<IFolderView2> {
+    let folder = super::window::list()
+        .into_iter()
+        .find(|(_, w)| w.folder && !w.minimized)
+        .map(|(h, _)| h);
+    if let Some(h) = folder.filter(|_| !desktop_in_front())
+        && let Some(view) = folder_view(h)?
+    {
+        return Ok(view);
+    }
+    // SAFETY: documented shell interfaces; every one is released when dropped.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let (none, mut hwnd) = (VARIANT::default(), 0);
+        let desktop = windows.FindWindowSW(&none, &none, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let top: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        top.QueryActiveShellView()?.cast()
+    }
+}
+
+/// Select `path` in the folder in front, once that folder shows it. Windows
+/// opens the folder but does not always select the item (seen on Windows
+/// Server 2025), and "move it" right after needs the selection.
+fn select(path: &std::path::Path) -> windows::core::Result<bool> {
+    let long = |p: &std::path::Path| std::fs::canonicalize(p).ok(); // RUNNER~1 and its long name are one folder
+    let want = long(path);
+    let until = Instant::now() + SELECT_FOR;
+    while want.is_some() && Instant::now() < until {
+        std::thread::sleep(SORT_AGAIN);
+        // The window may still be opening: look again until it is there.
+        let Ok(view) = front_folder() else { continue };
+        // SAFETY: a live view of this thread; each name is copied, then freed once.
+        unsafe {
+            for i in 0..view.ItemCount(SVGIO_ALLVIEW).unwrap_or(0).min(SELECT_AMONG) {
+                let Ok(name) = view
+                    .GetItem::<IShellItem>(i)
+                    .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
+                else {
+                    continue;
+                };
+                let shown = std::path::PathBuf::from(name.to_hstring().to_os_string());
+                CoTaskMemFree(Some(name.0 as _));
+                if shown.file_name() == path.file_name() && long(&shown) == want {
+                    let how = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0;
+                    view.SelectItem(i, how as u32)?;
+                    return Ok(true);
+                }
+            }
         }
     }
     Ok(false)
@@ -133,6 +209,15 @@ fn sort_now(hwnd: isize, by: SORTCOLUMN) -> windows::core::Result<bool> {
 
 /// Show `path` selected in a File Explorer window of its folder.
 pub fn reveal(path: &std::path::Path) -> bool {
+    let item = path.to_path_buf();
+    let opened = open_at(path);
+    if opened {
+        let _ = with_shell(move || select(&item));
+    }
+    opened
+}
+
+fn open_at(path: &std::path::Path) -> bool {
     let path = HSTRING::from(path.as_os_str());
     with_shell(move || {
         // SAFETY: the list is made from a NUL-ended path and freed once.
@@ -149,15 +234,23 @@ pub fn reveal(path: &std::path::Path) -> bool {
     .is_some()
 }
 
-/// Is File Explorer or the desktop in front, so keys act on the user's files?
-pub fn files_in_front() -> bool {
+/// The kind of window in front.
+pub fn front_class() -> String {
     // SAFETY: plain reads of the window in front.
-    let class = unsafe {
+    unsafe {
         let mut name = [0u16; 64];
         let n = GetClassNameW(GetForegroundWindow(), &mut name).max(0) as usize;
         String::from_utf16_lossy(&name[..n])
-    };
-    FOLDER_CLASSES.contains(&class.as_str()) || ["Progman", "WorkerW"].contains(&class.as_str())
+    }
+}
+
+fn desktop_in_front() -> bool {
+    ["Progman", "WorkerW"].contains(&front_class().as_str())
+}
+
+/// Is File Explorer or the desktop in front, so keys act on the user's files?
+pub fn files_in_front() -> bool {
+    FOLDER_CLASSES.contains(&front_class().as_str()) || desktop_in_front()
 }
 
 /// The names on the taskbar's buttons (pinned and running apps), read from

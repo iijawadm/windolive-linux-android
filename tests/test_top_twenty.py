@@ -46,7 +46,7 @@ TOP_TWENTY = {
     "make the window big": (["window maximize"], ["كبر النافذة", "كبر الشباك", "maximize this window"]),
     "volume up": (["press volumeup"] * 5, ["ارفع الصوت", "علي الصوت", "زود الصوت", "volume up"]),
     "volume down": (["press volumedown"] * 5, ["وطي الصوت", "نزل الصوت", "قصر الصوت", "lower the volume"]),
-    "mute": (["press mute"], ["اكتم الصوت", "اقطع الصوت", "mute"]),
+    "mute": (["window mute"], ["اكتم الصوت", "اقطع الصوت", "mute"]),
     "take a screenshot": (["press cmd+printscreen"], ["خذ لقطة شاشة", "صور الشاشة", "take a screenshot"]),
     "open Settings": (
         ['open "Settings"'],

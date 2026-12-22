@@ -1152,7 +1152,9 @@ class LiveAgent:
                 "ok": True,
                 "task_id": t["task_id"],
                 "state": t["state"],
-                "note": "the planner is working; you will get a note when it ends",
+                "note": "NOT done yet: the operator has only started, and it can still fail. Say at most that you are "
+                "on it (like 'لحظة' or 'on it'), then wait. Never say or imply that it is done, set, opened or "
+                "changed until the note that it ended comes.",
             }
         if op == "add":
             t = s.tasks.add(text)

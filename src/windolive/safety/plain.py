@@ -27,6 +27,7 @@ SIGN_IN = "sign_in"
 CLOSE = "close"
 PC = "pc"
 FILES = "files"
+GONE = "gone"
 ENTER = "enter"
 
 _KINDS = (
@@ -67,6 +68,7 @@ _WHY = {
     DELETE: ("هذا يحذف، وممكن ما يرجع.", "This deletes something, and it may not come back."),
     PAY: ("هذا فيه دفع أو شراء.", "This pays or buys something."),
     SIGN_IN: ("هذا فيه تسجيل دخول أو كلمة سر.", "This signs in or uses a password."),
+    GONE: ("كل اللي فيها ينحذف وما يرجع.", "Everything in it is deleted for good."),
     FILES: ("ممكن يكون تغيير سويته أنت قبل.", "It may be a change you made yourself earlier."),
     ENTER: ("إذا هذي محادثة، راح ينرسل.", "If this is a chat, it will be sent."),
     CLOSE: ("أي شي ما انحفظ فيه ممكن يضيع.", "Anything not saved there may be lost."),
@@ -169,6 +171,9 @@ def question(
             "Undo the last change to your files (a move, copy, rename or delete)?",
         )
         kind = FILES
+    elif verb == "window" and cmd.args.get("action") == "empty_bin":
+        ask = say("أفرّغ سلة المحذوفات كلها؟", "Empty the whole Recycle Bin?")
+        kind = GONE
     elif verb == "window":
         what = clean(cmd.args.get("text", ""))
         ask = say(f"أقفل نافذة «{what}»؟", f"Close the “{what}” window?") if what else ""

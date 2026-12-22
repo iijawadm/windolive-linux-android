@@ -557,6 +557,149 @@ fn windows_are_changed_by_name_and_checked() {
     }
 }
 
+/// `window volume "50"` is fifty on the slider, read back from Windows; a PC
+/// with no sound output (this runner has none unless one is installed) is
+/// told so, never "done".
+#[test]
+fn the_sound_is_set_to_the_level_that_was_said() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let Some((was, muted)) = win::sound::now() else {
+        eprintln!("window volume: NOT TESTED on a sound output, there is none here");
+        for (action, level) in [("volume", "50"), ("mute", ""), ("unmute", "")] {
+            assert!(b.input.window(action, level).unwrap_err().starts_with("volume:"));
+        }
+        return;
+    };
+    let mut run = |action: &str, level: &str| {
+        let since = Instant::now();
+        let r = b.input.window(action, level);
+        eprintln!("window {action} {level:?}: {r:?} in {} ms", since.elapsed().as_millis());
+        r.unwrap();
+        win::sound::now().unwrap()
+    };
+    let near = |(level, muted): (u8, bool), aim: u8| assert!(level.abs_diff(aim) <= 2 && !muted, "{level} for {aim}");
+    near(run("volume", "50"), 50);
+    near(run("volume", "+10"), 60);
+    near(run("volume", "up 80"), 80);
+    near(run("volume", "down 20"), 20);
+    near(run("volume", "back"), 80);
+    assert!(run("mute", "").1);
+    assert!(run("mute", "").1, "asking twice does not turn it on");
+    near(run("volume", "30"), 30); // and it is heard again
+    run("volume", &was.to_string());
+    run(if muted { "mute" } else { "unmute" }, "");
+}
+
+/// "Put this file in Documents": the file selected in the folder in front is
+/// moved by Windows, arrives, and never replaces the one that is there. A
+/// drag did none of that on a user's PC, and was reported as done.
+#[test]
+fn the_selected_file_is_moved_and_never_replaces_another() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    // Not the temp folder: its path here has a short name (RUNNER~1) in it.
+    let from = home.join(format!("windolive-move-{id}"));
+    std::fs::create_dir_all(&from).unwrap();
+    let documents = home.join("Documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let (file, there) = (from.join(format!("w{id}.txt")), documents.join(format!("w{id}.txt")));
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(&there, "old").unwrap();
+    assert!(win::shell::reveal(&file));
+    let start = Instant::now();
+    let mut said = String::new();
+    // The folder's window opens first, its selection comes a moment later.
+    let copied = loop {
+        match b.input.window("copy_files", "Documents") {
+            Ok(via) => break via,
+            Err(e) if e.starts_with("files_") && start.elapsed() < Duration::from_secs(30) => {
+                let now = format!("{e}, in front: {}", win::shell::front_class());
+                if now != said {
+                    eprintln!("after {} ms: {now}", start.elapsed().as_millis());
+                    said = now;
+                }
+                std::thread::sleep(Duration::from_millis(300))
+            }
+            Err(e) => panic!("{e}: {:?}", win::window::list()),
+        }
+    };
+    assert_eq!(copied, "files-copy");
+    assert!(file.exists(), "a copy leaves it where it was");
+    let since = Instant::now();
+    assert_eq!(b.input.window("move_files", "Documents").unwrap(), "files-move");
+    eprintln!("window move_files: {} ms", since.elapsed().as_millis());
+    assert!(!file.exists());
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "old", "never replaced");
+    let ours: Vec<_> = std::fs::read_dir(&documents)
+        .unwrap()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with(&format!("w{id}")))
+        .map(|f| f.path())
+        .collect();
+    assert_eq!(ours.len(), 3, "the old one, the copy and the moved one: {ours:?}");
+    let e = b.input.window("move_files", "Documents").unwrap_err();
+    assert!(e.starts_with("files_none"), "nothing is selected any more: {e}");
+    let e = b.input.window("move_files", "Windows").unwrap_err();
+    assert!(e.starts_with("files_place"), "{e}");
+    for f in ours {
+        std::fs::remove_file(f).unwrap();
+    }
+    let _ = b.input.window("close", from.file_name().unwrap().to_str().unwrap());
+    let _ = std::fs::remove_dir_all(&from);
+}
+
+/// The Recycle Bin is empty afterwards, and an empty one is no error.
+#[test]
+fn the_recycle_bin_is_emptied() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let file = std::env::temp_dir().join(format!("windolive-bin-{}.txt", std::process::id()));
+    std::fs::write(&file, "x").unwrap();
+    let to_bin = format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic; \
+         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+        file.display()
+    );
+    let ran = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &to_bin])
+        .status()
+        .unwrap();
+    assert!(ran.success() && !file.exists());
+    eprintln!("in the Recycle Bin: {:?}", win::files::in_bin());
+    b.input.window("empty_bin", "").unwrap();
+    assert_eq!(win::files::in_bin(), Some(0));
+    assert_eq!(b.input.window("empty_bin", "").unwrap(), "bin-was-empty");
+}
+
+/// A video that is being written counts as a recording; a finished one does
+/// not. (Game Bar itself is not on the test machine.)
+#[test]
+fn a_recording_under_way_is_seen() {
+    if !enabled() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("windolive-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!win::record::writing_in(&dir));
+    let video = std::fs::File::create(dir.join("a.mp4")).unwrap();
+    assert!(win::record::writing_in(&dir));
+    drop(video);
+    assert!(!win::record::writing_in(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The pointer goes to where the change happens and clicks nothing; a click
 /// by position on the taskbar, whose icons look alike, is refused.
 #[test]

@@ -146,10 +146,14 @@ impl StartedBrain {
     }
 
     /// The brain's timing lines since the last call ("live step: ...",
-    /// "live check: ..."), taken out of its output for the app's log.
+    /// "live check: ...", "timing: first action ..."), taken out of its output for the app's log.
     pub fn take_timings(&self) -> Vec<String> {
         let mut lines = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        let is_timing = |l: &String| l.starts_with("live step:") || l.starts_with("live check:");
+        let is_timing = |l: &String| {
+            ["live step:", "live check:", "timing:"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        };
         let out = lines.iter().filter(|l| is_timing(l)).cloned().collect();
         lines.retain(|l| !is_timing(l));
         out
@@ -215,7 +219,7 @@ pub fn forward_progress(log: fn(&str)) {
 
 /// A line worth the app's log while the brain runs.
 pub fn is_progress(line: &str) -> bool {
-    ["planner:", "live step:", "live check:", "model call failed"]
+    ["planner:", "live step:", "live check:", "timing:", "model call failed"]
         .iter()
         .any(|p| line.starts_with(p))
 }

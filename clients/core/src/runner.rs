@@ -616,6 +616,13 @@ pub fn describe_line(line: &str) -> String {
         "release" => format!("let go of {rest}"),
         "wait" => format!("wait {rest} ms"),
         "open" => format!("open {rest}"),
+        "window" if matches!(nums.first(), Some(&"volume" | &"brightness")) => format!("set {rest}"),
+        "window" if matches!(nums.first(), Some(&"mute" | &"unmute")) => format!("{rest} the sound"),
+        "window" if nums.first() == Some(&"move_files") => rest.replacen("move_files", "move the files to", 1),
+        "window" if nums.first() == Some(&"copy_files") => rest.replacen("copy_files", "copy the files to", 1),
+        "window" if nums.first() == Some(&"empty_bin") => "empty the Recycle Bin".into(),
+        "window" if nums.first() == Some(&"record_start") => "start recording the screen".into(),
+        "window" if nums.first() == Some(&"record_stop") => "stop recording the screen".into(),
         "window" => format!(
             "{} window {}",
             nums.first().unwrap_or(&"change"),

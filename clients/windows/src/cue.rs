@@ -53,7 +53,16 @@ pub fn spot(action: WindowAction, f: &Frame) -> Option<(i32, i32)> {
         | WindowAction::RestoreAll
         | WindowAction::UndoFiles
         | WindowAction::Brighter
-        | WindowAction::Dimmer => None,
+        | WindowAction::Dimmer
+        | WindowAction::Brightness
+        | WindowAction::Volume
+        | WindowAction::Mute
+        | WindowAction::Unmute
+        | WindowAction::MoveFiles
+        | WindowAction::CopyFiles
+        | WindowAction::EmptyBin
+        | WindowAction::RecordStart
+        | WindowAction::RecordStop => None,
         _ => Some(title),
     }
 }
@@ -110,6 +119,11 @@ pub fn next_level(levels: &[u8], now: u8, up: bool) -> Option<u8> {
     }
 }
 
+/// The level nearest to `percent` of what the screen can do.
+pub fn nearest_level(levels: &[u8], percent: u8) -> Option<u8> {
+    levels.iter().copied().min_by_key(|l| l.abs_diff(percent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +140,9 @@ mod tests {
         assert_eq!(next_level(&few, 30, true), Some(60));
         assert_eq!(next_level(&few, 60, false), Some(30));
         assert_eq!(next_level(&[], 50, true), None);
+        assert_eq!(nearest_level(&all, 50), Some(50));
+        assert_eq!(nearest_level(&few, 50), Some(60));
+        assert_eq!(nearest_level(&[], 50), None);
     }
 
     const FRAME: Frame = Frame {

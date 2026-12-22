@@ -133,7 +133,7 @@ def test_undo_takes_the_last_command_back_and_is_ctrl_z_otherwise(monkeypatch):
         assert await pc.ask("تراجع") == ["press control+z"]  # nothing of ours is left to take back
         await pc.ask("اكتم الصوت")
         pc.s.fast_done = (pc.s.fast_done[0] - 60, pc.s.fast_done[1])
-        assert await pc.ask("رجع زي ما كان") == ["press mute"]
+        assert await pc.ask("رجع زي ما كان") == ["window unmute"]
         await pc.ask("سكر الوورد")
         assert await pc.ask("undo that") == ['open "Word"']
         await pc.ask("افتح التنزيلات وحطها يمين")
