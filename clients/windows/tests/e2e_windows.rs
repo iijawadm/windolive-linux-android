@@ -557,6 +557,43 @@ fn windows_are_changed_by_name_and_checked() {
     }
 }
 
+/// `window volume "50"` is fifty on the slider, read back from Windows; a PC
+/// with no sound output (this runner has none unless one is installed) is
+/// told so, never "done".
+#[test]
+fn the_sound_is_set_to_the_level_that_was_said() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let Some((was, muted)) = win::sound::now() else {
+        eprintln!("window volume: NOT TESTED on a sound output, there is none here");
+        for (action, level) in [("volume", "50"), ("mute", ""), ("unmute", "")] {
+            assert!(b.input.window(action, level).unwrap_err().starts_with("volume:"));
+        }
+        return;
+    };
+    let mut run = |action: &str, level: &str| {
+        let since = Instant::now();
+        let r = b.input.window(action, level);
+        eprintln!("window {action} {level:?}: {r:?} in {} ms", since.elapsed().as_millis());
+        r.unwrap();
+        win::sound::now().unwrap()
+    };
+    let near = |(level, muted): (u8, bool), aim: u8| assert!(level.abs_diff(aim) <= 2 && !muted, "{level} for {aim}");
+    near(run("volume", "50"), 50);
+    near(run("volume", "+10"), 60);
+    near(run("volume", "up 80"), 80);
+    near(run("volume", "down 20"), 20);
+    near(run("volume", "back"), 80);
+    assert!(run("mute", "").1);
+    assert!(run("mute", "").1, "asking twice does not turn it on");
+    near(run("volume", "30"), 30); // and it is heard again
+    run("volume", &was.to_string());
+    run(if muted { "mute" } else { "unmute" }, "");
+}
+
 /// The pointer goes to where the change happens and clicks nothing; a click
 /// by position on the taskbar, whose icons look alike, is refused.
 #[test]

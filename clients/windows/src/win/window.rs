@@ -236,7 +236,13 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
                 (shell::sort(h.0 as isize, action), "window-sort")
             }
             // Keys, not a window change: see `WinInput::window`.
-            WindowAction::UndoFiles | WindowAction::Brighter | WindowAction::Dimmer => {
+            WindowAction::UndoFiles
+            | WindowAction::Brighter
+            | WindowAction::Dimmer
+            | WindowAction::Brightness
+            | WindowAction::Volume
+            | WindowAction::Mute
+            | WindowAction::Unmute => {
                 return Err("bad_command: this takes no window".into());
             }
             // Every window, not one: see `run`.

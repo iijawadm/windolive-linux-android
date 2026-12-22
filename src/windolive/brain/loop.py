@@ -309,6 +309,30 @@ def chord_keys(keys: list[str]) -> set[str]:
     return out - {"fn", "globe"}
 
 
+# Windows: how often one task may press a key whose effect a screenshot does
+# not show, or that a second press takes back.
+BLIND_KEYS = {
+    ("volumeup",): 10,
+    ("volumedown",): 10,
+    ("mute",): 2,
+    ("playpause",): 4,
+    ("cmd",): 4,
+    ("cmd", "a"): 3,
+    ("cmd", "n"): 3,
+    ("cmd", "d"): 3,
+}
+_SAYS_DONE = re.compile(
+    r"^\W*(?:خلاص\W+|أوكي\W+|اوكي\W+)?(?:تم|تمت|خلصت|انتهيت|all done|done|finished|completed|"
+    r"i(?:'ve| have) (?:set|opened|closed|changed|done|finished))(?!\w)",
+    re.I,
+)
+
+
+def says_done(text: str) -> bool:
+    """Does a `say` claim that something was done ("تم خفض الصوت")?"""
+    return bool(_SAYS_DONE.match(text))
+
+
 def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
     """True for a `press` Private Drive refuses: a system-wide shortcut, or
     on macOS a screenshot chord."""
@@ -544,6 +568,11 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Presses of BLIND_KEYS in this run, and the ones the model was told
+        # to stop: in this turn, and in an earlier one.
+        self._pressed: dict[tuple[str, ...], int] = {}
+        self._told_now: set[tuple[str, ...]] = set()
+        self._told_enough: set[tuple[str, ...]] = set()
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1355,7 +1384,20 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        if cmd.verb == "say" and self._turn_actions and says_done(cmd.args["text"]):
+            # Written before anyone could see whether it worked.
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            self.feedback.append(
+                f"{cmd.as_written} was not shown: you wrote it before the result was on the screen. "
+                "Look at the screenshot now; write done if it worked."
+            )
+            timing.dispatched_t = self.clock.now()
+            self._finish_timing(timing)
+            return
+        enough = cmd.verb in MUTATING and self._pressed_enough(cmd)
+        if cmd.verb in MUTATING and (self._repeats(cmd) or enough):
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1364,7 +1406,8 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
+            if not enough or tuple(cmd.args["keys"]) in self._told_enough:
+                self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
             self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
@@ -2036,6 +2079,34 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _pressed_enough(self, cmd: Command) -> bool:
+        """True when a key whose effect the screenshot does not show (the
+        volume) or that only goes on and off (win+a, mute) was already
+        pressed as often as one task can need: a weak model that cannot see
+        the result pressed volumedown 32 times. The model is told once what
+        to do instead; writing it again after that ends the run."""
+        if cmd.verb != "press" or resolve_platform(self.cfg.platform) != "windows":
+            return False
+        keys = tuple(cmd.args["keys"])
+        most = BLIND_KEYS.get(keys)
+        if most is None:
+            return False
+        n = self._pressed[keys] = self._pressed.get(keys, 0) + 1
+        if n <= most:
+            return False
+        if keys not in self._told_enough:
+            self._told_now.add(keys)
+            if n == most + 1:
+                self.feedback.append(
+                    f"{cmd.as_written} was already pressed {most} times in this task and is not pressed again. "
+                    + (
+                        'Set the level itself: window volume "50".'
+                        if keys[0].startswith("volume")
+                        else "Look at the screenshot: the panel is open or it is not. Use what it shows, or say what stops you."
+                    )
+                )
+        return True
+
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
@@ -2435,6 +2506,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            self._told_enough |= self._told_now
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0

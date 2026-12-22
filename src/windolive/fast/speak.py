@@ -7,7 +7,7 @@ and a client's refusal the reason a person needs.
 
 from __future__ import annotations
 
-from ..commands import Command, parse_line
+from ..commands import LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
 
 _WINDOW = {
@@ -28,6 +28,10 @@ _WHOLE = {
     "restore_all": ("إرجاع النوافذ", "bring the windows back"),
     "brighter": ("رفع السطوع", "make the screen brighter"),
     "dimmer": ("خفض السطوع", "make the screen dimmer"),
+    "mute": ("كتم الصوت", "mute the sound"),
+    "unmute": ("إرجاع الصوت", "turn the sound back on"),
+    "volume": ("ضبط الصوت", "set the volume"),
+    "brightness": ("ضبط السطوع", "set the brightness"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
 }
 _PRESS = {
@@ -61,6 +65,10 @@ _WHY = {
     "brightness": (
         "هذه الشاشة ما تخلي ويندوز يغيّر سطوعها، غيّره من أزرار الشاشة نفسها",
         "this screen does not let Windows change its brightness; use the buttons on the screen itself",
+    ),
+    "volume": (
+        "ويندوز ما لقى سماعة يقدر يضبط صوتها",
+        "Windows found no sound output it can set",
     ),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),
@@ -100,6 +108,8 @@ def step(line: str | Command, ar: bool) -> str:
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
         action, name = p.args["action"], clean(p.args["text"])
+        if action in LEVEL_ACTIONS and name.isdigit():
+            return f"{_WHOLE[action][i]} على {name}%" if ar else f"{_WHOLE[action][i]} to {name}%"
         if action in _WHOLE:
             return _WHOLE[action][i]
         what = _WINDOW.get(action, ("تغيير", "change"))[i]

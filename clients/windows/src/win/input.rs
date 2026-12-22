@@ -31,6 +31,7 @@ use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::launch::WindowAction;
 use crate::winlist;
+use windolive_client_core::lines::Level;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
@@ -382,8 +383,14 @@ impl Input for WinInput {
         if action == WindowAction::UndoFiles {
             return self.undo_files();
         }
-        if let WindowAction::Brighter | WindowAction::Dimmer = action {
-            return super::brightness::change(action == WindowAction::Brighter);
+        if action.of_the_pc() {
+            let level = || Level::parse(name).ok_or("bad_command: not a level");
+            return match action {
+                WindowAction::Volume => super::sound::set(level()?),
+                WindowAction::Mute | WindowAction::Unmute => super::sound::mute(action == WindowAction::Mute),
+                WindowAction::Brightness => super::brightness::set(level()?),
+                _ => super::brightness::change(action == WindowAction::Brighter),
+            };
         }
         super::window::run(action, name)
     }

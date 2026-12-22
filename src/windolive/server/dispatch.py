@@ -458,15 +458,16 @@ RECOVERY_HINTS |= {
 RECOVERY_HINTS |= {
     "brightness": "this screen's brightness cannot be changed from Windows (an external screen). Tell the user to "
     "use the buttons on the screen itself.",
-    "taskbar_click": 'taskbar icons are never clicked: they look alike. Write open "Name" for an app, press '
-    "volumeup, volumedown or mute for the sound, win+a for quick settings, win+n for notifications.",
+    "volume": "Windows found no sound output it can set, or the output did not take the level. Tell the user so.",
+    "taskbar_click": 'taskbar icons are never clicked: they look alike. Write open "Name" for an app, '
+    'window volume "50" for the sound, press win+a for quick settings, win+n for notifications.',
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
-NOT_POSTED_ERRORS = ("taskbar_click", "brightness", "files_undo", "folder_exists", "folder_name")
+NOT_POSTED_ERRORS = ("taskbar_click", "brightness", "volume", "files_undo", "folder_exists", "folder_name")
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops

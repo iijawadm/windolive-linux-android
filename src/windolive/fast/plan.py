@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
 from ..commands import parse_line, quote
-from . import catalog, numbers, undo
+from . import catalog, levels, numbers, undo
 from .matcher import (
     Match,
     Words,
@@ -464,6 +464,20 @@ def _folder_place(words: list[str]) -> str:
     return "" if place == "Files" else place
 
 
+def match_level(w: Words, key: str, about: str | None = None) -> Plan | None:
+    """ "خلي الصوت 50", "ارفع السطوع إلى 80": see levels.py."""
+    if (found := levels.level(w.folded, about)) is None:
+        return None
+    what, said = found
+    return Plan((f"window {what} {quote(said)}",), levels.label(what, said), id=what, key=key)
+
+
+def again(text: str, about: str | None) -> Plan | None:
+    """ "خليه 50" right after a command about the sound or the brightness."""
+    w = clean(text)
+    return None if about is None or guarded(text, w) else match_level(w, key_of(text), about)
+
+
 # -------------------------------------------------------------- follow-ups
 
 
@@ -636,6 +650,7 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
         return (_from_match(m), "ok") if m is not None else (None, why)
     key = key_of(text)
     for p in (
+        match_level(whole, key),
         match_new_folder(whole, key),  # "على سطح المكتب" is where it goes
         match_file_search(w, key),
         match_it(w, key, last),
@@ -811,4 +826,4 @@ def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | N
     ), "ok"
 
 
-__all__ = ["NO_NUMBERS", "NUMBERS", "Plan", "Target", "attempt", "jobs", "parts", "plan"]
+__all__ = ["NO_NUMBERS", "NUMBERS", "Plan", "Target", "again", "attempt", "jobs", "parts", "plan"]

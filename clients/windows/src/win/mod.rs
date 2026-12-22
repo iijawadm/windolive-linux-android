@@ -21,6 +21,7 @@ pub mod secrets;
 pub mod settings;
 pub mod shell;
 pub mod shots;
+pub mod sound;
 pub mod store;
 pub mod teach;
 pub mod tour;

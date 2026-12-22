@@ -33,7 +33,9 @@ const SORT_AGAIN: Duration = Duration::from_millis(100);
 
 /// Run `job` on its own thread with a COM apartment; None when it takes too
 /// long (it goes on alone and its answer is dropped).
-fn with_shell<T: Send + 'static>(job: impl FnOnce() -> windows::core::Result<T> + Send + 'static) -> Option<T> {
+pub(super) fn with_shell<T: Send + 'static>(
+    job: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
+) -> Option<T> {
     with_shell_for(WAIT, job)
 }
 

@@ -116,12 +116,17 @@ GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 # `window ACTION ["Name"]`: what the title bar buttons and Snap do.
 # desktop and restore_all are about every window and take no name; the sorts
-# are about an open folder.
+# are about an open folder. volume, mute and the brightness are the PC's own;
+# `volume` and `brightness` take a level (LEVEL) in place of a name.
 WINDOW_ACTIONS = (
     "minimize", "maximize", "restore", "front", "close", "left", "right",
     "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
-    "undo_files", "brighter", "dimmer",
+    "undo_files", "brighter", "dimmer", "volume", "brightness", "mute", "unmute",
 )  # fmt: skip
+LEVEL_ACTIONS = ("volume", "brightness")
+# "50" | "+10" | "-10" | "up 80" (never lowers) | "down 20" (never raises) |
+# "back" (as it was before the last change)
+_LEVEL = re.compile(r"(?:[+-]|up |down )?(?:100|[0-9]{1,2})|back")
 _WINDOW_ALIASES = {
     "min": "minimize",
     "minimise": "minimize",
@@ -407,6 +412,12 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
         # A title with a path in it ("C:\new 1.txt - Notepad++") is written
         # as it is on the screen: its \n is two letters, never a line break.
         name = tail.strip()[1:-1].strip()
+    if action in LEVEL_ACTIONS:
+        name = re.sub(r"\s*(?:%|percent)$", "", name)
+        if not _LEVEL.fullmatch(name):
+            return Rejected(
+                raw=raw, reason=f'window {action} takes a level from 0 to 100: window {action} "50"', index=index
+            )
     if (tail and not name) or len(name) > MAX_OPEN_CHARS or (name and not name.isprintable()):
         return Rejected(
             raw=raw, reason=f"window {action} takes one quoted name (1-{MAX_OPEN_CHARS} chars)", index=index

@@ -685,7 +685,7 @@ ACTIONS: tuple[Action, ...] = (
     Action(
         "mute",
         "كتم الصوت",
-        _press("mute"),
+        ("window mute",),  # the mute key would turn a muted sound on
         (
             "اكتم الصوت",
             "اقطع الصوت",
@@ -713,10 +713,7 @@ ACTIONS: tuple[Action, ...] = (
     Action(
         "unmute",
         "إرجاع الصوت",
-        # Volume up turns sound back on (Windows unmutes on it); volume down
-        # puts the level back where it was. A mute key would mute again when
-        # the sound was already on.
-        _press("volumeup", "volumedown"),
+        ("window unmute",),
         (
             "رجع الصوت",
             "ارجع الصوت",

@@ -616,6 +616,8 @@ pub fn describe_line(line: &str) -> String {
         "release" => format!("let go of {rest}"),
         "wait" => format!("wait {rest} ms"),
         "open" => format!("open {rest}"),
+        "window" if matches!(nums.first(), Some(&"volume" | &"brightness")) => format!("set {rest}"),
+        "window" if matches!(nums.first(), Some(&"mute" | &"unmute")) => format!("{rest} the sound"),
         "window" => format!(
             "{} window {}",
             nums.first().unwrap_or(&"change"),

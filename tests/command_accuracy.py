@@ -190,7 +190,7 @@ EXPECTED: list[tuple[tuple[str, ...], dict[str, list[str]]]] = [
     # ------------------------------------------------- sound, screen, media
     (UP, {"sa": ["ارفع الصوت", "علي الصوت", "زيد الصوت"], "eg": ["علي الصوت شوية", "زود الصوت"], "lv": ["علّي الصوت"], "ms": ["ارفع الصوت"], "en": ["turn it up", "volume up", "turn up the volume"]}),
     (DOWN, {"sa": ["وطي الصوت", "نزل الصوت", "قصر الصوت"], "eg": ["وطي الصوت شوية"], "lv": ["وطّي الصوت"], "ms": ["اخفض الصوت"], "en": ["turn it down", "volume down"]}),
-    (("press mute",), {"sa": ["اكتم الصوت", "سكت الصوت"], "eg": ["اقفل الصوت"], "lv": ["طفي الصوت"], "ms": ["اكتم الصوت"], "en": ["mute", "mute the sound"]}),
+    (win("mute"), {"sa": ["اكتم الصوت", "سكت الصوت"], "eg": ["اقفل الصوت"], "lv": ["طفي الصوت"], "ms": ["اكتم الصوت"], "en": ["mute", "mute the sound"]}),
     (("press cmd+printscreen",), {"sa": ["خذ سكرين شوت", "صور الشاشة"], "eg": ["خد سكرين شوت", "اعمل سكرين شوت"], "lv": ["خود سكرين شوت"], "ms": ["التقط صورة للشاشة"], "en": ["take a screenshot"]}),
     (("press playpause",), {"sa": ["وقف الفيديو", "وقف المقطع", "كمل الفيديو"], "eg": ["وقف الاغنية"], "lv": ["وقف الفيديو"], "ms": ["أوقف الفيديو"], "en": ["pause the video", "pause the music"]}),
     (("press nexttrack",), {"sa": ["الاغنية اللي بعدها", "غير الاغنية"], "eg": ["الاغنية الجاية"], "lv": ["الاغنية التالية"], "ms": ["الأغنية التالية"], "en": ["next song", "skip this song"]}),
@@ -254,7 +254,40 @@ SECOND: list[tuple[tuple[str, ...], list[str]]] = [
     (('open "https://x.com"',), ["افتح تويتر"]),
     (("press volumeup", "press volumeup", "press volumeup", "press volumeup", "press volumeup"), ["خلي الصوت اعلى"]),
     (("press cmd+printscreen",), ["صور لي الشاشة", "لقطة شاشة", "ممكن سكرين شوت"]),
-    (("press volumeup", "press volumedown"), ["كنسل الكتم"]),
+    (("window unmute",), ["كنسل الكتم"]),
+    # the live test of 0.9.8: a level said as a number
+    (
+        win("volume", "50"),
+        [
+            "خلي الصوت 50",
+            "خلي الصوت 50%",
+            "خلي الصوت خمسين",
+            "حط الصوت على ٥٠",
+            "الصوت 50",
+            "خلّي الصوت على خمسين بالمية",
+            "خلي الصوت على النص",
+            "ابغى الصوت 50",
+            "عايز الصوت يبقى 50",
+            "قم بضبط الصوت على 50",
+            "اضبط مستوى الصوت على 50 لو سمحت",
+            "ارفع الصوت إلى 50",
+            "وطي الصوت لـ 50",
+            "وطي الصوت لخمسين",
+            "set volume to 50",
+            "volume 50",
+            "set the volume to fifty percent",
+            "turn the volume down to 50",
+        ],
+    ),
+    (win("volume", "75"), ["خلي الصوت خمسة وسبعين", "volume to seventy five"]),
+    (win("volume", "100"), ["خلي الصوت على الاخر", "خلي الصوت كامل", "max volume"]),
+    (win("volume", "0"), ["خلي الصوت صفر"]),
+    (win("volume", "up 80"), ["ارفع الصوت 80", "علي الصوت 80"]),
+    (win("volume", "down 20"), ["نزل الصوت 20", "وطي الصوت 20"]),
+    (win("volume", "+10"), ["زود الصوت 10", "زيد الصوت عشرة بالمية", "increase the volume by 10"]),
+    (win("volume", "-20"), ["نزل الصوت بنسبة 20", "نقص الصوت 20"]),
+    (win("brightness", "40"), ["خلي السطوع 40", "خلي سطوع الشاشة على 40", "set brightness to 40"]),
+    ((*win("volume", "50"), N, 'open "https://www.youtube.com"'), ["خلي الصوت 50 وافتح يوتيوب"]),
     (  # the live test of 0.9.6 on the user's own PC
         ("press volumeup",) * 5
         + ("wait 60", "press cmd+printscreen", "wait 60", DL, "wait 400", 'window minimize "Downloads"'),
@@ -289,6 +322,7 @@ FOLLOW_UPS: list[tuple[tuple[str, ...], list[str]]] = [
 
 # The model must take these: running any of them fast would be a guess.
 PLANNER = [
+    "خلي صوت كروم 50", "وطي صوت الفيديو 20", "خلي الصوت 150", "الصوت 50 دقيقة", "لا تخلي الصوت 50",
     "ارسل رسالة لأحمد في الواتس", "احذف الملف", "احذف كل شي في التنزيلات", "فضي سلة المحذوفات", "اطفي الجهاز",
     "أعد تشغيل الجهاز", "افتح الواتس وارسل لأمي السلام", "افتح آخر ملف في التنزيلات", "ادفع الفاتورة",
     "سكر الجهاز", "سكر الواي فاي", "طفي البلوتوث", "افتح التنزيلات وارسل آخر ملف لأحمد", "كبر الصورة",

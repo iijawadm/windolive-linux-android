@@ -154,7 +154,7 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - Never look for an app by the picture on its taskbar or Start icon, and never minimize, maximize or close a window with a click: icons look alike and those buttons are small. Use open and window.
 - "This window", "it" and "ها" mean the window in front, or the one the task last named.
 - "Sort by date" in a folder is window sort_date "Downloads" (sort_name, sort_size and sort_type too).
-- The sound: press volumeup, press volumedown or press mute. Brightness and Wi-Fi: press win+a. Never click the taskbar: those clicks are refused.
+- The sound and the screen's brightness: window volume "50" and window brightness "50" set the exact percentage in one step and are checked ("+10" or "-10" for a bit more or less); window mute and window unmute. Never press the volume keys for these. Wi-Fi and Bluetooth: press win+a, once. Never click the taskbar: those clicks are refused.
 - A new folder: open "Desktop new folder NAME" (Downloads, Documents, Pictures, Music and Videos too). It makes it and shows it; type nothing.
 - A web address: open "https://...". Never type one into the address bar.
 - Close or minimize a program by its short name: window close "Notepad", not its whole title. Notepad is Windows' own; Notepad++ is another program.
@@ -165,6 +165,7 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - The browser: use the one that is already open. When none is and the user has several profiles, open "Chrome profile ?" tells you their names, and open "Chrome profile Work" opens one.
 - A line refused as not found: the name was wrong. Read the names the refusal lists and use the right one, or tell the user it is not on this computer. Never open something else instead.
 - A line the user did not allow is final. Never write it again or do the same thing another way: say what is left and stop.
+- Never write a say that something is done in the same reply as the steps that do it: the result is not on the screen yet.
 - Look before you say it is done. Write done only when the screenshot shows the result, and say what is there now. Nothing changed? Try the next way in the list above, once; then say what stopped you."""
 WIN_OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
@@ -174,7 +175,8 @@ WIN_OPEN_COMMAND_LINE = (
     'open "Desktop new folder Trip" (make a folder)\n'
     "window undo_files         (undo the last move, rename or delete of the user's files; only when they ask for that)\n"
     "window desktop            (show the desktop; window restore_all brings the windows back)\n"
-    "window brighter           (the screen's brightness; or window dimmer)\n"
+    'window volume "50"        (the PC\'s sound in percent; also "+10", "-10"; window mute, window unmute)\n'
+    'window brightness "50"    (the screen\'s brightness in percent; also "+10", "-10")\n'
     'point X Y "label"         (draw a mark there for the user, only to show them where; also circle X Y R, '
     "arrow X1 Y1 X2 Y2, highlight X Y W H, clear)\n"
 )
