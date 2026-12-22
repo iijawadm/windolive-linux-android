@@ -638,9 +638,18 @@ fn make(win: HWND) {
         for h in old {
             let _ = DestroyWindow(h);
         }
-        let _ = GetClientRect(body, &mut rc);
+        let _ = GetWindowRect(body, &mut rc);
     }
-    let Some(scene) = with(|p| p.scene(rc.right)) else {
+    // As wide as the page is, less the scroll bar when it needs one.
+    let (full, view) = (rc.right - rc.left, rc.bottom - rc.top);
+    let Some(scene) = with(|p| {
+        let s = p.scene(full);
+        if s.tall <= view {
+            return s;
+        }
+        // SAFETY: a plain query.
+        p.scene(full - unsafe { GetSystemMetrics(SM_CXVSCROLL) })
+    }) else {
         return;
     };
     let instance = HINSTANCE(INSTANCE.load(Ordering::SeqCst) as _);

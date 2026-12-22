@@ -340,12 +340,25 @@ pub fn plain(step: &str, arabic: bool) -> String {
         }
         ("type", true) => format!("أكتب: {}", inner(rest)),
         ("type", false) => format!("Type: {}", inner(rest)),
-        ("press", true) => format!("أضغط المفتاح {rest}"),
-        ("press", false) => format!("Press {rest}"),
+        ("press", true) => format!("أضغط {}", key_said(rest)),
+        ("press", false) => format!("Press {}", key_said(rest)),
         ("say", true) => "أوقف عشان تكتب كلمة السر بنفسك".into(),
         ("say", false) => "Stop so you type the password yourself".into(),
         _ => step.to_string(),
     }
+}
+
+/// A key or a shortcut as it is written on the keyboard: "Ctrl+S", "Enter".
+fn key_said(keys: &str) -> String {
+    let one = |k: &str| match k {
+        "return" => "Enter".to_string(),
+        "escape" => "Esc".to_string(),
+        k => {
+            let mut c = k.chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        }
+    };
+    keys.split('+').map(one).collect::<Vec<_>>().join("+")
 }
 
 /// The name of a non-text key for `press`, or None for keys that only
@@ -633,6 +646,8 @@ mod tests {
         assert_eq!(plain("click @\"Send button\"", false), "Click Send button");
         assert_eq!(plain("type \"a \\\"b\\\"\"", false), "Type: a \"b\"");
         assert_eq!(plain("scroll @\"x\" 0 -9", false), "Scroll up");
+        assert_eq!(plain("press return", true), "أضغط Enter");
+        assert_eq!(plain("press ctrl+s", false), "Press Ctrl+S");
         for step in [
             "open \"A\"",
             "click @\"A\"",

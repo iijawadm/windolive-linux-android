@@ -838,6 +838,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Delete these requests from this PC", "امسح هالطلبات من جهازك"),
     // My lessons.
+    ("OK", "تمام"),
     ("My lessons", "دروسي"),
     ("My lessons…", "دروسي…"),
     (
