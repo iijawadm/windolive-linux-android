@@ -688,7 +688,7 @@ fn the_question_can_be_answered_and_closes_itself() {
         VIRTUAL_KEY, VK_ESCAPE, VK_RETURN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_CLICK, FindWindowExW, FindWindowW, GetForegroundWindow, PostMessageW,
+        BM_CLICK, FindWindowExW, FindWindowW, GetForegroundWindow, IsWindowVisible, PostMessageW,
     };
     use windows::core::{HSTRING, w};
 
@@ -713,7 +713,10 @@ fn the_question_can_be_answered_and_closes_itself() {
     let dialog = || {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Ok(h) = unsafe { FindWindowW(w!("#32770"), w!("WINDOLIVE")) } {
+            // The window exists a moment before its buttons do; it shows once they are there.
+            if let Ok(h) = unsafe { FindWindowW(w!("#32770"), w!("WINDOLIVE")) }
+                && unsafe { IsWindowVisible(h) }.as_bool()
+            {
                 return h;
             }
             assert!(Instant::now() < until, "the question did not open");
