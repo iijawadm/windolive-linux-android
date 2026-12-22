@@ -24,8 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::ui::{self, Dib, color, wide};
+use crate::history::{self, Run};
 use crate::i18n::{self, tr};
 use crate::lessons::{self, Lesson, What};
+use crate::mine::{self, Item};
 use crate::paint::{Canvas, Rgba};
 
 static INSTANCE: AtomicIsize = AtomicIsize::new(0);
@@ -68,6 +70,27 @@ enum Act {
     Save,
     Again,
     Back,
+    /// «ذاكرتي»: a new word, a new note, the program for a kind of work,
+    /// an entry's own buttons.
+    NewWord,
+    NewNote,
+    Pick(usize),
+    ChangeItem(usize),
+    DeleteItem(usize),
+    /// «آخر المشاكل»: the requests marked "it got me wrong", then the page's own.
+    MissedCopy,
+    MissedClear,
+    Copy,
+    Technical,
+    Clear,
+}
+
+/// Which page the window shows: the three look and work alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Book {
+    Lessons,
+    Memory,
+    Problems,
 }
 
 /// What the one text box writes.
@@ -76,6 +99,12 @@ enum Field {
     Name(usize),
     Means(usize),
     Step(usize),
+    /// «ذاكرتي»: an entry's meaning, the program of a kind that has none
+    /// yet, a new word ("word = meaning"), a new note.
+    Item(usize),
+    Kind(usize),
+    NewWord,
+    NewNote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +116,11 @@ enum Style {
 }
 
 struct Page {
+    book: Book,
+    items: Vec<Item>,
+    runs: Vec<Run>,
+    /// «آخر المشاكل»: how many requests are marked "it got me wrong".
+    missed: usize,
     lessons: Vec<Lesson>,
     /// The lesson whose steps are open, and the steps as changed so far.
     open: Option<(usize, Vec<String>)>,
@@ -206,6 +240,28 @@ pub fn window() -> Option<HWND> {
 
 /// Opens the page (or brings it to the front) with these lessons.
 pub fn open(all: Vec<Lesson>) {
+    open_book(Book::Lessons, all, Vec::new(), Vec::new());
+}
+
+/// «ذاكرتي», with what the files hold now.
+pub fn open_memory(items: Vec<Item>) {
+    open_book(Book::Memory, Vec::new(), items, Vec::new());
+}
+
+/// «آخر المشاكل», with the runs that are kept.
+pub fn open_problems(runs: Vec<Run>) {
+    open_book(Book::Problems, Vec::new(), Vec::new(), runs);
+}
+
+fn book_title(book: Book) -> &'static str {
+    match book {
+        Book::Lessons => "My lessons",
+        Book::Memory => "My memory",
+        Book::Problems => "Recent problems",
+    }
+}
+
+fn open_book(book: Book, all: Vec<Lesson>, items: Vec<Item>, runs: Vec<Run>) {
     close();
     // SAFETY: windows of this thread; strings live for each call.
     unsafe {
@@ -226,7 +282,7 @@ pub fn open(all: Vec<Lesson>) {
         let _ = AdjustWindowRectEx(&mut frame, style, false, ex);
         let fw = (frame.right - frame.left).min(work[2] - work[0]);
         let fh = (frame.bottom - frame.top).min(work[3] - work[1]);
-        let title = wide(&tr("My lessons"));
+        let title = wide(&tr(book_title(book)));
         let Ok(win) = CreateWindowExW(
             ex,
             w!("WindoliveLessons"),
@@ -281,6 +337,14 @@ pub fn open(all: Vec<Lesson>) {
         SendMessageW(edit, WM_SETFONT, Some(WPARAM(fonts.body.0 as usize)), Some(LPARAM(1)));
         PAGE.with(|p| {
             *p.borrow_mut() = Some(Page {
+                book,
+                items,
+                runs,
+                missed: if book == Book::Problems {
+                    super::app::missed_count()
+                } else {
+                    0
+                },
                 lessons: all,
                 open: None,
                 field: None,
@@ -318,9 +382,9 @@ pub fn close() {
 /// The language changed: an open page is made again in the new one.
 pub fn relabel() {
     if window().is_some()
-        && let Some(all) = with(|p| p.lessons.clone())
+        && let Some((book, all, items, runs)) = with(|p| (p.book, p.lessons.clone(), p.items.clone(), p.runs.clone()))
     {
-        open(all);
+        open_book(book, all, items, runs);
     }
 }
 
@@ -406,6 +470,16 @@ impl Page {
             Act::Save => ('\u{E74E}', "Save the changes", Style::Primary),
             Act::Again => ('\u{E72C}', "Show it to me again", Style::Soft),
             Act::Back => ('\u{E711}', "Back without saving", Style::Plain),
+            Act::NewWord => ('\u{E710}', "A word of mine", Style::Primary),
+            Act::NewNote => ('\u{E70B}', "A note", Style::Soft),
+            Act::Pick(_) => ('\u{E70F}', "Choose", Style::Soft),
+            Act::ChangeItem(_) => ('\u{E70F}', "Change", Style::Soft),
+            Act::DeleteItem(_) => ('\u{E74D}', "Delete", Style::Danger),
+            Act::MissedCopy => ('\u{E8C8}', "Copy them", Style::Soft),
+            Act::MissedClear => ('\u{E74D}', "Delete them", Style::Danger),
+            Act::Copy => ('\u{E8C8}', "Copy", Style::Primary),
+            Act::Technical => ('\u{E7C3}', "The technical file", Style::Soft),
+            Act::Clear => ('\u{E74D}', "Clear the record", Style::Danger),
         };
         // A step's buttons are pictures only; their words are for the tip
         // and the screen reader.
@@ -420,9 +494,22 @@ impl Page {
                 Act::Down(i) => i + 1 >= steps,
                 Act::Remove(_) => steps < 2,
                 Act::Save => !self.changed(),
+                Act::Copy => self.runs.iter().all(|r| history::problems(r).is_empty()),
+                Act::Clear => self.runs.iter().all(|r| r.entries.is_empty()),
                 _ => false,
             };
-        let header = matches!(act, Act::TeachNew | Act::Save | Act::Again | Act::Back);
+        let header = matches!(
+            act,
+            Act::TeachNew
+                | Act::Save
+                | Act::Again
+                | Act::Back
+                | Act::NewWord
+                | Act::NewNote
+                | Act::Copy
+                | Act::Technical
+                | Act::Clear
+        );
         s.buttons.push(Wanted {
             act,
             glyph,
@@ -468,6 +555,323 @@ impl Page {
     }
 
     fn scene(&self, width: i32) -> Scene {
+        match self.book {
+            Book::Lessons => self.lessons_scene(width),
+            Book::Memory => self.memory_scene(width),
+            Book::Problems => self.problems_scene(width),
+        }
+    }
+
+    /// A card with nothing in it but a picture and a line of words.
+    fn empty(&self, s: &mut Scene, x0: i32, cw: i32, y: i32, glyph: char, words: String) -> i32 {
+        let px = |v: i32| self.px(v);
+        let inset = px(18);
+        let h = ui::measure(self.fonts.body, &words, cw - 2 * inset).max(px(24));
+        s.badges.push((x0 + cw / 2 - px(20), y + px(28), glyph));
+        s.texts.push(Text {
+            text: words,
+            font: self.fonts.body,
+            ink: color::MUTED,
+            r: rect(x0 + inset, y + px(84), cw - 2 * inset, h),
+            wrap: true,
+            center: true,
+        });
+        s.cards.push(rect(x0, y, cw, px(112) + h));
+        y + px(128) + h
+    }
+
+    /// A line of small words over a group of cards.
+    fn heading(&self, s: &mut Scene, x0: i32, cw: i32, y: i32, words: String) -> i32 {
+        let px = |v: i32| self.px(v);
+        self.text(
+            s,
+            words,
+            self.fonts.button,
+            color::MUTED,
+            rect(x0 + px(4), y, cw - px(8), px(22)),
+            false,
+        );
+        y + px(30)
+    }
+
+    /// «ذاكرتي»: the program for each kind of work, the person's own words,
+    /// and their notes for the model.
+    fn memory_scene(&self, width: i32) -> Scene {
+        let px = |v: i32| self.px(v);
+        let arabic = i18n::arabic();
+        let mut s = Scene::default();
+        let (x0, cw) = (px(PAD), width - 2 * px(PAD));
+        let inset = px(18);
+        let gap = px(8);
+        let hy = px(HEAD) - px(48);
+        let mut x = x0;
+        for act in [Act::NewWord, Act::NewNote] {
+            x += self.button(&mut s, x, hy, act, "") + gap;
+        }
+        let tx = x0 + inset + px(56);
+        let tw = cw - 2 * inset - px(56);
+        let mut y = px(6);
+        // A new word or note is written at the top, where it will appear.
+        if let Some(field @ (Field::NewWord | Field::NewNote)) = self.field {
+            let top = y;
+            let (glyph, hint) = if field == Field::NewWord {
+                (
+                    '\u{E8BD}',
+                    "Write your word, then =, then what it means. Like: work = the Projects folder",
+                )
+            } else {
+                ('\u{E70B}', "Write something I should know about you. It runs nothing.")
+            };
+            s.badges.push((x0 + inset, top + px(16), glyph));
+            y += px(14);
+            self.text(
+                &mut s,
+                tr(hint),
+                self.fonts.body,
+                color::MUTED,
+                rect(tx, y, tw, px(22)),
+                false,
+            );
+            y += px(30);
+            self.write(&mut s, tx, y, tw, String::new());
+            y += px(42) + px(14);
+            s.cards.push(rect(x0, top, cw, y - top));
+            y += px(12);
+        }
+        y = self.heading(&mut s, x0, cw, y, tr("The program I open for you"));
+        for (k, kind) in mine::KINDS.iter().enumerate() {
+            let top = y;
+            let at = self
+                .items
+                .iter()
+                .position(|i| matches!(i, Item::Prefer { what, .. } if what == kind.0));
+            s.badges.push((x0 + inset, top + px(16), '\u{E74C}'));
+            y += px(14);
+            let name = mine::kind_name(kind.0, arabic).to_string();
+            let editing = self.field == Some(Field::Kind(k)) || at.is_some_and(|i| self.field == Some(Field::Item(i)));
+            let title = match at {
+                Some(i) if !editing => mine::title(&self.items[i], arabic),
+                _ => name.clone(),
+            };
+            self.text(
+                &mut s,
+                title,
+                self.fonts.name,
+                color::INK,
+                rect(tx, y, tw, px(24)),
+                false,
+            );
+            y += px(26);
+            if editing {
+                let value = at
+                    .map(|i| mine::text_of(&self.items[i]).to_string())
+                    .unwrap_or_default();
+                self.write(&mut s, tx, y, tw, value);
+                y += px(42) + px(12);
+            } else {
+                let about = match at {
+                    Some(i) => mine::about(&self.items[i], arabic),
+                    None => tr("Not chosen: I open the one Windows uses."),
+                };
+                self.text(
+                    &mut s,
+                    about,
+                    self.fonts.body,
+                    color::MUTED,
+                    rect(tx, y, tw, px(22)),
+                    false,
+                );
+                y += px(32);
+                let mut x = tx;
+                match at {
+                    Some(i) => {
+                        for act in [Act::ChangeItem(i), Act::DeleteItem(i)] {
+                            x += self.button(&mut s, x, y, act, &name) + gap;
+                        }
+                    }
+                    None => {
+                        self.button(&mut s, x, y, Act::Pick(k), &name);
+                    }
+                }
+                y += px(36) + px(16);
+            }
+            s.cards.push(rect(x0, top, cw, y - top));
+            y += px(12);
+        }
+        for (words, notes) in [("My own words", false), ("Notes for the model", true)] {
+            let of: Vec<usize> = (0..self.items.len())
+                .filter(|&i| match &self.items[i] {
+                    Item::Means { .. } => !notes,
+                    Item::Note { .. } => notes,
+                    Item::Prefer { .. } => false,
+                })
+                .collect();
+            y = self.heading(&mut s, x0, cw, y + px(6), tr(words));
+            if of.is_empty() {
+                let none = if notes {
+                    "No notes yet. Press \"A note\" and write what I should know about you."
+                } else {
+                    "No words yet. Press \"A word of mine\", or say: when I say work I mean the Projects folder."
+                };
+                y = self.empty(&mut s, x0, cw, y, if notes { '\u{E70B}' } else { '\u{E8BD}' }, tr(none));
+            }
+            for i in of {
+                let item = &self.items[i];
+                let top = y;
+                s.badges
+                    .push((x0 + inset, top + px(16), if notes { '\u{E70B}' } else { '\u{E8BD}' }));
+                y += px(14);
+                let title = mine::title(item, arabic);
+                let th = if notes {
+                    ui::measure(self.fonts.name, &title, tw).max(px(24))
+                } else {
+                    px(24)
+                };
+                self.text(
+                    &mut s,
+                    title.clone(),
+                    self.fonts.name,
+                    color::INK,
+                    rect(tx, y, tw, th),
+                    notes,
+                );
+                y += th + px(2);
+                if self.field == Some(Field::Item(i)) {
+                    self.write(&mut s, tx, y + px(4), tw, mine::text_of(item).to_string());
+                    y += px(46) + px(12);
+                } else {
+                    self.text(
+                        &mut s,
+                        mine::about(item, arabic),
+                        self.fonts.body,
+                        color::MUTED,
+                        rect(tx, y, tw, px(22)),
+                        false,
+                    );
+                    y += px(32);
+                    let mut x = tx;
+                    for act in [Act::ChangeItem(i), Act::DeleteItem(i)] {
+                        x += self.button(&mut s, x, y, act, &title) + gap;
+                    }
+                    y += px(36) + px(16);
+                }
+                s.cards.push(rect(x0, top, cw, y - top));
+                y += px(12);
+            }
+        }
+        s.tall = y + px(12);
+        s
+    }
+
+    /// «آخر المشاكل»: the requests where something failed, newest first,
+    /// each run of the app under its version, date and time.
+    fn problems_scene(&self, width: i32) -> Scene {
+        let px = |v: i32| self.px(v);
+        let arabic = i18n::arabic();
+        let mut s = Scene::default();
+        let (x0, cw) = (px(PAD), width - 2 * px(PAD));
+        let inset = px(18);
+        let gap = px(8);
+        let hy = px(HEAD) - px(48);
+        let mut x = x0;
+        for act in [Act::Copy, Act::Technical, Act::Clear] {
+            x += self.button(&mut s, x, hy, act, "") + gap;
+        }
+        let tx = x0 + inset + px(56);
+        let tw = cw - 2 * inset - px(56);
+        let mut y = px(6);
+        if self.missed > 0 {
+            // What the person marked themselves, whether a step failed or not.
+            let top = y;
+            s.badges.push((x0 + inset, top + px(16), '\u{E783}'));
+            y += px(14);
+            let title = tr(&format!("Requests you marked \"It got me wrong\": {}", self.missed));
+            self.text(
+                &mut s,
+                title.clone(),
+                self.fonts.name,
+                color::INK,
+                rect(tx, y, tw, px(24)),
+                false,
+            );
+            y += px(26);
+            let about = tr("On this PC only. Copy them to show someone yourself; nothing is sent.");
+            let h = ui::measure(self.fonts.body, &about, tw).max(px(22));
+            self.text(&mut s, about, self.fonts.body, color::MUTED, rect(tx, y, tw, h), true);
+            y += h + px(10);
+            let mut x = tx;
+            for act in [Act::MissedCopy, Act::MissedClear] {
+                x += self.button(&mut s, x, y, act, &title) + gap;
+            }
+            y += px(36) + px(16);
+            s.cards.push(rect(x0, top, cw, y - top));
+            y += px(12);
+        }
+        let mut any = false;
+        for run in self.runs.iter().rev() {
+            let found = history::problems(run);
+            if found.is_empty() {
+                continue;
+            }
+            any = true;
+            y = self.heading(&mut s, x0, cw, y + px(4), history::title(run, arabic));
+            for p in found.iter().rev() {
+                let top = y;
+                s.badges.push((x0 + inset, top + px(16), '\u{E7BA}'));
+                y += px(14);
+                let asked = if p.asked.is_empty() {
+                    tr("(no words)")
+                } else {
+                    p.asked.clone()
+                };
+                let th = ui::measure(self.fonts.name, &asked, tw - px(70)).max(px(24));
+                self.text(
+                    &mut s,
+                    asked,
+                    self.fonts.name,
+                    color::INK,
+                    rect(tx, y, tw - px(70), th),
+                    true,
+                );
+                let at = p.at.get(..5).unwrap_or(&p.at).to_string();
+                self.text(
+                    &mut s,
+                    at,
+                    self.fonts.body,
+                    color::MUTED,
+                    rect(tx + tw - px(60), y + px(2), px(60), px(22)),
+                    false,
+                );
+                y += th + px(6);
+                for what in &p.what {
+                    let h = ui::measure(self.fonts.body, what, tw).max(px(22));
+                    self.text(
+                        &mut s,
+                        what.clone(),
+                        self.fonts.body,
+                        color::MUTED,
+                        rect(tx, y, tw, h),
+                        true,
+                    );
+                    y += h + px(4);
+                }
+                y += px(12);
+                s.cards.push(rect(x0, top, cw, y - top));
+                y += px(12);
+            }
+        }
+        if !any {
+            let n = history::RUNS;
+            let none = tr(&format!(
+                "No problems in the last {n} runs. A request that fails shows up here: what you asked, what failed, and why."
+            ));
+            y = self.empty(&mut s, x0, cw, y, '\u{E73E}', none);
+        }
+        s.tall = y + px(12);
+        s
+    }
+
+    fn lessons_scene(&self, width: i32) -> Scene {
         let px = |v: i32| self.px(v);
         let arabic = i18n::arabic();
         let mut s = Scene::default();
@@ -588,18 +992,7 @@ impl Page {
                 let none = tr(
                     "Nothing yet. Press \"Teach a new lesson\", give it a name, and do the job once in front of me.",
                 );
-                let h = ui::measure(self.fonts.body, &none, cw - 2 * inset).max(px(24));
-                s.badges.push((x0 + cw / 2 - px(20), y + px(28), '\u{E7BE}'));
-                s.texts.push(Text {
-                    text: none,
-                    font: self.fonts.body,
-                    ink: color::MUTED,
-                    r: rect(x0 + inset, y + px(84), cw - 2 * inset, h),
-                    wrap: true,
-                    center: true,
-                });
-                s.cards.push(rect(x0, y, cw, px(112) + h));
-                y += px(128) + h;
+                y = self.empty(&mut s, x0, cw, y, '\u{E7BE}', none);
             }
         }
         s.tall = y + px(12);
@@ -607,6 +1000,21 @@ impl Page {
     }
 
     fn title(&self) -> (String, String) {
+        match self.book {
+            Book::Lessons => {}
+            Book::Memory => {
+                return (
+                    tr("My memory"),
+                    tr("What you told me about yourself. Your word wins over mine, and I use it at once."),
+                );
+            }
+            Book::Problems => {
+                return (
+                    tr("Recent problems"),
+                    tr("What you asked that did not work, and why. Kept on this PC only; nothing is sent."),
+                );
+            }
+        }
         match &self.open {
             Some((i, _)) => (
                 self.lessons.get(*i).map(|l| l.name.clone()).unwrap_or_default(),
@@ -713,6 +1121,10 @@ fn make(win: HWND) {
                 let _ = SetWindowTextW(edit, PCWSTR(value.as_ptr()));
                 let most = with(|p| match p.field {
                     Some(Field::Name(_)) => lessons::MAX_NAME,
+                    Some(Field::Item(i)) if matches!(p.items.get(i), Some(Item::Note { .. })) => mine::MAX_NOTE,
+                    Some(Field::Item(_) | Field::Kind(_)) => mine::MAX_MEAN,
+                    Some(Field::NewWord) => mine::MAX_SAY + mine::MAX_MEAN + 3,
+                    Some(Field::NewNote) => mine::MAX_NOTE,
                     _ => lessons::MAX_VALUE,
                 });
                 SendMessageW(edit, 0x00C5 /* EM_LIMITTEXT */, most.map(WPARAM), None);
@@ -844,10 +1256,15 @@ fn written() -> String {
 
 /// Asks the brain for a change; the page shows it once it is written.
 fn change(cmd: &'static str, request: String) {
+    let group = if with(|p| p.book) == Some(Book::Memory) {
+        "mine"
+    } else {
+        "lessons"
+    };
     with(|p| (p.busy, p.note) = (true, Some((tr("Saving…"), false))));
     again();
     std::thread::spawn(move || {
-        let result = super::app::brain_cli(&["lessons", cmd], &request);
+        let result = super::app::brain_cli(&[group, cmd], &request);
         if let Ok(mut r) = RESULT.lock() {
             *r = Some(result);
         }
@@ -865,15 +1282,22 @@ fn changed() {
         return;
     };
     let all = super::app::lessons_on_disk();
+    let items = super::app::mine_on_disk();
     with(|p| {
         p.busy = false;
         match result {
             // What is shown is what the file holds now.
+            Ok(()) if p.book == Book::Memory => {
+                p.items = items;
+                p.field = None;
+                p.note = Some((tr("Done"), false));
+            }
             Ok(()) => {
                 p.lessons = all;
                 (p.open, p.field, p.scroll) = (None, None, 0);
                 p.note = Some((tr("Done"), false));
             }
+            Err(e) if p.book == Book::Memory => p.note = Some((tr(mine::refusal(&e)), true)),
             Err(e) => p.note = Some((tr(lessons::refusal(&e)), true)),
         }
     });
@@ -966,6 +1390,71 @@ fn act(a: Act) {
         Act::Back => {
             with(|p| (p.open, p.field, p.note, p.scroll) = (None, None, None, 0));
         }
+        Act::NewWord => {
+            with(|p| (p.field, p.note, p.scroll) = (Some(Field::NewWord), None, 0));
+        }
+        Act::NewNote => {
+            with(|p| (p.field, p.note, p.scroll) = (Some(Field::NewNote), None, 0));
+        }
+        Act::Pick(k) => {
+            with(|p| (p.field, p.note) = (Some(Field::Kind(k)), None));
+        }
+        Act::ChangeItem(i) => {
+            with(|p| (p.field, p.note) = (Some(Field::Item(i)), None));
+        }
+        Act::DeleteItem(i) => {
+            if let Some(item) = with(|p| p.items.get(i).cloned()).flatten()
+                && super::app::sure(&format!(
+                    "Delete \"{}\" from My memory?",
+                    mine::title(&item, i18n::arabic())
+                ))
+            {
+                change("delete", mine::delete_request(&item));
+            }
+            return;
+        }
+        Act::MissedCopy => {
+            if let Some(w) = window() {
+                super::app::missed_copy(w);
+                with(|p| p.note = Some((tr("Copied. Paste it wherever you like."), false)));
+            }
+        }
+        Act::MissedClear => {
+            if !super::app::sure("Delete the requests you marked from this PC?") {
+                return;
+            }
+            let gone = super::app::missed_clear();
+            with(|p| {
+                p.missed = super::app::missed_count();
+                p.note = Some((tr(if gone { "Deleted." } else { "Could not delete." }), !gone));
+            });
+        }
+        Act::Copy => {
+            let text = with(|p| history::report(&p.runs, i18n::arabic())).unwrap_or_default();
+            let copied = window().is_some_and(|w| {
+                super::cmdlog::copy(w, &text);
+                true
+            });
+            let said = if copied {
+                "Copied. Paste it wherever you like."
+            } else {
+                "Could not copy."
+            };
+            with(|p| p.note = Some((tr(said), !copied)));
+        }
+        Act::Technical => {
+            super::app::open_technical_log();
+            return;
+        }
+        Act::Clear => {
+            if super::app::sure("Clear the record of what I did? The problems on this page go with it.") {
+                super::cmdlog::forget_history(env!("CARGO_PKG_VERSION"));
+                with(|p| (p.runs, p.scroll) = (super::app::history_on_disk(), 0));
+                with(|p| p.note = Some((tr("Cleared"), false)));
+            } else {
+                return;
+            }
+        }
     }
     again();
 }
@@ -974,6 +1463,9 @@ fn act(a: Act) {
 /// meaning is saved at once.
 fn keep() {
     let text = written();
+    if with(|p| p.book) == Some(Book::Memory) {
+        return keep_mine(text);
+    }
     let ask = with(|p| {
         let field = p.field?;
         if text.is_empty() {
@@ -981,6 +1473,7 @@ fn keep() {
             return None;
         }
         match field {
+            Field::Item(_) | Field::Kind(_) | Field::NewWord | Field::NewNote => None, // keep_mine
             Field::Step(i) => {
                 if let Some((_, steps)) = &mut p.open
                     && let Some(step) = steps.get_mut(i)
@@ -1009,6 +1502,52 @@ fn keep() {
     });
     match ask.flatten() {
         Some(ask) => change("edit", ask),
+        None => again(),
+    }
+}
+
+/// OK in the text box of «ذاكرتي»: saved at once by the brain.
+fn keep_mine(text: String) {
+    let ask = with(|p| {
+        let field = p.field?;
+        if text.is_empty() {
+            p.note = Some((tr("Write something first, or press Cancel."), true));
+            return None;
+        }
+        match field {
+            Field::Item(i) => {
+                let old = p.items.get(i)?.clone();
+                let new = mine::with_text(&old, &text);
+                if new == old {
+                    (p.field, p.note) = (None, None);
+                    return None;
+                }
+                Some(("edit", mine::edit_request(&old, &new)))
+            }
+            Field::Kind(k) => {
+                let what = mine::KINDS.get(k)?.0.to_string();
+                Some((
+                    "add",
+                    mine::add_request(&Item::Prefer {
+                        what,
+                        mean: text,
+                        uses: 0,
+                    }),
+                ))
+            }
+            Field::NewNote => Some(("add", mine::add_request(&Item::Note { text }))),
+            Field::NewWord => match mine::typed_meaning(&text) {
+                Some(item) => Some(("add", mine::add_request(&item))),
+                None => {
+                    p.note = Some((tr("Write the word, then =, then what it means."), true));
+                    None
+                }
+            },
+            _ => None,
+        }
+    });
+    match ask.flatten() {
+        Some((cmd, ask)) => change(cmd, ask),
         None => again(),
     }
 }
@@ -1304,6 +1843,10 @@ pub fn press(what: &str, n: usize) -> bool {
         "drop" => Act::Drop,
         "save" => Act::Save,
         "back" => Act::Back,
+        "word" => Act::NewWord,
+        "note" => Act::NewNote,
+        "pick" => Act::Pick(n),
+        "item" => Act::ChangeItem(n),
         _ => return false,
     };
     let Some(h) = with(|p| p.buttons.values().find(|b| b.act == a).map(|b| b.hwnd)).flatten() else {

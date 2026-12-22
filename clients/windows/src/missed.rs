@@ -68,7 +68,7 @@ fn line(e: &Entry, arabic: bool) -> String {
 }
 
 /// A step without the text it typed (it may be a message or a password).
-fn without_typed(step: &str) -> String {
+pub(crate) fn without_typed(step: &str) -> String {
     for lead in ["كتابة: ", "Type "] {
         if let Some(t) = step.strip_prefix(lead) {
             return format!("{lead}({})", t.chars().count());
