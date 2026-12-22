@@ -55,6 +55,7 @@ class PC:
     def __init__(self, ws, s):
         self.ws, self.s = ws, s
         self.held, self.lines, self.queue, self.said, self.problems, self.ended = [], [], [], [], [], []
+        self.stops = []  # every `computer.stop` the brain sent, by its number
 
     async def say(self, text):
         await send(self.ws, "input.text.append", text=text)
@@ -69,6 +70,8 @@ class PC:
                     for c in d["cmds"]:
                         self.held.append(c)
                         self.lines.append(c["line"])
+                elif kind == "computer.stop":
+                    self.stops.append(d["stop_id"])
                 elif kind == "queue.updated":
                     self.queue.append((d["count"], d["next"]))
                 elif kind == "say":
@@ -412,3 +415,100 @@ def test_a_request_about_it_keeps_the_window_it_meant():
     assert _in_front("window minimize", None) == "window minimize"
     assert _in_front('window volume "50"', "Notepad") == 'window volume "50"'
     assert _in_front("press cmd+d", "Notepad") == "press cmd+d"
+
+
+# ------------------------------------------------------ a stop the app confirms
+
+
+def test_a_stop_is_sent_to_the_app_and_the_next_command_waits_for_its_answer(monkeypatch):
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        await pc.command('open "Downloads"')
+        await send(pc.ws, "computer.input.nack", scope="escape")
+        await pc.pump(lambda: bool(pc.stops))
+        stop = pc.stops[-1]
+        assert not pc.s.stop_confirmed.is_set()
+        await pc.fresh()
+        await pc.say("افتح الوورد")
+        await pc.quiet(0.4)
+        # The app has not said that it stopped: nothing new is handed to it.
+        assert pc.lines == ['open "Downloads"'], pc.lines
+        await send(pc.ws, "computer.stopped", stop_id=stop, cmd_ids=[pc.held[0]["cmd_id"]], released=[])
+        await pc.answer('open "Word"')
+        assert pc.s.stop_confirmed.is_set()
+
+    play(monkeypatch, script, capabilities=("queue", "stop"))
+
+
+def test_an_answer_to_an_older_stop_confirms_nothing(monkeypatch):
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        await pc.command('open "Downloads"')
+        await send(pc.ws, "computer.input.nack", scope="escape")
+        await pc.pump(lambda: bool(pc.stops))
+        await send(pc.ws, "computer.stopped", stop_id=pc.stops[-1] - 1, cmd_ids=[], released=[])
+        await pc.quiet(0.2)
+        assert not pc.s.stop_confirmed.is_set()
+
+    play(monkeypatch, script, capabilities=("queue", "stop"))
+
+
+def test_an_app_that_does_not_confirm_leaves_the_stop_pending_and_nothing_new_starts(monkeypatch):
+    monkeypatch.setattr("windolive.server.session.STOP_CONFIRM_S", 0.3)
+
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        await pc.command('open "Downloads"')
+        await send(pc.ws, "computer.input.nack", scope="escape")
+        await pc.pump(lambda: bool(pc.stops))
+        await pc.fresh()
+        await pc.say("افتح الوورد")
+        await pc.pump(lambda: any("not confirmed" in p for p in pc.problems))
+        await pc.quiet(0.4)
+        assert pc.s.stop_pending
+        assert pc.lines == ['open "Downloads"'], pc.lines  # Word was never handed over
+        assert sum("not confirmed" in p for p in pc.problems) == 1  # said once
+        # The app answers late: the stop holds, and the next request runs.
+        await send(pc.ws, "computer.stopped", stop_id=pc.stops[-1], cmd_ids=[], released=[])
+        await pc.quiet(0.2)
+        assert not pc.s.stop_pending
+        await pc.fresh()
+        await pc.say("افتح الآلة الحاسبة")
+        await pc.answer('open "Calculator"')
+
+    play(monkeypatch, script, capabilities=("queue", "stop"))
+
+
+def test_the_result_of_a_stopped_command_starts_nothing(monkeypatch):
+    """The app answers the command it was running when the stop came. That
+    answer is late: the job is gone, and it may not move anything on."""
+
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        late = await pc.command('open "Downloads"')
+        await pc.say("افتح الوورد")
+        await pc.waiting(1)
+        await send(pc.ws, "computer.input.nack", scope="escape")
+        await pc.waiting(0)
+        await send(pc.ws, "computer.stopped", stop_id=pc.stops[-1], cmd_ids=[late["cmd_id"]], released=[])
+        await ack(pc.ws, late, ok=False, error="bad_command: stopped")
+        await pc.fresh()
+        await pc.quiet()
+        assert pc.lines == ['open "Downloads"'], pc.lines
+        assert not pc.s.turn_busy() and not pc.problems
+
+    play(monkeypatch, script, capabilities=("queue", "stop"))
+
+
+def test_without_the_stop_capability_no_stop_is_sent(monkeypatch):
+    async def script(pc):
+        await pc.say("افتح التنزيلات")
+        await pc.command('open "Downloads"')
+        await send(pc.ws, "computer.input.nack", scope="escape")
+        await pc.waiting(0) if pc.queue else await pc.quiet()
+        await pc.fresh()
+        await pc.say("افتح الوورد")
+        await pc.answer('open "Word"')
+        assert pc.stops == []
+
+    play(monkeypatch, script)

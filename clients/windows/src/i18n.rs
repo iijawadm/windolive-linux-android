@@ -366,6 +366,10 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("No speech heard", "ما سمعت كلام"),
     (
+        "The stop is not confirmed yet: the app has not answered. Nothing new starts until it does.",
+        "طلبت التوقف، بس لسه ما تأكد إنه وقف. ما راح يبدأ شي جديد لين يتأكد.",
+    ),
+    (
         "No speech heard. Is the mic on? (Windows Settings > Privacy > Microphone)",
         "ما سمعت كلام. المايك شغّال؟ (إعدادات ويندوز > الخصوصية > الميكروفون)",
     ),

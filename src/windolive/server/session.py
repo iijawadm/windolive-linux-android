@@ -282,6 +282,8 @@ LIVE_RESTARTS, LIVE_RESTART_WINDOW_S = 2, 300.0  # a dropped conversation comes 
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+STOP_CONFIRM_S = 2.0  # how long a new command waits for the app's `computer.stopped`
+STOP_PENDING = "The stop is not confirmed yet: the app has not answered. Nothing new starts until it does."
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -404,6 +406,9 @@ class Session(QueueSession, FastSession):
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
+        self.stop_seq = 0  # the last `computer.stop` sent (capability `stop`)
+        self.stop_confirmed = None  # set when the app answered it
+        self.stop_pending = False  # the app did not answer in time: nothing new starts
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -501,6 +506,8 @@ class Session(QueueSession, FastSession):
             await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
+        if kind == "computer.commands" and not await self.stop_answered():
+            return None  # the stop is still pending: nothing new is handed to the app
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
@@ -510,6 +517,28 @@ class Session(QueueSession, FastSession):
             return None
         finally:
             self.pending.pop(key, None)
+
+    async def stop_answered(self):
+        """Hold a new command until the app has said that the last stop took
+        hold: what it dropped, what it let go of. The stop is ahead of the
+        command on the wire, so the app handles it first either way; this
+        wait is so the brain never plans on a stop it only assumes."""
+        confirmed = self.stop_confirmed
+        if confirmed is None or confirmed.is_set():
+            return True
+        if not self.stop_pending:
+            try:
+                async with asyncio.timeout(STOP_CONFIRM_S):
+                    await confirmed.wait()
+                return True
+            except TimeoutError:
+                pass
+            # Stop pending: never said to be stopped, and nothing new starts
+            # until the app answers. Said once per stop.
+            self.stop_pending = True
+            log(f"stop {self.stop_seq}: pending, the app has not confirmed it after {STOP_CONFIRM_S:g} s")
+            await self.emit("error", code="stop_pending", message=STOP_PENDING)
+        return confirmed.is_set()
 
     @asynccontextmanager
     async def limited(self, seconds):
@@ -982,6 +1011,17 @@ class Session(QueueSession, FastSession):
                         self.resolve(current, r)
                     elif isinstance(r, dict) and r.get("cmd_id") in self.beside_ids:
                         self.resolve(r["cmd_id"], r)  # a level set beside the job (queue_session)
+            case "computer.stopped":
+                if d.get("stop_id") == self.stop_seq and self.stop_confirmed is not None:
+                    dropped, released = d.get("cmd_ids") or [], d.get("released") or []
+                    log(
+                        f"stop {self.stop_seq}: the app confirmed it"
+                        f" ({len(dropped)} command(s) dropped, {len(released)} key(s) or button(s) let go)"
+                    )
+                    if self.stop_pending:
+                        log(f"stop {self.stop_seq}: it was pending, and now holds")
+                    self.stop_pending = False
+                    self.stop_confirmed.set()
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
@@ -2102,6 +2142,15 @@ class Session(QueueSession, FastSession):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
+            if "stop" in self.capabilities:
+                # After the cancels, so no command of the stopped job can
+                # follow it on the wire. The app cuts what it is doing, even
+                # a long text half typed, drops what it holds and answers
+                # `computer.stopped`.
+                self.stop_seq += 1
+                self.stop_confirmed = asyncio.Event()
+                self.stop_pending = False
+                await self.emit("computer.stop", stop_id=self.stop_seq)
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.

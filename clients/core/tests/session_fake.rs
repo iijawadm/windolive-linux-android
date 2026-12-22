@@ -1459,3 +1459,144 @@ fn marks_are_drawn_for_the_person_and_go_when_something_is_done() {
     run(&mut brain, &mut c, "clear");
     assert!(h.shown.borrow().is_empty());
 }
+
+// ------------------------------------------------------- the brain's stop
+
+#[test]
+fn the_brains_stop_drops_what_is_held_and_is_answered() {
+    let (mut c, mut brain, h) = drive_session();
+    let batch = json!({"cmds": [cmd("c1", "hold shift"), cmd("c2", "wait 5000"), cmd("c3", "press a")]});
+    brain.say("computer.commands", batch);
+    c.pump(T).unwrap();
+    brain.expect("computer.command.results"); // c1 ran; c2 waits
+    brain.say("computer.stop", json!({"stop_id": 4}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.stopped"),
+        json!({"stop_id": 4, "cmd_ids": ["c2", "c3"], "released": ["shift"]})
+    );
+    let dropped = brain.expect("computer.command.results")["results"].clone();
+    assert_eq!(dropped[0]["error"], json!("bad_command: stopped"));
+    assert_eq!(dropped[1]["error"], json!("bad_command: stopped"));
+    c.pump(Duration::ZERO).unwrap();
+    assert!(brain.idle());
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(posted, ["key_down shift", "key_up shift"], "never `press a`");
+    // With nothing held it still answers: the brain waits for this.
+    brain.say("computer.stop", json!({"stop_id": 5}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.stopped"),
+        json!({"stop_id": 5, "cmd_ids": [], "released": []})
+    );
+}
+
+#[test]
+fn a_stop_that_arrives_behind_a_batch_comes_before_the_batchs_next_command() {
+    // Both are on the wire before the client reads: the commands first.
+    let (mut c, mut brain, h) = drive_session();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "press a"), cmd("c2", "press b")]}),
+    );
+    brain.say("computer.stop", json!({"stop_id": 1}));
+    for _ in 0..4 {
+        c.pump(Duration::from_millis(20)).unwrap();
+    }
+    let stopped = brain.expect("computer.stopped");
+    assert_eq!(stopped["cmd_ids"], json!(["c1", "c2"]), "{stopped}");
+    assert!(h.posted.borrow().is_empty(), "nothing was pressed after the stop");
+}
+
+type Hook = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut()>>>>;
+
+/// Sends the brain's stop when the first piece of a text has been typed.
+struct StopsMidway {
+    inner: Box<dyn Input>,
+    after_first: Hook,
+}
+
+impl Input for StopsMidway {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        let out = self.inner.post(events, mode, target);
+        if let Some(mut hook) = self.after_first.borrow_mut().take() {
+            hook();
+        }
+        out
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.inner.release_all()
+    }
+}
+
+#[test]
+fn a_stop_cuts_a_long_text_while_it_is_typed() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windolive_client_core::session::TYPE_PIECE;
+
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let hook: Hook = Rc::new(RefCell::new(None));
+    backends.input = Box::new(StopsMidway {
+        inner: backends.input,
+        after_first: hook.clone(),
+    });
+    let mut cfg = ClientConfig::new("windolive-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let brain = Rc::new(RefCell::new(Brain(brain_end)));
+    brain
+        .borrow_mut()
+        .say("session.created", json!({"session": "s_1", "brain": "windolive/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.borrow_mut().expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.borrow_mut().idle() {}
+
+    let text = "a".repeat(TYPE_PIECE * 3);
+    let b = brain.clone();
+    *hook.borrow_mut() = Some(Box::new(move || {
+        b.borrow_mut().say("computer.stop", json!({"stop_id": 9}));
+    }));
+    brain.borrow_mut().say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", &format!("type \"{text}\"")), cmd("c2", "press return")]}),
+    );
+    for _ in 0..4 {
+        c.pump(Duration::from_millis(20)).unwrap();
+    }
+    let mut brain = brain.borrow_mut();
+    let cut = brain.expect("computer.command.results")["results"].clone();
+    assert_eq!(cut[0]["cmd_id"], json!("c1"));
+    assert_eq!(cut[0]["error"], json!("bad_command: stopped"), "{cut}");
+    let stopped = brain.expect("computer.stopped");
+    assert_eq!(stopped["cmd_ids"], json!(["c1", "c2"]), "{stopped}");
+    let typed: usize = h
+        .posted
+        .borrow()
+        .iter()
+        .filter(|(_, e)| e.to_string().starts_with("text"))
+        .count();
+    let all: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert!(
+        !all.iter().any(|e| e.contains("return")),
+        "Enter never pressed: {all:?}"
+    );
+    assert!(
+        typed <= 1 || all.len() < TYPE_PIECE * 3,
+        "only the first piece went out: {}",
+        all.len()
+    );
+}

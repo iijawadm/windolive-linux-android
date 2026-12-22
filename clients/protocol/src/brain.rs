@@ -123,6 +123,15 @@ pub struct InputNack {
     pub released: Vec<String>,
 }
 
+/// The client's answer to `computer.stop`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Stopped {
+    pub stop_id: u64,
+    pub cmd_ids: Vec<String>,
+    pub released: Vec<String>,
+}
+
 /// A task id: the brain's own integer, or a string a client echoes back.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(untagged)]
@@ -378,6 +387,7 @@ pub enum ClientEvent {
     InputAudioEnd,
     CommandResults(CommandResults),
     InputNack(InputNack),
+    Stopped(Stopped),
     TaskActivate(TaskAction),
     TaskDismiss(TaskAction),
     TaskFinish(TaskAction),
@@ -416,6 +426,7 @@ impl ClientEvent {
             ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
+            ev::STOPPED => ClientEvent::Stopped(d(kind, data)?),
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
             ev::TASK_DISMISS => ClientEvent::TaskDismiss(d(kind, data)?),
             ev::TASK_FINISH => ClientEvent::TaskFinish(d(kind, data)?),
@@ -443,6 +454,7 @@ impl ClientEvent {
             ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,
+            ClientEvent::Stopped(_) => ev::STOPPED,
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,
             ClientEvent::TaskDismiss(_) => ev::TASK_DISMISS,
             ClientEvent::TaskFinish(_) => ev::TASK_FINISH,

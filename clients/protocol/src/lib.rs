@@ -57,14 +57,17 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
     /// Requests that wait their turn (the `queue` capability).
     pub const QUEUE_UPDATED: &str = "queue.updated";
+    pub const STOP: &str = "computer.stop";
+    pub const STOPPED: &str = "computer.stopped";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
+    ev::STOPPED,
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
@@ -80,7 +83,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 16] = [
+pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -97,11 +100,12 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
     ev::QUEUE_UPDATED,
+    ev::STOP,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 /// `queue`: a request made while a job runs waits its turn.
-pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "queue"];
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "queue", "stop"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -483,6 +487,20 @@ pub struct QueueUpdated {
     pub next: String,
 }
 
+/// The job was stopped: drop what is held, cut what runs, and answer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Stop {
+    pub stop_id: u64,
+}
+
+/// The client's answer to [`Stop`]: nothing of that job runs any more.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Stopped {
+    pub stop_id: u64,
+    pub cmd_ids: Vec<String>,
+    pub released: Vec<String>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -495,6 +513,7 @@ pub enum BrainEvent {
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
     QueueUpdated(QueueUpdated),
+    Stop(Stop),
     LiveState(LiveState),
     LiveTranscript(LiveTranscript),
     LiveActivity(LiveActivity),
@@ -527,6 +546,7 @@ impl BrainEvent {
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
             ev::QUEUE_UPDATED => BrainEvent::QueueUpdated(data(&env)?),
+            ev::STOP => BrainEvent::Stop(data(&env)?),
             ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
             ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
