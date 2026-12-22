@@ -48,7 +48,7 @@
 
 Download **`Windolive-windows-x64.msi`** from the [latest release](https://github.com/mustafabushra/WINDOLIVE/releases/latest) and run it. It installs:
 
-- the **WINDOLIVE app** with its icon in the Start menu: it sits next to the clock, no console window
+- the **WINDOLIVE app** with a shortcut on the desktop and in the Start menu: it sits next to the clock, no console window. The installer opens it when it finishes
 - the WINDOLIVE brain with its own signed python.org Python (nothing else to install)
 - `windolive-windows`, the command line client, on your PATH
 
@@ -80,7 +80,7 @@ Build the MSI yourself with `pwsh clients\windows\packaging\build-msi.ps1` (pinn
 
 ## Quick start
 
-**1. Start WINDOLIVE** from the Start menu. The first time, its **Settings** window opens:
+**1. Start WINDOLIVE**: the installer opens it when it finishes, and later it is on the desktop and in the Start menu. The first time, its **Settings** window opens:
 
 - pick the AI company (Google Gemini, OpenAI, OpenRouter, Anthropic or DeepSeek), click **Get a key**, and paste it. No PowerShell, no `setx`. The key is kept encrypted for your Windows account on this PC.
 - pick the model (the recommended one is first; Gemini 4 Carbon for a Gemini key, Claude Sonnet 5.5 for an OpenRouter or Anthropic key)
@@ -330,7 +330,7 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 
 بعد التثبيت:
 
-1. شغّل **WINDOLIVE** من قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
+1. **WINDOLIVE** يفتح لحاله أول ما يخلص التثبيت، وبعدها تلقاه على سطح المكتب وفي قائمة ابدأ. أول مرة تفتح لك نافذة **الإعدادات**: اختر الشركة (مثلاً Google Gemini) واضغط **Get a key** وانسخ المفتاح والصقه، بدون PowerShell. المفتاح ينحفظ مشفّر على جهازك.
    - **الضغط مع الكلام (Push to talk) يشتغل مع أي مفتاح:** لو عندك مفتاح Claude أو OpenRouter بس، يحوّل صوتك لنص على جهازك نفسه (Whisper، حوالي 250 ميجا ينزل مرة وحدة أول ما تتكلم، وتقدر تكتب لين يخلص). **المحادثة الحيّة اللي يرد عليك فيها بصوت تحتاج مفتاح Gemini (مجاني) أو OpenAI.** أضف مفتاح Gemini مع مفتاح Claude، وClaude يكمّل الشغل.
 2. أيقونته تطلع جنب الساعة. إذا ما شفتها اضغط السهم **^**.
 3. اضغط **Ctrl+Space** مرة وتكلّم، واضغطه مرة ثانية لما تخلص. (لو تبي الطريقة القديمة: اختر Push to talk في الإعدادات، واضغط مع الاستمرار وتكلّم.) أو اضغط على الأيقونة واكتب طلبك. **Esc مرتين** يوقف كل شي.
