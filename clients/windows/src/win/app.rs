@@ -87,7 +87,6 @@ const ID_CHECK_UPDATE: usize = 18;
 const ID_CMDLOG: usize = 19;
 const ID_MISSED_COPY: usize = 40;
 const ID_MISSED_CLEAR: usize = 41;
-const ID_MISSED_MAIL: usize = 42;
 const ID_LESSONS: usize = 43;
 const ID_TOUR: usize = 20;
 const ID_EDIT: i32 = 100;
@@ -921,40 +920,11 @@ fn got_me_wrong() {
 }
 
 /// The report the person may share themselves, on the clipboard.
-fn missed_report() -> String {
+fn copy_missed(hwnd: HWND) {
     let s = load_settings();
     let all = crate::missed::read(&missed_path());
-    crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"))
-}
-
-/// The same report in a new message of the person's own mail app: they read
-/// it and press Send, or not. It is copied too: a PC may have no mail app.
-fn mail_missed(hwnd: HWND) {
-    let to = crate::missed::DEVELOPER;
-    let report = missed_report();
+    let report = crate::missed::report(&all, env!("CARGO_PKG_VERSION"), s.model.as_deref().unwrap_or("auto"));
     super::cmdlog::copy(hwnd, &report);
-    let paste = tr("Paste the requests here (Ctrl+V), then send.");
-    let link = wide(&crate::missed::mail(to, env!("CARGO_PKG_VERSION"), &report, &paste));
-    // SAFETY: strings live for the call.
-    let opened = unsafe {
-        let done = ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(link.as_ptr()),
-            PCWSTR::null(),
-            None,
-            SW_SHOWNORMAL,
-        );
-        done.0 as isize > 32
-    };
-    log(&format!("got me wrong: mail app opened: {opened}"));
-    let copied = tr("The requests are copied. If no message opened, paste them into one to {address}.");
-    show(&copied.replace("{address}", to), Phase::Done);
-    hide_later(12000);
-}
-
-fn copy_missed(hwnd: HWND) {
-    super::cmdlog::copy(hwnd, &missed_report());
     show("Copied. Nothing was sent: paste it wherever you like.", Phase::Done);
     hide_later(6000);
 }
@@ -1204,10 +1174,6 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(about.as_ptr()));
             let copy = wide(&tr("Copy these requests (to paste to support yourself)"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_COPY, PCWSTR(copy.as_ptr()));
-            if !crate::missed::DEVELOPER.is_empty() {
-                let mail = wide(&tr("Send these requests to the developer (opens your mail app)"));
-                let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_MAIL, PCWSTR(mail.as_ptr()));
-            }
             let clear = wide(&tr("Delete these requests from this PC"));
             let _ = AppendMenuW(menu, MF_STRING, ID_MISSED_CLEAR, PCWSTR(clear.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -1264,7 +1230,6 @@ fn command(hwnd: HWND, id: usize) {
         ID_CMDLOG => open_command_log(),
         ID_LESSONS => super::lessons::open(lessons_on_disk()),
         ID_MISSED_COPY => copy_missed(hwnd),
-        ID_MISSED_MAIL => mail_missed(hwnd),
         ID_MISSED_CLEAR => {
             if let Err(e) = std::fs::remove_file(missed_path()) {
                 log(&format!("got me wrong: could not delete the list: {e}"));

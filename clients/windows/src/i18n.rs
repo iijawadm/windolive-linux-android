@@ -837,18 +837,6 @@ const TABLE: &[(&str, &str)] = &[
         "انسخ هالطلبات (تلصقها أنت للدعم)",
     ),
     ("Delete these requests from this PC", "امسح هالطلبات من جهازك"),
-    (
-        "Send these requests to the developer (opens your mail app)",
-        "أرسل هالطلبات للمطوّر (يفتح بريدك)",
-    ),
-    (
-        "Paste the requests here (Ctrl+V), then send.",
-        "الصق الطلبات هنا (Ctrl+V)، وبعدها أرسل.",
-    ),
-    (
-        "The requests are copied. If no message opened, paste them into one to {address}.",
-        "انتسخت الطلبات. إذا ما فتح لك البريد، الصقها في رسالة إلى {address}.",
-    ),
     // My lessons.
     ("My lessons", "دروسي"),
     ("My lessons…", "دروسي…"),
@@ -1261,9 +1249,6 @@ mod tests {
             "Requests you marked \"It got me wrong\": 3, on this PC only",
             "Copy these requests (to paste to support yourself)",
             "Delete these requests from this PC",
-            "Send these requests to the developer (opens your mail app)",
-            "Paste the requests here (Ctrl+V), then send.",
-            "The requests are copied. If no message opened, paste them into one to {address}.",
             "My lessons…",
             "Another lesson has this name. Choose a different one.",
             "This lesson is not there any more.",
