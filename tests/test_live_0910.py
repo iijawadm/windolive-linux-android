@@ -250,3 +250,48 @@ def test_a_dangerous_text_is_still_refused(monkeypatch):
     cmd = parse_line('type #1 "a\\nformat c: /y"', width=1000, height=1000, elements=table)
     v = asyncio.run(SafetyGate(LocalDecider(), platform="windows").assess(cmd, None, "Task: x"))
     assert v.action == "deny", v
+
+
+# ------------------------------- a pressed control that the screen answered
+
+
+def _press_then_done(monkeypatch, screen_changes):
+    import test_fast_flow as flow
+    from test_instant import frame, send
+    from test_numbers import button, ready
+
+    real_ack = flow.ack
+
+    async def ack(ws, c, **kw):
+        await real_ack(ws, c, **kw)
+        if screen_changes and c["line"] == "press #1":
+            await ws.send(frame(seq=40, color="red", ts=9.0))  # the dialog is gone
+            await send(ws, "media.frame.meta", seq=40, display=7)
+
+    monkeypatch.setattr(flow, "ack", ack)
+    ran = []
+
+    async def script(pc):
+        ready(pc, button("Don't save", 10))
+        ran.extend(await pc.ask("اختر عدم الحفظ", wait=20))
+
+    built = play(
+        monkeypatch,
+        script,
+        planner=['press #1\ndone "chose not to save"\n', 'open "Paint"\n', 'done "ok"\n'],
+        decider="local",
+    )
+    return ran, built
+
+
+def test_a_pressed_button_the_screen_answered_needs_no_second_look(monkeypatch):
+    """0.9.10, his marked request: after "Don't save" closed the program, the
+    extra look let the weaker model open the program again."""
+    ran, built = _press_then_done(monkeypatch, screen_changes=True)
+    assert ran == ["press #1"], ran
+    assert len(built) == 1, "one model turn: nothing was asked again"
+
+
+def test_a_pressed_button_with_no_answer_on_screen_is_still_looked_at(monkeypatch):
+    ran, built = _press_then_done(monkeypatch, screen_changes=False)
+    assert len(built) >= 2 and "Find on it the thing that proves" in str(built[1])

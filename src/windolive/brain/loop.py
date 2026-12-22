@@ -2306,6 +2306,17 @@ class Brain:
             self._last_mutating_cmd = None
         return no_change
 
+    async def _press_took(self, changes0) -> bool:
+        """Did the screen change after this turn's press of a numbered
+        control? Counted frames, as `_moved_since_mutation` does."""
+        if changes0 is None or self.cfg.dry_run:
+            return False
+        if self._last_dispatch_t is not None:
+            await self.ring.wait_change_after(
+                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+            )
+        return getattr(self.ring, "changes", changes0) != changes0
+
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame
         shows it (or one was counted since), False when newer frames came and
@@ -2694,6 +2705,13 @@ class Brain:
                     and bool(self._turn_unseen)
                     and getattr(self.decider, "name", "") == "local"
                 )
+                if blind and self._turn_unseen == {"el_press"} and await self._press_took(changes0):
+                    # The client pressed that very control, by its number, and
+                    # the screen answered: a dialog closed, a page changed. No
+                    # model has to look again (0.9.10: the weaker model used
+                    # its extra look to reopen the program it had just closed).
+                    self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
+                    blind = False
                 if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
