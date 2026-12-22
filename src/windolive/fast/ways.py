@@ -40,6 +40,15 @@ def named(text: str, ways: list[dict]) -> dict | None:
     for w in reversed(mine):
         if short and short == _key(w["name"]):
             return w
+    # The job was named with a whole teaching sentence ("لما أقول وضع التركيز،
+    # خفّض السطوع وافتح المستندات"): it is asked for by the phrase in it
+    # (0.9.10: saying the phrase went to the model, which did something else).
+    from . import teach
+
+    for w in reversed(mine):
+        said = teach.parse(w["name"])
+        if said and ((key and key == key_of(said[0])) or (short and short == _key(said[0]))):
+            return w
     return None
 
 
