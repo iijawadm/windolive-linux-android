@@ -580,6 +580,12 @@ pub fn step_line(n: usize, line: &str, mode: Mode, ok: bool, error: Option<&str>
     }
 }
 
+/// `open` of a link that starts a new message with its text filled in.
+fn is_compose(rest: &str) -> bool {
+    let link = rest.trim_matches('"').to_lowercase();
+    link.starts_with("mailto:") || link.starts_with("https://mail.google.com/mail/?view=cm")
+}
+
 /// A command line in plain words. Unknown lines are shown as they are.
 pub fn describe_line(line: &str) -> String {
     let line = line.trim();
@@ -617,6 +623,8 @@ pub fn describe_line(line: &str) -> String {
         "hold" => format!("hold {rest}"),
         "release" => format!("let go of {rest}"),
         "wait" => format!("wait {rest} ms"),
+        // Its text is the person's own, as typed text is: never shown or kept.
+        "open" if is_compose(rest) => "open a new message".into(),
         "open" => format!("open {rest}"),
         "window" if matches!(nums.first(), Some(&"volume" | &"brightness")) => format!("set {rest}"),
         "window" if matches!(nums.first(), Some(&"mute" | &"unmute")) => format!("{rest} the sound"),
@@ -1263,5 +1271,15 @@ mod step_tests {
         assert_eq!(describe_line("click 5 6 right"), "right-click at 5, 6");
         assert_eq!(describe_line("move 1 2"), "move the pointer to 1, 2");
         assert_eq!(describe_line("frobnicate 1"), "frobnicate 1");
+        for link in [
+            "mailto:sami@example.com?body=secret%20words",
+            "https://mail.google.com/mail/?view=cm&fs=1&to=sami%40example.com&body=secret",
+        ] {
+            assert_eq!(describe_line(&format!("open \"{link}\"")), "open a new message");
+        }
+        assert_eq!(
+            describe_line("open \"https://mail.google.com\""),
+            "open \"https://mail.google.com\""
+        );
     }
 }

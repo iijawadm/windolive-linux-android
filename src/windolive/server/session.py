@@ -251,7 +251,7 @@ def failure_message(result) -> str:
         # No model text in it: the reason only counts turns (public #1226).
         text = (
             "Stopped: every planned line was refused for several turns, so nothing ran "
-            "(for example a system shortcut, which Background and Private mode never send)"
+            "(each was not what was asked, or not allowed)"
         )
     elif result.status == "stuck":
         # The repeat guard's reason quotes the repeated lines, which can hold
@@ -977,7 +977,10 @@ class Session(QueueSession, FastSession):
                     # The bar's "it got me wrong" button.
                     if self.job is not None and not self.job.done():
                         await self.stop(why="the didn't-understand-me button")  # it is still doing the wrong thing
-                    self.fast_wrong(self.PRESSED_WRONG_S)
+                    # The button reports; it does not send the request to the
+                    # model from now on (it did, and a report of a slow or
+                    # failed command made that command slower for a week).
+                    self.last_fast = None
                     if not d["text"].strip():
                         return
                 if spoken:
@@ -1627,8 +1630,6 @@ class Session(QueueSession, FastSession):
         if self.last_fast is None or not fast.is_correction(text):
             return None
         return self.fast_wrong()
-
-    PRESSED_WRONG_S = 600.0  # the button names the last request, however long ago it was
 
     def fast_wrong(self, within_s=FAST_CORRECTION_S):
         """The user said the fast command that just ran was the wrong thing

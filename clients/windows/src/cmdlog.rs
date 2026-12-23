@@ -300,6 +300,7 @@ pub fn describe_ar(what: &str) -> String {
         "turn Bluetooth on" => return "تشغيل البلوتوث".into(),
         "turn Bluetooth off" => return "إيقاف البلوتوث".into(),
         "start teach mode" => return "بدء وضع التعليم".into(),
+        "open a new message" => return "فتح رسالة جديدة".into(),
         "open My lessons" => return "فتح دروسي".into(),
         "open Windolive's settings" => return "فتح إعدادات Windolive".into(),
         "open My memory" => return "فتح ذاكرتي".into(),

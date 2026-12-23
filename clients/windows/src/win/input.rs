@@ -414,6 +414,9 @@ impl Input for WinInput {
                 return super::shell::icons(action == WindowAction::ShowIcons);
             }
             WindowAction::SaveAs => return super::save::save_as(name, |keys| self.chord(keys)),
+            WindowAction::Close | WindowAction::Minimize if crate::launch::is_start(name) => {
+                return super::window::close_start(|keys| self.chord(keys));
+            }
             _ => {}
         }
         if action.of_the_pc() {

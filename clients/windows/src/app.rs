@@ -1032,6 +1032,7 @@ pub const PROBLEM_LIVE_ENDED: &str =
     "The voice conversation dropped and did not come back. Press the shortcut to talk again.";
 pub const PROBLEM_TOO_LONG: &str = "The task took too long, so it was stopped.";
 pub const PROBLEM_REPEATING: &str = "The same step kept repeating and nothing changed, so I stopped.";
+pub const PROBLEM_NO_WAY: &str = "I did not find a right way to do that, so I did nothing. Say it in other words.";
 pub const PROBLEM_NOT_SEEN: &str = "I could not see that it worked. Look at the screen, and tell me if it did not.";
 pub const PROBLEM_UNFINISHED: &str = "I tried many steps and did not finish. Say it another way, or in smaller parts.";
 pub const PROBLEM_WORKING: &str = "Still working on the last task. Say stop first, or wait a moment.";
@@ -1040,13 +1041,17 @@ pub const PROBLEM_OTHER: &str =
     "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
 
 /// The client's own refusals, by the code they begin with.
-pub const REFUSALS: [(&str, &str); 29] = [
+pub const REFUSALS: [(&str, &str); 30] = [
     (
         "bad_command: interrupted by the user",
         "You moved the mouse or pressed a key, so I stopped.",
     ),
     ("bad_command: stopped by the user", "You stopped it."),
     ("open_not_found", "There is no app or folder with that name on this PC."),
+    (
+        "denied: windolive does not",
+        "I do not open command windows such as CMD or PowerShell. That keeps your PC safe.",
+    ),
     ("window_not_found", "No open window has that name."),
     (
         "window_unchanged",
@@ -1156,6 +1161,8 @@ pub fn plain_problem(error: &str) -> String {
         PROBLEM_TOO_LONG.into()
     } else if has(&["kept repeating", "over and over"]) {
         PROBLEM_REPEATING.into()
+    } else if has(&["planned line was refused", "nothing ran"]) {
+        PROBLEM_NO_WAY.into()
     } else if has(&["without verification"]) {
         PROBLEM_NOT_SEEN.into()
     } else if has(&["without finishing"]) {
@@ -1238,6 +1245,24 @@ pub const ICON: &[u8] = include_bytes!("../packaging/windolive.ico");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.9.11, his "آخر المشاكل" page: English and wrong reasons.
+    #[test]
+    fn a_refused_shell_and_a_job_with_no_way_are_said_plainly() {
+        for raw in [
+            "denied: Windolive does not open CMD (shells and script hosts)",
+            "denied: Windolive does not bring shells and script hosts to the front",
+        ] {
+            assert!(plain_problem(raw).starts_with("I do not open command windows"), "{raw}");
+        }
+        let raw = "Stopped: every planned line was refused for several turns, so nothing ran (each was not what was asked, or not allowed)";
+        assert_eq!(plain_problem(raw), PROBLEM_NO_WAY);
+        for plain in [PROBLEM_NO_WAY, &plain_problem("denied: Windolive does not open CMD")] {
+            assert_ne!(crate::i18n::to_arabic(plain), *plain, "no Arabic for {plain}");
+        }
+        assert!(crate::launch::is_start(" Start ") && crate::launch::is_start("start menu"));
+        assert!(!crate::launch::is_start("Start11") && !crate::launch::is_start(""));
+    }
 
     #[test]
     fn arabic_lines_read_right_to_left() {
@@ -1349,6 +1374,7 @@ mod tests {
             PROBLEM_LIVE_ENDED,
             PROBLEM_TOO_LONG,
             PROBLEM_REPEATING,
+            PROBLEM_NO_WAY,
             PROBLEM_NOT_SEEN,
             PROBLEM_UNFINISHED,
             PROBLEM_WORKING,

@@ -119,6 +119,8 @@ class Mine:
         """(key of the words said, entry), the longest first."""
         out = []
         for e in self._entries:
+            if e["kind"] == "prefer" and not _is_program(e["mean"]):
+                continue  # 0.9.11: "ايميلي هو <address>" made "open the mail" open the address
             for say in KINDS[e["what"]] if e["kind"] == "prefer" else (e["say"],):
                 if k := _key(say):
                     out.append((k, e))
@@ -226,6 +228,11 @@ class Mine:
                 self._save()
 
 
+def _is_program(mean: str) -> bool:
+    """A preference names a program. An address or a link is not one."""
+    return "@" not in mean and "://" not in mean
+
+
 def _text(v: object, cap: int) -> str:
     return " ".join(str(v).split())[:cap] if isinstance(v, str) else ""
 
@@ -276,7 +283,7 @@ def told(text: str) -> dict | None:
             return None
     if ws and ws[0] in _MINE_AR and len(ws) > 1:
         mean = " ".join(w for w in text.split()[1:] if fold(w) not in _FILLER).strip(" .،")
-        return {"kind": "prefer", "what": _MINE_AR[ws[0]], "mean": mean} if mean else None
+        return {"kind": "prefer", "what": _MINE_AR[ws[0]], "mean": mean} if mean and _is_program(mean) else None
     if ws[:2] == ["my", "browser"] and len(ws) > 3 and ws[2] == "is":
         return {"kind": "prefer", "what": "browser", "mean": " ".join(text.split()[3:]).strip(" .")}
     return None

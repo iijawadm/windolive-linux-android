@@ -588,6 +588,7 @@ class SessionBrain(Brain):
         self._did: list[Command] = []  # what this turn ran, and it worked
         self._just_ran = ""  # the last line that worked, see _ran_already
         self._again = 0
+        self._told_language = False
         self._told_type_into = False
         self._planned = False  # a model writes the lines
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
@@ -855,12 +856,29 @@ class SessionBrain(Brain):
         """Why this line is surely not what the user asked for, and what is;
         None for every other line."""
         words = clean(self.task).folded
+        if cmd.verb == "say" and not self._told_language:
+            # 0.9.11: a weak model answered an Arabic request in English, and
+            # the voice read it out. Asked once; a second English line is kept
+            # (an answer in the wrong language is better than none). Never a
+            # `done`: asking for that again is one more turn in which a weak
+            # model acts again (tests/test_live_0910.py).
+            text = str(cmd.args.get("text") or "")
+            if is_arabic(self.task) and not is_arabic(text) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4:
+                self._told_language = True
+                return "the user speaks Arabic. Write the same line again with its words in Arabic"
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
             if keys == {"cmd", "x"} and not POWER_WORDS & set(words):
                 return (
                     "a letter in that menu can shut the PC down or put it to sleep, and the user did not ask for that. "
                     "Do it another way; if it is not clear what the user wants, ask with say"
+                )
+            if keys == {"cmd", "d"}:
+                # 0.9.11: the desktop was shown, then a second win+d two turns
+                # later brought every window back.
+                return (
+                    "it is a switch: a second press brings every window back. Write window desktop to show the "
+                    "desktop (asking twice changes nothing), or window restore_all to bring the windows back"
                 )
             if keys == {"cmd", "shift", "r"}:
                 return (

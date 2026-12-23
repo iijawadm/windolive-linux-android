@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
 from ..commands import MAX_WAIT_MS, parse_line, quote
-from . import catalog, files, levels, named, numbers, undo
+from . import catalog, files, levels, mail, named, numbers, undo
 from .matcher import (
     Match,
     Words,
@@ -147,7 +147,9 @@ NOT_APPS = frozenset(
         "file files message messages chat photo picture image video song music movie link page tab account folder "
         "computer pc laptop screen sound light door email mail invoice report document spreadsheet presentation "
         "it this that them everything all new last first latest next previous window app program meeting door "
-        "wifi bluetooth internet dark mode bank note notes button menu شريط سطح مكتب taskbar desktop"
+        "wifi bluetooth internet dark mode bank note notes button menu شريط سطح مكتب taskbar desktop "
+        # 0.9.11: "وريني التبويبات كلها", "افتح النوافذ المنبثقة كلها" were looked up as a program.
+        "نوافذ تبويبات برامج تطبيقات صفحات مجلدات كلها كلهم جميعها كنترول كونترول تشغيل ار windows tabs apps programs pages folders"
     ).split()
 )
 
@@ -673,6 +675,22 @@ def match_desktop_again(w: Words, key: str) -> Plan | None:
 
 _SHOW = catalog.OPEN_VERBS | _f("اظهر اظهري تظهر وريني ورني show")
 
+_START = _f("ابدا ستارت start")
+_START_WORDS = _START | _f("قائمه القائمه قايمه شاشه الشاشه زر menu the screen")
+
+
+def match_start_closed(w: Words, key: str) -> Plan | None:
+    """ "اخفي شاشة ابدأ", "قفل قائمة ابدأ". Every word is known and Start is
+    named: "قفل الشاشة" is another thing. Never the Win key, which is a
+    switch and would open Start when it was closed."""
+    f = w.folded
+    if not 2 <= len(f) <= 4 or f[0] not in _CLOSE | _MIN | _f("شيل شيلي") or f[0] in _f("طفي اطفي"):
+        return None
+    rest = set(f[1:])
+    if not rest <= _START_WORDS or not rest & _START:
+        return None
+    return Plan(('window close "Start"',), "إغلاق قائمة ابدأ", kind="window", id="start_close", key=key)
+
 
 def again(text: str, about: str | None, last_lines: tuple[str, ...] = ()) -> Plan | None:
     """ "خليه 50" right after a command about the sound or the brightness,
@@ -1069,6 +1087,10 @@ def _rewritten(w: Words) -> bool:
 
 def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str]:
     """The fast plan of a request that is one command."""
+    if (new := mail.compose(text)) is not None:
+        link, address, gmail = new
+        label = f"رسالة جديدة إلى {address}" + (" في جيميل" if gmail else "") + " (أنت اللي ترسلها)"
+        return Plan((f"open {quote(link)}",), label, kind="open", id="compose", key=key_of(text)), "ok"
     w = clean(text)
     raw = split(text)
     if len(raw) >= 3 and raw.folded[0] == "ودي" and (raw.folded[-1] in _SIDES or stem(raw.folded[-1]) in _SIDES):
@@ -1090,6 +1112,7 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
     for p in (
         match_level(whole, key),
         match_desktop_again(whole, key),
+        match_start_closed(whole, key),
         match_new_folder(whole, key),  # "على سطح المكتب" is where it goes
         match_file_search(w, key),
         match_place(w, key),
