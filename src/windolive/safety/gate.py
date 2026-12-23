@@ -1886,6 +1886,7 @@ def risk_answer(answers, name: str) -> Answer | None:
 # may be the user's own from hours ago.
 UNDOES_FILES = "undoes the last change to files"
 EMPTIES_BIN = "empties the Recycle Bin for good"
+BINS_FILE = "puts a file or folder in the Recycle Bin"
 
 
 def window_closes(cmd: Command) -> str | None:
@@ -2074,6 +2075,8 @@ class SafetyGate:
             return Verdict("confirm", UNDOES_FILES)
         if cmd.verb == "window" and cmd.args.get("action") == "empty_bin":
             return Verdict("confirm", EMPTIES_BIN)
+        if cmd.verb == "window" and cmd.args.get("action") == "delete_files":
+            return Verdict("confirm", BINS_FILE)  # always, and by its name
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)

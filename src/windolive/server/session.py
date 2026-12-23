@@ -72,6 +72,10 @@ MEMORY_END = "<<<END USER MEMORY>>>"
 
 # A request with a time in it that the timer path could not take (0.9.10:
 # on, off three seconds later, and "it will go off in two minutes").
+LATER_NOTE = (
+    " [Only the first part happened. The rest is set on a timer and happens by itself when the time has passed: "
+    "say that it started and when the rest comes, never that all of it is done.]"
+)
 TIMED_HINT = (
     "This request has a time in it (after or for some minutes). You cannot wait that long and you cannot "
     "schedule anything: `wait` is for a few seconds only. Do only the part that is done now. Never do the later "
@@ -1764,7 +1768,9 @@ class Session(QueueSession, FastSession):
                     moved = await b.screen_moved()
             done_as = f"fast command ({intent.label})" if intent.label else "instant"
             if other is None or other == "ran":
-                self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed), t.id)
+                # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
+                rest = LATER_NOTE if run is not None and run.plan.more else ""
+                self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed) + rest, t.id)
             if other in ("asked", "planner"):
                 status = other
             elif ran and moved is not True:
@@ -1791,7 +1797,7 @@ class Session(QueueSession, FastSession):
                         self.fast_done = None
                     else:
                         self.undo_push(t.title, run.plan.lines)
-                    if not b.cfg.dry_run and t.id not in self.unseen:
+                    if not b.cfg.dry_run and t.id not in self.unseen and not run.plan.more:
                         self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:

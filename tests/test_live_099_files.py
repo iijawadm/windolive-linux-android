@@ -42,7 +42,7 @@ def test_one_line_does_it(said, line):
         "افتح ملف التقرير ولخصه",  # two jobs: the second needs a model
         "انقل ملف التقرير لأحمد",  # a person, not a folder
         "انقل الموعد لبكرة",
-        "احذف مجلد الرحلة",
+        "احذف الرحلة وفرغ السلة",  # 0.9.13: one named folder is a native delete; two jobs are not
     ],
 )
 def test_what_is_not_only_a_file_job_is_left_to_the_model(said):

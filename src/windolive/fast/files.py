@@ -131,6 +131,7 @@ _OF_IT = _f(
 )
 _MADE = _f("سجلته سجلتها سجلناه recorded")
 _VIDEO_ITSELF = _f("تسجيل التسجيل تسجيلي recording")
+_SHOWS = _f("وريني ورني وريه show")
 
 
 def last_recording(f: list[str], last_lines=()) -> bool:
@@ -141,6 +142,8 @@ def last_recording(f: list[str], last_lines=()) -> bool:
     rest = set(f[1:])
     if any(str(x).startswith("window record_stop") for x in last_lines):
         return True
+    if f[0] in _SHOWS and rest & _VIDEO_ITSELF:
+        return True  # "وريني تسجيل الشاشة": there is only the one that was made
     return bool(rest & _VIDEO_ITSELF and rest & _LATEST) or bool(rest & _MADE)
 
 
@@ -256,7 +259,7 @@ def icons_again(f: list[str], last_lines) -> str | None:
 _RADIO = _f("بلوتوث البلوتوث للبلوتوث bluetooth")
 _ON = re.compile(r"^[وف]?ب?(?:شغل|تشغل|تشغيل|فعل|تفعل|تفعيل)(?:ي|لي)?(?:ه|ها)?$|^(?:enable|start)$")
 _OFF = re.compile(
-    r"^[وف]?ب?(?:طفي|تطفي|اطفي|طف|اطف|اطفاء|اقفل|تقفل|قفل|سكر|تسكر|عطل|تعطل|تعطيل|ايقاف|وقف|اوقف|توقف)(?:ي|لي)?(?:ه|ها)?$"
+    r"^[وف]?ب?(?:طفي|تطفي|اطفي|طف|اطف|اطفاء|اغلق|تغلق|اغلاق|اقفل|تقفل|قفل|سكر|تسكر|عطل|تعطل|تعطيل|ايقاف|وقف|اوقف|توقف)(?:ي|لي)?(?:ه|ها)?$"
     r"|^(?:disable|stop)$"
 )
 _THERE = _f(

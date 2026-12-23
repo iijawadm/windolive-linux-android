@@ -489,6 +489,8 @@ RECOVERY_HINTS |= {
     "user asked to undo a change to their files, write window undo_files.",
     "files_missing": "nothing in that folder has that name, and nothing was moved. Look at the folder for its exact "
     "name, or ask the user. Never move another one.",
+    "files_kept": "that is one of the user's own main folders (Desktop, Documents...), which is never deleted. "
+    "Tell the user so.",
     "files_choose": "several things there have that name. Write the line again with the whole name and its ending.",
     "files_none": "no file is selected in the folder in front. If an earlier request already moved it, open the "
     "folder it went to and look there. Press the file once (press #N) so it is selected, then "
@@ -529,7 +531,7 @@ RECOVERY_HINTS |= {
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_missing", "files_choose", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
+    "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
@@ -589,6 +591,7 @@ class SessionBrain(Brain):
         self._just_ran = ""  # the last line that worked, see _ran_already
         self._again = 0
         self._told_language = False
+        self._choices: tuple[str, ...] = ()  # the client asked which one: these, and the user picks
         self._told_type_into = False
         self._planned = False  # a model writes the lines
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
@@ -771,6 +774,11 @@ class SessionBrain(Brain):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+                if str(error).split(":")[0].strip() in CHOICE_ERRORS:
+                    self._choices = (
+                        cmd.verb,
+                        *(x.strip() for x in str(error).rpartition(":")[2].split("|") if x.strip()),
+                    )
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
@@ -799,7 +807,7 @@ class SessionBrain(Brain):
         """The action of a line whose result is what a task is about: when it
         fails, nothing else on the screen shows that."""
         action = cmd.args.get("action") if cmd.verb == "window" else ""
-        return action if action in (*FILE_ACTIONS, "save_as", "record_start", "record_stop") else ""
+        return action if action in (*FILE_ACTIONS, "delete_files", "save_as", "record_start", "record_stop") else ""
 
     def _makes_up_for(self, cmd, action) -> bool:
         """May this line, which worked, have done what the refused one did not?"""
@@ -880,6 +888,20 @@ class SessionBrain(Brain):
                     "it is a switch: a second press brings every window back. Write window desktop to show the "
                     "desktop (asking twice changes nothing), or window restore_all to bring the windows back"
                 )
+            if keys & {"forwarddelete", "delete"} and (said := set(words)) & named.DELETE_WORDS:
+                # 0.9.12: "delete the folder Trip" became a Delete key on
+                # whatever was selected, four times, each with the user's yes.
+                if named.deletes(clean(self.task)) or (said & named.FILE_WORDS and not said & named.THIS_WORDS):
+                    return (
+                        "a key deletes whatever is selected now, which may not be what the user named. Write window "
+                        'delete_files "Desktop/NAME" with the name they said ("Files/NAME" when they did not say '
+                        "where it is): Windows finds it, asks the user once, and checks that it is gone"
+                    )
+                if "shift" in keys and "forwarddelete" in keys and said & named.FILE_WORDS:
+                    return (
+                        "shift+delete destroys the file for good. Write press delete: it goes to the Recycle Bin, "
+                        "where the user can still get it back"
+                    )
             if keys == {"cmd", "shift", "r"}:
                 return (
                     "that only opens a tool where the user has to mark an area and press Start. Write window "
@@ -894,6 +916,16 @@ class SessionBrain(Brain):
                 return (
                     "the user wants the picture that was taken already, not a new one. It is on the clipboard: open the "
                     "app it goes to, press its message box, then press ctrl+v and look that the picture is there"
+                )
+        if self._choices and cmd.verb == self._choices[0] and (name := str(cmd.args.get("text") or "")):
+            # 0.9.12: three profiles fit the name, the client said so twice,
+            # and the model then opened "(Default)" by itself.
+            said = set(words)
+            picked = next((c for c in self._choices[1:] if fold(c) in fold(name)), None)
+            if picked is None or not {fold(x) for x in re.findall(r"\w+", picked)} <= said:
+                return (
+                    "several fit and the user did not say which, so the choice is theirs, never yours. Ask them with "
+                    "say, naming the choices as they were given, and write nothing else"
                 )
         if cmd.verb == "open":
             name = str(cmd.args["text"])

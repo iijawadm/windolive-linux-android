@@ -350,7 +350,7 @@ class FastSession:
                     text, f"تمام، بعد {when}: {then.label}." if ar else f"OK, in {when}: {then.label}.", user=user
                 )
             label = f"{now.label}، وبعد {when}: {then.label}" if ar else f"{now.label}; in {when}: {then.label}"
-            return self._run_plan(said, replace(now, label=label), mode, decider, user, False)
+            return self._run_plan(said, replace(now, label=label, more=True), mode, decider, user, False)
         if (page := fast.own.page(text)) is not None:
             # Its own name is its own window, never a program to look for.
             label = fast.own.LABELS[page][0 if arabic(text) else 1]

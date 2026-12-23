@@ -296,6 +296,9 @@ pub fn describe_ar(what: &str) -> String {
             return format!("{ar} {what} إلى {}", to.trim_matches('"'));
         }
     }
+    if let Some(what) = after("delete").and_then(|r| r.strip_suffix(" to the Recycle Bin")) {
+        return format!("حذف {} إلى سلة المحذوفات", what.trim());
+    }
     match w {
         "turn Bluetooth on" => return "تشغيل البلوتوث".into(),
         "turn Bluetooth off" => return "إيقاف البلوتوث".into(),
@@ -362,6 +365,10 @@ mod tests {
             "نقل الملفات إلى: Desktop"
         );
         assert_eq!(describe_ar("empty the Recycle Bin"), "تفريغ سلة المحذوفات");
+        assert_eq!(
+            describe_ar(r#"delete "Old report" to the Recycle Bin"#),
+            r#"حذف "Old report" إلى سلة المحذوفات"#
+        );
         assert_eq!(describe_ar("scroll down"), "تمرير لتحت");
         assert_eq!(describe_ar("let go of shift"), "إفلات: shift");
         assert_eq!(describe_ar("finish: all set"), "إنهاء: all set");

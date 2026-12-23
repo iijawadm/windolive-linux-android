@@ -257,7 +257,19 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
     out.join(" ").chars().take(DIALOG_LIMIT).collect()
 }
 
-pub const MAX_ELEMENTS: usize = 150;
+/// 150 until 0.9.12: a booking page shows more controls than that at once,
+/// and the fields the request was about were the ones left out.
+pub const MAX_ELEMENTS: usize = 250;
+/// What is kept first when a window shows more than the table carries:
+/// what is filled in, then what is pressed, then links and rows.
+fn keep_rank(group: u8, role: &str) -> u8 {
+    match (group, role) {
+        (0, "field" | "combobox" | "checkbox" | "radio" | "slider") => 0,
+        (0, "button" | "tab" | "menuitem") => 1,
+        (0, _) => 2,
+        (g, _) => 2 + g,
+    }
+}
 pub const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
     "terminal",
@@ -299,7 +311,8 @@ pub fn uncovered(windows: Vec<AxNode>) -> Vec<AxNode> {
 
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
+/// `MAX_ELEMENTS` (`truncated` when more; then fields and buttons are kept
+/// before links, each still in reading order). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     type Found<'a> = Vec<(u8, &'a AxNode, Option<String>, Option<String>)>;
@@ -348,6 +361,16 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     }
     found.sort_by_key(|(g, n, _, _)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
+    if truncated {
+        let mut order: Vec<usize> = (0..found.len()).collect();
+        order.sort_by_key(|&i| (keep_rank(found[i].0, &found[i].1.role), i));
+        let mut keep = vec![false; found.len()];
+        for &i in order.iter().take(MAX_ELEMENTS) {
+            keep[i] = true;
+        }
+        let mut keep = keep.into_iter();
+        found.retain(|_| keep.next() == Some(true));
+    }
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
@@ -370,6 +393,24 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         })
         .collect();
     (table, truncated)
+}
+
+/// The element of a fresh table that `el` of an older one became after the
+/// window moved it: the only one with its role, its names, its page and its
+/// dialog. None when it has no name at all, or when none or several fit.
+pub fn moved(now: &[AxElement], el: &AxElement) -> Option<AxElement> {
+    let names = |e: &AxElement| (e.title.clone(), e.label.clone(), e.placeholder.clone(), e.id.clone());
+    let named = |v: &Option<String>| v.as_deref().is_some_and(|t| !t.trim().is_empty());
+    if ![&el.title, &el.label, &el.placeholder, &el.id].into_iter().any(named) {
+        return None;
+    }
+    let mut fits = now
+        .iter()
+        .filter(|e| e.role == el.role && names(e) == names(el) && e.page == el.page && e.dialog == el.dialog);
+    match (fits.next(), fits.next()) {
+        (Some(e), None) => Some(e.clone()),
+        _ => None,
+    }
 }
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
@@ -624,9 +665,53 @@ mod tests {
             ]
         );
         assert!(!truncated);
-        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        let many: Vec<AxNode> = (0..300).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn a_crowded_page_keeps_its_fields_and_buttons_before_its_links() {
+        // 0.9.12: a booking page, where the "to" box came after 150 links.
+        let mut many: Vec<AxNode> = (0..300).map(|i| node("link", "offer", APP, [i, 0, 1, 1])).collect();
+        many.push(node("field", "To", APP, [10, 200, 80, 20]));
+        many.push(node("button", "Search", APP, [100, 200, 80, 20]));
+        let (table, truncated) = element_table(&many, APP, [400, 300]);
+        assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+        let roles: Vec<&str> = table.iter().map(|e| e.role.as_str()).collect();
+        assert!(roles.contains(&"field") && roles.contains(&"button"));
+        // Still numbered in reading order: the links of the first row first.
+        assert_eq!((table[0].role.as_str(), table[0].x), ("link", 0));
+        assert_eq!(table.last().unwrap().title.as_deref(), Some("Search"));
+        // A window that fits is listed exactly as before.
+        let few: Vec<AxNode> = many.into_iter().skip(200).collect();
+        let (table, truncated) = element_table(&few, APP, [400, 300]);
+        assert_eq!((table.len(), truncated), (102, false));
+    }
+
+    #[test]
+    fn a_control_that_moved_is_the_only_one_with_its_names() {
+        let at = |role: &str, title: &str, y: i64| node(role, title, APP, [10, y, 80, 20]);
+        let (old, _) = element_table(&[at("field", "To", 100), at("button", "Search", 140)], APP, [400, 300]);
+        let to = &old[0];
+        // The page grew a row: the box is 30 lower.
+        let (now, _) = element_table(&[at("field", "To", 130), at("button", "Search", 170)], APP, [400, 300]);
+        assert_eq!(moved(&now, to).map(|e| e.y), Some(130));
+        // Two alike, another role, or gone: nothing is assumed.
+        let (twice, _) = element_table(&[at("field", "To", 130), at("field", "To", 170)], APP, [400, 300]);
+        assert_eq!(moved(&twice, to), None);
+        let (other, _) = element_table(&[at("button", "To", 130)], APP, [400, 300]);
+        assert_eq!(moved(&other, to), None);
+        assert_eq!(moved(&[], to), None);
+        // A control with no name is only ever itself where it was.
+        let (bare, _) = element_table(&[at("field", "", 100)], APP, [400, 300]);
+        let (bare_now, _) = element_table(&[at("field", "", 130)], APP, [400, 300]);
+        assert_eq!(moved(&bare_now, &bare[0]), None);
+        // The same name in another page is another control.
+        let mut page = node("document", "Other site", APP, [0, 0, 400, 300]);
+        page.children.push(at("field", "To", 130));
+        let (elsewhere, _) = element_table(&[page], APP, [400, 300]);
+        assert!(elsewhere.iter().all(|e| moved(std::slice::from_ref(e), to).is_none()));
     }
 
     #[test]

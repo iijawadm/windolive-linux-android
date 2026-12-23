@@ -105,8 +105,12 @@ _WHY = {
         "I could not see which file is selected; click it once and tell me again",
     ),
     "files_missing": (
-        "ما لقيت شي بهذا الاسم هناك، وما نقلت غيره",
+        "ما لقيت شي بهذا الاسم هناك، وما لمست غيره",
         "nothing there has that name, and nothing else was touched",
+    ),
+    "files_kept": (
+        "هذا واحد من مجلداتك الأساسية، وما أحذفه",
+        "that is one of your main folders, and I never delete those",
     ),
     "files_choose": (
         "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل مع نوعه",
@@ -212,6 +216,9 @@ def step(line: str | Command, ar: bool) -> str:
             what = what.rpartition("/")[2]
             verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
             return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
+        if action == "delete_files":
+            what = clean(str(p.args["text"]).rpartition("/")[2])
+            return f"حذف «{what}» (إلى سلة المحذوفات)" if ar else f"delete “{what}” (to the Recycle Bin)"
         if action == "save_as":
             name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]

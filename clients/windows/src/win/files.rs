@@ -12,10 +12,10 @@ use std::time::Duration;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FileOperation,
-    IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
-    SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH, SVGIO_ALLVIEW,
-    SVGIO_SELECTION,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING,
+    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
+    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW,
+    SIGDN_FILESYSPATH, SVGIO_ALLVIEW, SVGIO_SELECTION,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -361,6 +361,42 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
             Ok(if copy { "files-copy" } else { "files-move" })
         }
         _ => Err("files_failed: Windows did not finish it (the file may be open, large or protected)".into()),
+    }
+}
+
+/// `window delete_files "Desktop/NAME"`: the one thing with that name, to the
+/// Recycle Bin. The user was asked, once and by that name, before this line
+/// ran. Nothing is touched when nothing has the name or several have, and one
+/// of the user's main folders is never deleted. "Deleted" is said only when
+/// the thing is gone from where it was.
+pub fn delete(target: &str) -> Result<&'static str, String> {
+    let source = item(target)?;
+    if KNOWN
+        .iter()
+        .filter_map(|f| known(*f).ok())
+        .any(|root| root.starts_with(&source))
+    {
+        return Err("files_kept: that is one of the user's main folders, which is never deleted".into());
+    }
+    let path = HSTRING::from(source.as_os_str());
+    let done = shell::with_shell_for(WORK, move || {
+        // SAFETY: documented shell interfaces, released when dropped.
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&path, None)?;
+            let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            // To the Recycle Bin. Where a drive has none, Windows itself asks
+            // before it destroys the file (the nuke warning).
+            work.SetOperationFlags(
+                FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE,
+            )?;
+            work.DeleteItem(&item, None)?;
+            work.PerformOperations()?;
+            Ok(!work.GetAnyOperationsAborted()?.as_bool())
+        }
+    });
+    match done {
+        Some(true) if !source.exists() => Ok("files-delete"),
+        _ => Err("files_failed: Windows did not delete it (it may be open in a program, or protected)".into()),
     }
 }
 

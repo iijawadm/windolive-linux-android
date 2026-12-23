@@ -1059,7 +1059,14 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let current = match now.iter().find(|e| same(e)) {
+            Some(e) => e.clone(),
+            // 0.9.12: a page that had scrolled or grown a row made every
+            // number stale. The control is the one with the same role and
+            // names, in the same page and dialog, when exactly one is: it
+            // moved. With no name, or with two alike, nothing is assumed.
+            None => privacy::moved(&now, &el).ok_or("stale_target")?,
+        };
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,

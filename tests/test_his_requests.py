@@ -38,7 +38,6 @@ DIRECT = [
     # 0.9.11, from his "آخر المشاكل" page and his words on the call.
     ("اظهر سطح المكتب", ["window desktop"]),
     ("افتح لي النوافذ المنبثقة كلها", ["press win+tab"]),
-    ("وريني التبويبات كلها", ["press win+tab"]),
     ("اخفي شاشة ابدأ", ['window close "Start"']),
     ("قفل قائمة ابدأ", ['window close "Start"']),
     ("تسجيل الشاشة.", ["window record_start"]),
@@ -47,8 +46,26 @@ DIRECT = [
     ("افتحي كروم", ['open "Chrome profile ?"']),
     (
         "اكتب رسالة الى sami@example.com وقل فيها نتقابل بكرة",
-        ['open "mailto:sami@example.com?body=%D9%86%D8%AA%D9%82%D8%A7%D8%A8%D9%84%20%D8%A8%D9%83%D8%B1%D8%A9"'],
+        [
+            'open "https://mail.google.com/mail/?view=cm&fs=1&to=sami%40example.com'
+            '&body=%D9%86%D8%AA%D9%82%D8%A7%D8%A8%D9%84%20%D8%A8%D9%83%D8%B1%D8%A9"'
+        ],
     ),
+    # 0.9.12, from the live test on his laptop.
+    ("احذف مجلد التجربة", ['window delete_files "Files/التجربة"']),
+    ("احذف مجلد التجربة من سطح المكتب", ['window delete_files "Desktop/التجربة"']),
+    (
+        "اكتب جيميل جديد عنوانه تجربة ونص مرحبا",
+        [
+            'open "https://mail.google.com/mail/?view=cm&fs=1'
+            '&su=%D8%AA%D8%AC%D8%B1%D8%A8%D8%A9&body=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7"'
+        ],
+    ),
+    ("أغلق البلوتوث", ["window bluetooth_off"]),
+    ("أنشئ مجلد جديد اسمه التجربة", ['open "Desktop new folder التجربة"']),
+    ("أظهر نافذة متصفح إيدج", ['window front "Edge"']),
+    ("وريني تسجيل الشاشة", ['open "last recording"']),
+    ("وش تتذكر عني", ["window memory"]),
 ]
 
 # Never a direct command: a negation, a question about the screen, a job
@@ -66,6 +83,11 @@ PLANNED = [
     "ابحث عن تذاكر سفر للرياض باستخدام بروفايل كروم الخاص بـ Sample Name",
     "ابحث عن تذاكر سفر من جدة إلى الدمام وشوف أرخص تذكرة.",
     "رجع الكروم اللي كنت فاتحه قبل شوية وقفل قائمة ابدأ.",
+    # 0.9.12: Win+Tab shows windows, not tabs; with no browser in front the
+    # tab list has no meaning, so the model sees the screen first.
+    "وريني التبويبات كلها",
+    "احذف الملف وفرغ السلة",
+    "اكتب ايميل لسامي وقل له كلام حلو من عندك",
 ]
 
 

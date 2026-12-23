@@ -101,6 +101,7 @@ def _reverse(line: str) -> str | None:
 
 # Why a line of ours cannot be taken back, by what the user is told.
 GONE = "gone"  # deleted for good
+BIN = "bin"  # in the Recycle Bin: the user brings it back from there
 MADE = "made"  # it made or saved something; taking it back would delete it
 SHOWN = "shown"  # it only opened or showed something
 APPS = "apps"  # keys or text in a program: only that program can undo them
@@ -116,6 +117,8 @@ def why_not(lines) -> str | None:
         verb = getattr(p, "verb", "")
         if verb == "window" and p.args["action"] == "empty_bin":
             return GONE
+        if verb == "window" and p.args["action"] == "delete_files":
+            return BIN
         if verb == "open" and NEW_FOLDER in str(p.args["text"]):
             worst = MADE
         elif verb == "window" and p.args["action"] in ("record_stop", "save_as", "copy_files"):
@@ -134,7 +137,7 @@ class Op:
     words: str
     lines: tuple[str, ...]
     back: tuple[str, ...] | None
-    why: str | None  # GONE, MADE, SHOWN, APPS when `back` is None
+    why: str | None  # GONE, BIN, MADE, SHOWN, APPS when `back` is None
 
     @property
     def can(self) -> bool:
@@ -151,11 +154,14 @@ def cannot(o: Op, arabic: bool) -> str:
     what = " ".join(o.words.split())[:80]
     ar = {
         GONE: f"آخر شي سويته «{what}»، وهذا ما يرجع: اللي انحذف راح.",
+        BIN: f"آخر شي سويته «{what}». اللي حذفته في سلة المحذوفات: افتحها ورجّعه منها.",
         MADE: f"آخر شي سويته «{what}». التراجع عنه يعني أحذف اللي انحفظ، وأنا ما أحذف من عندي، فاحذفه أنت لو ما تبيه.",
         SHOWN: f"آخر شي سويته «{what}»، وما فيه شي أرجّعه: هو بس فتح أو عرض. سكّره لو ما تبيه.",
     }
     en = {
         GONE: f"The last thing I did was “{what}”, and that cannot be taken back: what was deleted is gone.",
+        BIN: f"The last thing I did was “{what}”. What I deleted is in the Recycle Bin: open it and restore it "
+        "from there.",
         MADE: f"The last thing I did was “{what}”. Taking it back means deleting what was saved, and I do not "
         "delete on my own, so delete it yourself if you do not want it.",
         SHOWN: f"The last thing I did was “{what}”, and there is nothing to take back: it only opened or showed "

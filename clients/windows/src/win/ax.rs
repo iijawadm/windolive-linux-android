@@ -375,6 +375,23 @@ impl Accessibility for WinAx {
             UiaAct::SetValue(_) => format!("field_no_text: this field takes typed text only ({:#010x})", e.code().0),
             _ => err("act")(e),
         })?;
+        if let UiaAct::SetValue(v) = &act {
+            // 0.9.12: a web page's box took the call and stayed empty, and
+            // the job went on as if the text were there.
+            // SAFETY: ValuePattern on a live element of the bound target.
+            let kept = unsafe {
+                live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+            }
+            .map(|b| b.to_string());
+            if let Ok(kept) = kept
+                && !v.is_empty()
+                && kept != *v
+                && (kept.is_empty() || Some(&kept) == current.as_ref())
+            {
+                return Err("field_no_text: the field did not keep the text".into());
+            }
+        }
         Ok(act.via())
     }
 }

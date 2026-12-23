@@ -674,6 +674,48 @@ fn the_selected_file_is_moved_and_never_replaces_another() {
     let _ = std::fs::remove_dir_all(&from);
 }
 
+/// "Delete the folder X": that one by its name, to the Recycle Bin, and it is
+/// gone from the desktop; what is selected or beside it is never touched
+/// (0.9.12: a Delete key on whatever was selected, and "deleted" said of a
+/// folder that was still there).
+#[test]
+fn a_folder_is_deleted_by_its_name_to_the_recycle_bin() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let desktop = home.join("Desktop");
+    std::fs::create_dir_all(&desktop).unwrap();
+    let name = format!("التجربة {id}");
+    let (gone, kept) = (desktop.join(&name), desktop.join(format!("kept {id}")));
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(gone.join("a.txt"), "a").unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    let before = win::files::in_bin();
+    let start = Instant::now();
+    assert_eq!(
+        b.input.window("delete_files", &format!("Desktop/{name}")).unwrap(),
+        "files-delete"
+    );
+    eprintln!("delete by name: {} ms", start.elapsed().as_millis());
+    assert!(!gone.exists(), "it is gone from the desktop");
+    assert!(kept.exists(), "nothing else was touched");
+    let after = win::files::in_bin();
+    eprintln!("in the Recycle Bin: {before:?} -> {after:?}");
+    assert!(after > before, "it went to the Recycle Bin, not away for good");
+    // Asked again, and for a thing that is not there: nothing is deleted.
+    for line in [format!("Desktop/{name}"), format!("Files/no such thing {id}")] {
+        let e = b.input.window("delete_files", &line).unwrap_err();
+        assert!(e.starts_with("files_missing"), "{e}");
+    }
+    assert!(b.input.window("delete_files", "Desktop").is_err());
+    assert!(kept.exists() && desktop.exists());
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
 /// "Move X from the desktop to Downloads": that one, whatever is in front,
 /// once; asked again it says where it is and touches nothing.
 #[test]
