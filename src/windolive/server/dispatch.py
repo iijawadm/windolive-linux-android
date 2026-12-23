@@ -5,6 +5,7 @@ import math
 import os
 import re
 import uuid
+from urllib.parse import unquote
 from contextlib import suppress
 
 from .. import draw
@@ -28,7 +29,7 @@ from ..commands import (
     quote,
 )
 from ..elements import _clean_text
-from ..fast import buttons, files, named, speak
+from ..fast import buttons, files, mail, named, speak
 from ..fast.matcher import clean
 from ..fast.matcher import match as match_fast
 from ..fast.plan import closes_as_said, finishes, longer_name, named_browser
@@ -426,6 +427,10 @@ class WireSink(Executor):
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("via") == "open-starting":
             result.opened_starting = True
+        if cmd.verb == "type" and isinstance(observed, dict) and observed.get("typed") in ("seen", "differs", "unread"):
+            result.typed = observed["typed"]
+        if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
+            result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -860,6 +865,22 @@ class SessionBrain(Brain):
             self.killswitch.trigger("the same step over and over")
         return True
 
+    def _heard_address(self, text: str) -> str | None:
+        """A mail address in `text` that no written source holds: not typed
+        by the user in this session, not kept in «ذاكرتي», not on the screen."""
+        found = mail.ADDRESS.findall(unquote(text))
+        if not found:
+            return None
+        s = self.executor.s
+        people = s.mail_people() if hasattr(s, "mail_people") else None
+        if people is None:
+            return None
+        table = self.elements.latest if self.elements is not None else None
+        seen = (
+            " ".join(str(v) for e in table.elements.values() for v in e.values()).lower() if table is not None else ""
+        )
+        return next((a for a in found if not people.trusts(a) and a.lower() not in seen), None)
+
     def _better_way(self, cmd) -> str | None:
         """Why this line is surely not what the user asked for, and what is;
         None for every other line."""
@@ -927,6 +948,14 @@ class SessionBrain(Brain):
                     "several fit and the user did not say which, so the choice is theirs, never yours. Ask them with "
                     "say, naming the choices as they were given, and write nothing else"
                 )
+        if cmd.verb in ("open", "type") and (heard := self._heard_address(str(cmd.args.get("text") or ""))):
+            # 0.9.13: the voice model spelled an address out of a name it
+            # heard, and it was filled in as the receiver.
+            return (
+                f"nobody wrote the address {heard}: it is not in what the user typed, not in their memory and not on "
+                "the screen, so it may be misheard or made up. Never fill it in. Open the message without a receiver "
+                "and tell the user with say to type the address themselves"
+            )
         if cmd.verb == "open":
             name = str(cmd.args["text"])
             if (whole := longer_name(words, name)) is not None:

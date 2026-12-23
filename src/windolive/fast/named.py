@@ -68,9 +68,12 @@ def _known(f: list[str]) -> str:
     return _place(f)
 
 
-def folder(w: Words, i: int, j: int) -> str:
-    """The folder the words i..j name, as the lines write it, else ""."""
+def folder(w: Words, i: int, j: int, loose: bool = False) -> str:
+    """The folder the words i..j name, as the lines write it, else "".
+    `loose`: where only a folder can be meant (the place a file is saved in),
+    "ملف التجربة" is one too, as many people call a folder."""
     f = w.folded
+    nouns = _FOLDER | (_f("ملف الملف") if loose else set())
     if place := _known(list(f[i:j])):
         return place
     while i < j and f[i] in _INTO | _AT | _MINE:
@@ -79,7 +82,7 @@ def folder(w: Words, i: int, j: int) -> str:
         return ""
     if place := _known(list(f[i:j])):
         return place
-    if f[i] in _FOLDER or (f[i][:1] in "بل" and f[i][1:].removeprefix("ل") in _FOLDER):
+    if f[i] in nouns or (f[i][:1] in "بل" and f[i][1:].removeprefix("ل") in nouns):
         i += 1
         if i < j and f[i] in _CALLED:
             i += 1
@@ -314,10 +317,29 @@ def note_text(w: Words) -> str:
         i += 1
     if i >= len(f) or any(x in catalog.SEQUENCE or _second_job(x) for x in f[i:]):
         return ""
+    return _said_text(w, i)
+
+
+def _said_text(w: Words, i: int) -> str:
+    f = w.folded
     text = _written(w, i, len(f))
     asks = _f("عن about قصيده قصه مقال رساله poem story essay letter")
     # "write a poem about ...": the words have to be made up first.
     return text if 0 < len(text) <= 200 and '"' not in text and not set(f[i:]) & asks else ""
 
 
-__all__ = ["deletes", "folder", "moves", "note_text", "opens", "records_for", "same_folder", "seconds"]
+def written_next(w: Words) -> str:
+    """The words of "واكتبي عليها ..." said right after the part that opened
+    the notepad, else ""."""
+    f = w.folded
+    if len(f) < 2 or not _WRITE.match(f[0]):
+        return ""
+    i = 1
+    while i < len(f) and f[i] in _IN_IT:
+        i += 1
+    if i >= len(f) or any(x in catalog.SEQUENCE or _second_job(x) for x in f[i:]):
+        return ""
+    return _said_text(w, i)
+
+
+__all__ = ["deletes", "folder", "moves", "note_text", "opens", "records_for", "same_folder", "seconds", "written_next"]

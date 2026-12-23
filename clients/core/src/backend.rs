@@ -68,6 +68,35 @@ pub trait Accessibility {
 /// focus: the session then types it. Nothing was changed.
 pub const TYPE_KEYS: &str = "type_keys";
 
+/// `observed.typed` of a `type` line: "seen" when the text is where the
+/// keyboard went, "differs" when what is there changed and is not that text
+/// (0.9.13: 31 Arabic letters came out as repeats of later ones, and the
+/// line said done), "unread" when nobody can tell: the box cannot be read, or
+/// what it says did not change at all (a cell or a game shows typed text
+/// somewhere else). Line breaks and tabs are keys, so they are left out.
+pub fn typed_state(before: Option<&str>, after: Option<&str>, typed: &str) -> &'static str {
+    let plain = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let (Some(after), typed) = (after.map(plain), plain(typed)) else {
+        return "unread";
+    };
+    if typed.is_empty() {
+        "unread"
+    } else if after.contains(&typed) && before.map(plain).is_none_or(|b| b != after || !b.contains(&typed)) {
+        "seen"
+    } else if before.map(plain).is_none_or(|b| b == after) {
+        "unread"
+    } else {
+        "differs"
+    }
+}
+
+/// Whether these keys are a copy or a cut: the two presses whose whole result
+/// is the clipboard, which no screenshot shows.
+pub fn takes_to_clipboard(keys: &[String]) -> bool {
+    let has = |k: &str| keys.iter().any(|x| x.eq_ignore_ascii_case(k));
+    keys.len() == 2 && (has("control") || has("ctrl")) && (has("c") || has("x"))
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -97,6 +126,19 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// The text of the box or page the keyboard goes to now, for checking
+    /// that typed text came out as it was sent ([`typed_state`]). None when it
+    /// cannot be read (no such box, a password, a program that does not
+    /// say). It never leaves the client: only the verdict does.
+    fn focused_text(&mut self) -> Option<String> {
+        None
+    }
+    /// A number that changes whenever the clipboard is given new content, so
+    /// that "copied" is said only when something was. None when the system
+    /// has no such count.
+    fn clipboard_count(&mut self) -> Option<u32> {
+        None
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.
@@ -125,4 +167,38 @@ pub struct Backends {
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::{takes_to_clipboard, typed_state};
+
+    #[test]
+    fn only_a_copy_or_a_cut_is_checked_against_the_clipboard() {
+        let keys = |k: &[&str]| k.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(takes_to_clipboard(&keys(&["control", "c"])));
+        assert!(takes_to_clipboard(&keys(&["Control", "X"])));
+        assert!(!takes_to_clipboard(&keys(&["control", "v"])));
+        assert!(!takes_to_clipboard(&keys(&["control", "shift", "c"])));
+        assert!(!takes_to_clipboard(&keys(&["c"])));
+    }
+
+    #[test]
+    fn typed_text_is_seen_only_where_it_shows() {
+        // A new page: the text is there.
+        assert_eq!(typed_state(Some(""), Some("سامي الأحمد"), "سامي الأحمد"), "seen");
+        assert_eq!(
+            typed_state(Some("one\r\n"), Some("one\r\ntwo\r\nthree"), "two\nthree"),
+            "seen"
+        );
+        assert_eq!(typed_state(None, Some("hello"), "hello"), "seen");
+        // 0.9.13: the same number of letters, most of them wrong.
+        assert_eq!(typed_state(Some(""), Some("ببببة مممم"), "تجربة في"), "differs");
+        // Nothing can be read, or what can be read did not change at all:
+        // nobody can tell, which is neither "seen" nor "differs".
+        assert_eq!(typed_state(Some(""), None, "hello"), "unread");
+        assert_eq!(typed_state(Some("A1"), Some("A1"), "hello"), "unread");
+        assert_eq!(typed_state(Some("hello"), Some("hello"), "hello"), "unread");
+        assert_eq!(typed_state(Some("x"), Some("y"), "\n"), "unread");
+    }
 }

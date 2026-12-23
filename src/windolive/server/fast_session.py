@@ -24,6 +24,7 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
+DRAFT_S = 600.0  # "send it to Sami" is about the message opened without a receiver for this long
 UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
 NOT_THERE = ("open_not_found", "window_not_found", "files_missing", "files_folder")
 FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
@@ -38,6 +39,22 @@ class FastRun:
     plan: fast.Plan
     text: str
     learn: bool = False  # the planner's way may be learned if it takes over
+
+
+class _People:
+    """fast.mail.People over «ذاكرتي» and what was typed in this session."""
+
+    def __init__(self, mine, typed):
+        self.mine, self.typed = mine, typed
+
+    def address_of(self, name):
+        return self.mine.address_of(name)
+
+    def last_to(self):
+        return self.mine.last_to()
+
+    def trusts(self, address):
+        return address.lower() in self.typed or self.mine.knows(address)
 
 
 def log(line: str) -> None:
@@ -230,8 +247,24 @@ class FastSession:
             return None
         phrases = self.fast_phrases()
         said = text
+        was = self.last_fast_said
         if self.fast_correction(text) is not None:
             self.fast_choice = None
+            # "لا، قصدي ...": what they meant runs at once when it is a direct
+            # command, and is kept as the meaning of the first words only
+            # when they then say to keep it. Nothing is learned from a "no".
+            if (rest := fast.meant(text)) and was and fast.key_of(was) != fast.key_of(rest):
+                ar = arabic(text)
+                self.fast_offer = (
+                    f"تبغاني أحفظ إن «{was}» يعني «{rest}»؟ قل: احفظها."
+                    if ar
+                    else f"Shall I keep that “{was}” means “{rest}”? Say: save."
+                )
+                started = self._fast_rest(rest, said, app, mode, decider, user, False, phrases)
+                self.fast_offer = ""
+                if started is not None:
+                    self.teach_pending = (self.clock.now(), was, rest)
+                return started
             return None
         if (reply := self._fast_answer(text, app)) is not None:
             if isinstance(reply, str):
@@ -289,10 +322,56 @@ class FastSession:
             self._fast_mine = fast.mine.Mine.in_data_dir(self.cfg.data_dir if on else None)
         return self._fast_mine
 
+    # ------------------------------------------------- whom a message is for
+    def wrote(self, text):
+        """`text` was typed by the person: an address in it is theirs."""
+        self.typed_addresses.update(a.lower() for a in fast.mail.ADDRESS.findall(text))
+
+    def mail_people(self):
+        """Whose address may go into "To": one the person typed in this
+        session, or one «ذاكرتي» holds. An address that was only heard (the
+        voice model spelled one out of a name on 0.9.13) is never one."""
+        return _People(self.fast_mine(), self.typed_addresses)
+
+    def mail_draft_now(self):
+        """(subject, text) of a message opened in the last DRAFT_S seconds
+        without a receiver, or None."""
+        d = self.mail_draft
+        return d[1:] if d is not None and 0 <= self.clock.now() - d[0] <= DRAFT_S else None
+
+    def mail_opened(self, new):
+        """The compose page for `new` is open."""
+        if new.address:
+            self._fast_write(self.fast_mine().wrote_to, new.address)
+            self.mail_draft = None
+        elif new.subject or new.body:
+            self.mail_draft = (self.clock.now(), new.subject, new.body)
+
     def _mine_keep(self, text, entry):
         """The reply to "لما أقول X أقصد Y": kept, or why not, in words."""
         ar = arabic(text)
         mine = self.fast_mine()
+        if entry["kind"] == "person":
+            if entry["mean"].lower() not in self.typed_addresses:
+                return (
+                    "ما حفظت العنوان: سمعته وما شفته مكتوب، والحرف الواحد يغيّره. اكتبه بيدك مرة: "
+                    f"ايميل {entry['say']} هو، وبعده العنوان. أو اكتبه في صفحة ذاكرتي."
+                    if ar
+                    else "I did not keep the address: I only heard it, and one wrong letter changes it. Type it once: "
+                    f"{entry['say']}'s email is, then the address. Or write it on the My memory page."
+                )
+            why = mine.add(entry)
+            if why == fast.mine.TAKEN:
+                why = mine.edit(entry, entry)
+            if not why:
+                return (
+                    f"حفظت في ذاكرتي: ايميل «{entry['say']}» هو {entry['mean']}. قل: اكتب ايميل ل{entry['say']}."
+                    if ar
+                    else f"Kept in My memory: {entry['say']}'s email is {entry['mean']}. Say: write an email to {entry['say']}."
+                )
+            if why == fast.mine.FULL:
+                return "ذاكرتي امتلت. احذف شي منها أول." if ar else "My memory is full. Delete something from it first."
+            return "ما حفظت شي. اكتبها كذا: ايميل سامي هو، وبعده العنوان." if ar else "Nothing was kept."
         why = mine.add(entry)
         if why == fast.mine.TAKEN:
             why = mine.edit(entry, entry)  # said again with a new meaning: the new one
@@ -361,12 +440,21 @@ class FastSession:
             return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):
             self._fast_write(phrases.ask_profiles)
+            self._fast_write(self.fast_mine().forget_picks, "profile")
             return self.start_reply(
                 text,
                 "تمام، بسألك عن البروفايل كل مرة." if arabic(text) else "OK, I will ask which profile every time.",
                 user=user,
             )
-        plan, why = fast.plan(text, platform=self.platform, phrases=phrases, front_app=app, last=self.fast_last())
+        plan, why = fast.plan(
+            text,
+            platform=self.platform,
+            phrases=phrases,
+            front_app=app,
+            last=self.fast_last(),
+            people=self.mail_people(),
+            draft=self.mail_draft_now(),
+        )
         done = self.fast_done
         if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):
             plan = fast.again(text, fast.levels.about(done[1]), done[1]) or plan
@@ -476,6 +564,15 @@ class FastSession:
             if hit is not None:
                 return None
         line = fast.choices.line_for(c, option)
+        told = ""
+        about = fast.choices.asked_about(c)
+        if about and option in c.options and self.fast_mine().answered(c.kind, about, option):
+            # The same answer twice: it is not asked a third time.
+            told = (
+                f"حفظت في ذاكرتي: «{about}» يعني «{option}»، وما أسألك عنه مرة ثانية. تقدر تغيره من صفحة ذاكرتي."
+                if arabic(c.text) or arabic(text)
+                else f"Kept in my memory: “{about}” means “{option}”. I will not ask again; change it on the memory page."
+            )
         if c.kind == "profile" and fast.choices.wants_always(text):
             key = fast.choices.browser_key(c.line)
             named = fast.choices.browser_key(f'open "{c.browser} profile ?"') if c.browser else None
@@ -492,7 +589,15 @@ class FastSession:
             target=fast.Target(name, line if p.verb == "open" else "") if action != "close" else None,
             clears_target=action == "close",
             tries=True,
+            told=told,
         )
+
+    def learned_pick(self, choice):
+        """The answer the person gave twice to this very question, when it is
+        still one of the choices; None asks."""
+        about = fast.choices.asked_about(choice)
+        pick = self.fast_mine().pick_for(choice.kind, about) if about else None
+        return pick if pick is not None and pick["mean"] in choice.options else None
 
     def ask_choice(self, t, choice):
         """Put the question to the user; the next request may answer it."""
@@ -839,6 +944,18 @@ class FastSession:
         code = str(error).split(":")[0].strip()
         failed, rest = lines[at], lines[at + 1 :]
         choice = fast.choices.parse(error, failed, rest, text=run.text, t=self.clock.now())
+        if choice is not None and (pick := self.learned_pick(choice)) is not None:
+            from .session import NoModel
+
+            again = self.brain(model=NoModel())  # the refusal ended this one's turn
+            await again.raw([fast.choices.line_for(choice, pick["mean"]), *choice.rest])
+            b.confirmed[:] = again.confirmed
+            b.refused = again.refused
+            b.unproven[:] = again.unproven
+            if again.refused is None and not any(m.extra.get("error") for m in again.timings):
+                self._fast_write(self.fast_mine().used, [pick])
+                return "ran"
+            return None
         if choice is not None:
             await self.emit("say", text=self.ask_choice(t, choice))
             return "asked"

@@ -155,6 +155,10 @@ _WHY = {
         "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
         "the file is not there yet; look whether the program is asking you something",
     ),
+    "type_app_busy": (
+        "البرنامج اللي قدامك علّق وما يقرأ الكتابة، فما كملت الكتابة. شوف اللي انكتب وقل لي من جديد",
+        "the program in front stopped reading the keyboard, so the typing was not finished; look at what is there",
+    ),
     "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),
@@ -237,12 +241,34 @@ def step(line: str | Command, ar: bool) -> str:
     return "الضغط على الشاشة" if ar else "click on the screen"
 
 
+# Said after a direct command whose result nothing could check.
+UNPROVEN = {
+    "differs": (
+        "كتبت النص، بس اللي ظهر مو نفس اللي كتبته: فيه حروف غلط أو ناقصة. شوفه.",
+        "I typed the text, but what is there now is not what I typed: letters are wrong or missing. Have a look.",
+    ),
+    "not_copied": ("ما انتسخ شي: ما فيه شي محدد.", "Nothing was copied: nothing is selected."),
+    "unread": (
+        "كتبت النص، وما قدرت أتأكد إنه طلع صح.",
+        "I typed the text, and could not check that it came out right.",
+    ),
+    "unseen": ("سويت الخطوات، وما قدرت أتأكد من النتيجة.", "I did the steps, and could not check the result."),
+}
+
+
 def why(error: str, reason: str, ar: bool) -> str:
     """`error`: the client's refusal; `reason`: the gate's, for a denied line."""
     i = 0 if ar else 1
     if str(error).startswith("files_same: it is in "):
         place = clean(str(error).removeprefix("files_same: it is in ").removesuffix(" already"))
         return f"موجود في {place} من قبل، وما نقلت شي" if ar else f"it is in {place} already, so nothing was moved"
+    said = str(error).partition("the program says: ")[2].strip()
+    if str(error).startswith("save_asks") and said:
+        # The program's own words: the reason, never a guess.
+        said = clean(said)[:160]
+        return (
+            f"الملف ما انحفظ، والبرنامج يقول: «{said}»" if ar else f"the file was not saved; the program says: “{said}”"
+        )
     if error:
         return _WHY.get(str(error).split(":")[0].strip(), _OTHER)[i]
     if "nobody answered" in reason:
@@ -250,14 +276,43 @@ def why(error: str, reason: str, ar: bool) -> str:
     return _REFUSED[i] if "not confirmed" in reason else _BLOCKED[i]
 
 
-def failed(line: str | Command, error: str, reason: str, ar: bool, done=()) -> str:
-    """ "ما قدرت على فتح «X»: ما لقيت ..." and what had worked before it."""
+def _steps(lines, ar: bool) -> list[str]:
+    out = []
+    for x in lines:
+        if str(x).startswith(("wait ", "done", "say ")):
+            continue
+        try:
+            out.append(step(x, ar))
+        except Exception:  # noqa: BLE001 - a line nobody can put in words is left out of a sentence
+            continue
+    return list(dict.fromkeys(out))[:4]
+
+
+def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
+    """What a job that stopped half way had done, and what it had not: the
+    person is never left to guess where it stopped. `rest_unknown`: the
+    steps after the stop were never planned (a model's job)."""
+    before, after = _steps(done, ar), _steps(left, ar)
+    text = ""
+    if before:
+        text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."
+    elif rest_unknown or after:
+        text += " ما تم شي قبلها." if ar else " Nothing was done before that."
+    if after:
+        text += f" والباقي ما سويته: {'، '.join(after)}." if ar else f" Not done after it: {', '.join(after)}."
+    elif rest_unknown:
+        text += " وقفت هنا، وباقي الطلب ما انسوى." if ar else " I stopped there: the rest of the request was not done."
+    return text
+
+
+def failed(line: str | Command, error: str, reason: str, ar: bool, done=(), left=(), rest_unknown=False) -> str:
+    """ "ما قدرت على فتح «X»: ما لقيت ...", what had worked before it and
+    what was left undone after it."""
     text = (
         f"ما تم {step(line, ar)}: {why(error, reason, ar)}."
         if ar
         else (f"Could not {step(line, ar)}: {why(error, reason, ar)}.")
     )
-    before = list(dict.fromkeys(step(x, ar) for x in done if not str(x).startswith("wait ")))[:4]
-    if before:
-        text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."
-    return text[:300]
+    if done or left or rest_unknown:
+        text += so_far(done, left, ar, rest_unknown)
+    return text[:400]

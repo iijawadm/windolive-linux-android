@@ -27,12 +27,14 @@ class PC:
         self.ws, self.s, self.errors = ws, s, dict(errors or {})
         self.lines, self.said, self.problems, self.confirms = [], [], [], []
         self.approve = True
+        self.observed = {}  # line -> what the client saw after it ran (observed)
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
 
-    async def ask(self, text, wait=5):
-        """One request, until its task ended: the lines it ran."""
+    async def ask(self, text, wait=5, spoken=False):
+        """One request, until its task ended: the lines it ran. `spoken`: it
+        was heard (the app's own transcript), not typed."""
         start = len(self.lines)
-        await send(self.ws, "input.text.append", text=text)
+        await send(self.ws, "input.text.append", text=text, **({"spoken": True} if spoken else {}))
         async with asyncio.timeout(wait):
             begun = False
             while True:
@@ -42,7 +44,8 @@ class PC:
                     for c in d["cmds"]:
                         self.lines.append(c["line"])
                         error = self.errors.get(c["line"])
-                        await ack(self.ws, c, ok=error is None, error=error)
+                        seen = self.observed.get(c["line"]) if error is None else None
+                        await ack(self.ws, c, ok=error is None, error=error, observed=seen)
                 elif kind == "ax.query":
                     self.asked_ax.append(d.get("show"))
                     if self.screen is not None:

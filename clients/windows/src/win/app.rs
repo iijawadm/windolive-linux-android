@@ -3205,11 +3205,27 @@ fn take_shots(dir: &std::path::Path) {
                 },
                 word("شغلي", "مجلد المشاريع", 4),
                 word("المفكرة", "Notepad++", 0),
+                Item::Pick {
+                    what: "profile".into(),
+                    say: "Google Chrome".into(),
+                    mean: "العمل".into(),
+                    uses: 6,
+                },
+                Item::Person {
+                    say: "سامي".into(),
+                    mean: "sami@example.com".into(),
+                    uses: 2,
+                },
                 Item::Note {
                     text: "أحب الخط الكبير في المستندات".into(),
                 },
             ]);
             shot(super::lessons::window(), 0, "memory");
+            super::lessons::scroll(100_000);
+            pump(200);
+            shot(super::lessons::window(), 0, "memory-learned");
+            super::lessons::scroll(-100_000);
+            pump(200);
             super::lessons::press("word", 0);
             pump(200);
             shot(super::lessons::window(), 0, "memory-new-word");
@@ -3259,6 +3275,9 @@ fn take_shots(dir: &std::path::Path) {
                 ),
             ]);
             shot(super::lessons::window(), 0, "problems");
+            super::lessons::press("everything", 0);
+            pump(200);
+            shot(super::lessons::window(), 0, "problems-everything");
             super::lessons::open_problems(Vec::new());
             shot(super::lessons::window(), 0, "problems-empty");
             super::lessons::close();

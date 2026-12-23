@@ -66,6 +66,9 @@ DIRECT = [
     ("أظهر نافذة متصفح إيدج", ['window front "Edge"']),
     ("وريني تسجيل الشاشة", ['open "last recording"']),
     ("وش تتذكر عني", ["window memory"]),
+    # 0.9.13, his own test (invented names).
+    ("سوي مجلد فاضي اسمه رحلة", ['open "Desktop new folder رحلة"']),
+    ("افتح مفكرة جديدة واكتب مرحبا يا عالم", ['open "Notepad"', "press control+n", 'type "مرحبا يا عالم"']),
 ]
 
 # Never a direct command: a negation, a question about the screen, a job

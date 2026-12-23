@@ -79,6 +79,8 @@ class Plan:
     site_named: bool = True  # search: see matcher.Match
     seconds: int = 0  # what the lines wait for on purpose, on top of the usual limit
     more: bool = False  # a second half runs later, on a timer: this is not all of it
+    told: str = ""  # what the person has to hear with it (a receiver that was left out)
+    mail: mail.New | None = None  # the new message the line opens
 
 
 # ------------------------------------------------------------------ words
@@ -509,7 +511,7 @@ def _file_search(place: str, said: str, key: str) -> Plan | None:
 
 _MAKE = _f("سوي سويلي اعمل اعملي اعمللي انشئ انشي انشيء حط ضيف اضف افتح create make add")
 _FOLDER = _f("مجلد فولدر مجلدا folder directory")
-_NEW = _f("جديد جديده new a")
+_NEW = _f("جديد جديده فاضي فاضيه فارغ فارغه new a an empty")  # every new folder is empty
 _CALLED = _f("اسمه اسمها باسم سمه سميه وسميه وسمه اسم بعنوان called named name")
 _DESKTOP = {
     tuple(fold(w) for w in x.split())
@@ -627,7 +629,7 @@ def match_pc(w: Words, key: str) -> Plan | None:
         line = f"open {quote(f'Microsoft Store search {words}')}"
         target = Target("Microsoft Store", 'open "Microsoft Store"')
         return Plan((line,), f"بحث في متجر مايكروسوفت: {words}", kind="search", id="store", key=key, target=target)
-    if (saved := files.save_as(w.folded, w.source, lambda i, j: named.folder(w, i, j))) is not None:
+    if (saved := files.save_as(w.folded, w.source, lambda i, j: named.folder(w, i, j, loose=True))) is not None:
         line = f"window save_as {quote('/'.join(saved))}"
         return Plan((line,), f"حفظ «{saved[1]}» في {saved[0]}", kind="files", id="save_as", key=key)
     if (browser := _refreshed(w.folded)) is not None:
@@ -1118,13 +1120,28 @@ def _rewritten(w: Words) -> bool:
     return any(w.text[a:b] != x for x, (a, b) in zip(w.written, w.spans, strict=True))
 
 
-def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str]:
-    """The fast plan of a request that is one command."""
-    if (new := mail.compose(text)) is not None:
-        link, address, gmail = new
-        label = "رسالة جديدة" + (f" إلى {address}" if address else "") + (" في جيميل" if gmail else "")
+def one(
+    text: str,
+    find: Matcher,
+    last: Target | None,
+    people: mail.People | None = None,
+    draft: tuple[str, str] | None = None,
+) -> tuple[Plan | None, str]:
+    """The fast plan of a request that is one command. `draft`: the subject
+    and the text of a message opened a moment ago without a receiver."""
+    if (new := mail.new(text, people)) is not None:
+        if draft is not None and not (new.subject or new.body):
+            # "أرسل الإيميل إلى سامي" after "اكتب إيميل عنوانه .. ونصه ..":
+            # the same message, now with whom it is for (0.9.13 opened a
+            # second one with only "To").
+            new = mail.with_draft(new, *draft)
+        label = "رسالة جديدة" + (f" إلى {new.address}" if new.address else " بدون مستلم") + " في جيميل"
         label += " (أنت اللي ترسلها)"
-        return Plan((f"open {quote(link)}",), label, kind="open", id="compose", key=key_of(text)), "ok"
+        told = mail.told(new, is_arabic(text))
+        plan = Plan(
+            (f"open {quote(new.link)}",), label, kind="open", id="compose", key=key_of(text), told=told, mail=new
+        )
+        return plan, "ok"
     w = clean(text)
     raw = split(text)
     if len(raw) >= 3 and raw.folded[0] == "ودي" and (raw.folded[-1] in _SIDES or stem(raw.folded[-1]) in _SIDES):
@@ -1257,6 +1274,12 @@ def _special(piece: str, before: tuple[str, ...]) -> Plan | None:
             return Plan(("window show_moved",), "عرض مكان الملف", kind="files", id="show_moved")
     if before and (put := _moves_what_was_opened(piece, before)) is not None:
         return put
+    if before and before[0] == 'open "Notepad"' and (words := named.written_next(clean(piece))):
+        # "افتحي مفكرة جديدة واكتبي عليها ... واحفظيها باسم ...": always on a
+        # page of its own, never over a note that Notepad brought back.
+        fresh = () if "press control+n" in before else ("press control+n", SETTLE)
+        note = Target("Notepad", before[0])
+        return Plan((*fresh, f"type {quote(words)}"), "كتابة في المفكرة", kind="open", id="note", target=note)
     if before and undo.bare(piece) and (back := undo.reverse(before)) is not None:
         return Plan(back, "تراجع", kind="undo", id="undo")
     return None
@@ -1300,9 +1323,15 @@ def jobs(text: str) -> list[str]:
     return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
 
 
-def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | None, str]:
+def plan(
+    text: str,
+    find: Matcher,
+    last: Target | None = None,
+    people: mail.People | None = None,
+    draft: tuple[str, str] | None = None,
+) -> tuple[Plan | None, str]:
     """The lines for `text`, or (None, why) for the planner."""
-    whole, why = one(text, find, last)
+    whole, why = one(text, find, last, people, draft)
     if whole is not None:
         return whole, "ok"
     if any(q in text for q in '"“”«»'):
@@ -1321,7 +1350,16 @@ def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | N
         first = clean(piece).folded[:1]
         if first and (first[0] in catalog.OPEN_VERBS or first[0] in _VERBS):
             verb = clean(piece).written[0]
-        elif verb and first and not (_pronoun(first[0]) or first[0] in _JOB_VERBS):
+        elif (
+            verb
+            and first
+            and not (
+                _pronoun(first[0])
+                or first[0] in _JOB_VERBS
+                or first[0] in files.SAVE_VERBS  # "واحفظي ..." is a job of its own
+                or named.written_next(clean(piece))
+            )
+        ):
             piece = f"{verb} {piece}"
         special = _special(piece, before)
         p, reason = (special, "ok") if special is not None else one(piece, find, target)

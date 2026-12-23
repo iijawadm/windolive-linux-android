@@ -376,12 +376,15 @@ def store_search(folded: list[str], written: list[str]) -> str:
 
 
 _SAVE = _f("احفظ احفظي احفظلي حفظ تحفظ خزن save")
+SAVE_VERBS = _SAVE
 _DOC = _f(
     "المستند مستند الملف ملف الوثيقه وثيقه الورد الوورد وورد الورقه النص القصيده الرسمه it this the document file my "
-    "هذا هذه هذي لي"
+    "هذا هذه هذي لي المفكره مفكره النوته نوته الملاحظه ملاحظه note notepad"
 )
+# "في مجلد التجربة المفتوح الآن": the folder is named, the rest only says where it shows.
+_OPEN_NOW = _f("المفتوح المفتوحه مفتوح الان الحين حاليا مباشره open now directly")
 _NAMED = _f("باسم بعنوان اسمه اسمها سمه سمها وسمه وسمها as called named")
-_IN_PLACE = _f("في ب داخل على علي in inside on to")
+_IN_PLACE = _f("في ب داخل جوا جوه على علي in inside on to")
 _BAD = re.compile(r'[\\/:*?"<>|]')
 
 
@@ -398,11 +401,14 @@ def save_as(folded: list[str], source, folder=None) -> tuple[str, str] | None:
     if n is None:
         return None
     where = folder or (lambda a, b: _place(f[a:b]))
+    end = len(f)
+    while end > n + 2 and f[end - 1] in _OPEN_NOW:
+        end -= 1
     if n > i:
-        place, name = where(i, n), source(n + 1, len(f))
+        place, name = where(i, n), source(n + 1, end)
     else:
         # The first place said: "في مجلد الرحلة اللي على سطح المكتب" is one.
-        found = ((where(k, len(f)), k) for k in range(n + 2, len(f)) if f[k] in _IN_PLACE)
+        found = ((where(k, end), k) for k in range(n + 2, end) if f[k] in _IN_PLACE)
         place, at = next((x for x in found if x[0]), ("", 0))
         name = source(n + 1, at) if at else ""
     name = name.strip()

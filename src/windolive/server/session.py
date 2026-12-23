@@ -76,6 +76,64 @@ LATER_NOTE = (
     " [Only the first part happened. The rest is set on a timer and happens by itself when the time has passed: "
     "say that it started and when the rest comes, never that all of it is done.]"
 )
+# 0.9.13 on his laptop: a new message was opened, and the voice said "تم
+# إرسال الرسالة" three times. The person had said "send", and the note only
+# said "done".
+NOT_SENT_NOTE = (
+    " [NOTHING was sent. A new message was only opened, with what the user said filled in. Windolive never "
+    "sends: tell the user the message is ready on the screen and that they press Send themselves. Never say "
+    "that it was sent, and never say that a sending was cancelled: there was none.]"
+)
+
+
+UNPROVEN_NOTE = {
+    "differs": (
+        " [NOT done: the text was typed, but what is in the box now is not that text (letters wrong or missing). Tell "
+        "the user exactly that and ask them to look. Never say it was written.]"
+    ),
+    "not_copied": (
+        " [NOT done: the clipboard did not change, so nothing was copied (nothing was selected). Tell the user "
+        "exactly that. Never say it was copied.]"
+    ),
+    "unread": (
+        " [The text was typed, but it could not be read back, so nobody knows that it came out right. Say: "
+        "«كتبت النص وما قدرت أتأكد إنه طلع صح»، never just done.]"
+    ),
+    "unseen": (
+        " [The keys were sent, but nothing on the screen changed, so nobody knows that it worked. Say: "
+        "«سويت الخطوات وما قدرت أتأكد»، never just done.]"
+    ),
+}
+
+
+def worked(b) -> list[str]:
+    """The lines of this job that ran, in order."""
+    return [e.removesuffix(" (ok)") for e in b.confirmed if e.endswith(" (ok)")]
+
+
+DELETED_NOTE = (
+    " [It was checked: it is gone from its folder and is in the Recycle Bin now. Tell the user that it was deleted, "
+    "by its name, in one short sentence.]"
+)
+
+
+def mail_note(new) -> str:
+    """For the voice: whom the opened message is for, in the app's words."""
+    if new is None:
+        return NOT_SENT_NOTE
+    if new.address:
+        who = f" It is addressed to {new.address}" + (f" ({new.name})" if new.name else "") + ": say that address."
+    else:
+        who = " It has NO receiver yet."
+    told = fast.mail.told(new, True)
+    if told:
+        who += (
+            " Tell the user this, in these words: «" + told + "» Never spell out or make up an email address "
+            "yourself: an address comes only from what the user typed or from My memory."
+        )
+    return NOT_SENT_NOTE + " [" + who.strip() + "]"
+
+
 TIMED_HINT = (
     "This request has a time in it (after or for some minutes). You cannot wait that long and you cannot "
     "schedule anything: `wait` is for a few seconds only. Do only the part that is done now. Never do the later "
@@ -463,6 +521,8 @@ class Session(QueueSession, FastSession):
         # blocks that phrase, and planner tasks whose request may be learned.
         self._fast_phrases = None
         self._fast_mine = None  # «ذاكرتي» (fast/mine.py)
+        self.typed_addresses: set[str] = set()  # mail addresses the user typed, lower case
+        self.mail_draft = None  # (when, subject, text) of a message opened without a receiver
         self.mine_hint = None  # what the user's own words mean, for the planner of this request
         self.last_fast = None
         self.fast_learn: dict[int, str] = {}
@@ -473,6 +533,8 @@ class Session(QueueSession, FastSession):
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
+        self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
+        self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
@@ -994,6 +1056,8 @@ class Session(QueueSession, FastSession):
                     await self.heard(d["text"])
                 else:
                     self.request_pointer = _point(d.get("pointer"))
+                    if not replay:
+                        self.wrote(d["text"])
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.ask(d["text"], user=not replay, wait=False)
@@ -1546,7 +1610,11 @@ class Session(QueueSession, FastSession):
                 if result.status == "stopped" and b.refused is not None and self.fast_windows():
                     # Which step, and why: never a bare "command failed".
                     line, error, reason = b.refused
-                    message = speak.failed(line, error, reason, arabic(t.title))
+                    message = speak.failed(line, error, reason, arabic(t.title), worked(b), rest_unknown=True)
+                elif self.fast_windows() and worked(b):
+                    # A time limit or a model that gave up after it had done
+                    # something: where it stopped.
+                    message = (message.rstrip(". ") + "." + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
@@ -1604,7 +1672,7 @@ class Session(QueueSession, FastSession):
             why = "guide_mode" if b.cfg.guide else "stopped"
         elif self.fast_windows():
             line, error, reason = b.refused
-            return speak.failed(line, error, reason, arabic(t.title), lines[:at])
+            return speak.failed(line, error, reason, arabic(t.title), lines[:at], lines[at + 1 :])
         else:
             why = b.refused[1] or "blocked by the safety gate"
         why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
@@ -1648,6 +1716,22 @@ class Session(QueueSession, FastSession):
         log("fast command corrected by the user: that request goes to the planner from now on")
         return last[1]
 
+    async def unproven(self, b) -> str | None:
+        """What is not known about a direct command that ran: "differs",
+        "not_copied", "unread" (typed text nobody could read back), "unseen" (keys after
+        which the screen stayed as it was), or None when every line has its
+        proof. Keys count as seen once the screen changed after them."""
+        hows = [how for _, how in b.unproven]
+        if "differs" in hows:
+            return "differs"
+        if "not_copied" in hows:
+            return "not_copied"
+        if any(cmd.verb == "type" for cmd, _ in b.unproven):
+            return "unread"
+        if hows and await b.screen_moved() is not True:
+            return "unseen"
+        return None
+
     @staticmethod
     def _fast_write(fn, *args):
         """Write the phrases file off the event loop: a slow disk or a virus
@@ -1664,6 +1748,9 @@ class Session(QueueSession, FastSession):
         else:
             intent = instant.Intent("fast", lines=tuple(hit.lines), label=hit.label)
         self.last_fast = (self.clock.now(), hit.key) if hit.key else None
+        self.last_fast_said = text
+        if self.fast_offer:
+            hit, self.fast_offer = replace(hit, told=f"{hit.told} {self.fast_offer}".strip()), ""
         if hit.kind == "learned":
             self._fast_write(self.fast_phrases().used, hit.key)
         log(f"fast command: {hit.kind} {hit.id!r} score={hit.score}")
@@ -1770,6 +1857,23 @@ class Session(QueueSession, FastSession):
             if other is None or other == "ran":
                 # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
                 rest = LATER_NOTE if run is not None and run.plan.more else ""
+                if run is not None and ran and not shown and intent.kind == "fast" and (how := await self.unproven(b)):
+                    # "Done" needs proof from Windows itself (a file that is
+                    # there, a window that came, text read back). 0.9.13: a
+                    # garbled line in Notepad was reported as written.
+                    ar = arabic(t.title)
+                    rest += UNPROVEN_NOTE[how]
+                    await self.emit("say", text=fast.speak.UNPROVEN[how][0 if ar else 1])
+                if run is not None and any(line.startswith("window delete_files ") for line in run.plan.lines):
+                    # 0.9.13: the voice said "working on it" at the question
+                    # and never that the folder was gone.
+                    rest += DELETED_NOTE
+                if run is not None and any(fast.mail.COMPOSE in line or '"mailto:' in line for line in run.plan.lines):
+                    rest += mail_note(run.plan.mail)
+                    if run.plan.mail is not None and not b.cfg.dry_run:
+                        self.mail_opened(run.plan.mail)
+                if run is not None and run.plan.told and ran:
+                    await self.emit("say", text=run.plan.told)
                 self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed) + rest, t.id)
             if other in ("asked", "planner"):
                 status = other
@@ -1797,7 +1901,7 @@ class Session(QueueSession, FastSession):
                         self.fast_done = None
                     else:
                         self.undo_push(t.title, run.plan.lines)
-                    if not b.cfg.dry_run and t.id not in self.unseen and not run.plan.more:
+                    if not b.cfg.dry_run and t.id not in self.unseen and not rest:
                         self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))
         except AgentActing as exc:

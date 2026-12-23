@@ -16,8 +16,11 @@ Windows only: the catalogue's keys are Windows shortcuts.
 
 from __future__ import annotations
 
+import re
+
+from ..commands import MAX_LINK_CHARS
 from ..platforms import resolve_platform
-from . import buttons, choices, files, later, levels, mine, named, numbers, own, speak, teach, undo, ways
+from . import buttons, choices, files, later, levels, mail, mine, named, numbers, own, speak, teach, undo, ways
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
@@ -73,20 +76,28 @@ def plan(
     phrases: Phrases | None = None,
     front_app: str | None = None,
     last: Target | None = None,
+    people: mail.People | None = None,
+    draft: tuple[str, str] | None = None,
 ) -> tuple[Plan | None, str]:
     """The fast lines for `text`: one command, a window by name, a follow-up
     about `last`, or several commands in one sentence. (None, why): the
-    planner."""
+    planner. `people` and `draft`: whom the person writes to, and the message
+    opened a moment ago without a receiver (fast/mail.py)."""
     try:
         if resolve_platform(platform) != "windows":
             return None, "not Windows"
     except ValueError:
         return None, "unknown platform"
-    if not isinstance(text, str) or not text.strip() or len(text) > 300 or "\n" in text.strip():
+    if not isinstance(text, str) or not text.strip() or "\n" in text.strip():
+        return None, "not one line"
+    # A message's text is as long as the person made it (0.9.13: one of 330
+    # letters went to the model, which then lost its subject and its text).
+    if len(text) > 300 and (len(text) > MAX_LINK_CHARS or mail.new(text, people) is None):
         return None, "not one line"
     if phrases is not None and phrases.blocked(key_of(text)):
         return None, "the user corrected this phrase before"
-    return _plan.plan(text, lambda t: match(t, platform="windows", phrases=phrases, front_app=front_app), last)
+    find = lambda t: match(t, platform="windows", phrases=phrases, front_app=front_app)  # noqa: E731
+    return _plan.plan(text, find, last, people, draft)
 
 
 def attempt(text: str, *, platform: str | None, phrases: Phrases | None = None) -> Plan | None:
@@ -171,6 +182,20 @@ _CORRECTIONS = (
     ("i", "didnt"),
 )
 _CORRECTIONS_FOLDED = tuple(tuple(fold(w) for w in c) for c in _CORRECTIONS)
+
+
+_MEANT = re.compile(
+    r"^\s*(?:(?:لا+ء?|لأ|غلط|خط[أا]|no|nope|wrong)[\s،,.!]*){1,3}(?:انا\s+|أنا\s+)?"
+    r"(?:قصدي|أقصد|اقصد|أعني|اعني|i\s+meant|i\s+mean)\s+(?:اني\s+|إني\s+)?(\S.*)$",
+    re.IGNORECASE,
+)
+
+
+def meant(text: str) -> str | None:
+    """ "لا، قصدي افتح التنزيلات" -> "افتح التنزيلات": what the person says
+    they meant by the request before; None for any other sentence."""
+    m = _MEANT.match(text[:300]) if isinstance(text, str) else None
+    return m.group(1).strip(" .،!") or None if m else None
 
 
 def is_correction(text: str) -> bool:

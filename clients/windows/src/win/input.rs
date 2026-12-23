@@ -23,7 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
     GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WindowFromPoint,
+    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -360,6 +360,7 @@ impl WinInput {
             &mut send,
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
             &mut |ms, held| {
+                caught_up()?;
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
@@ -369,6 +370,53 @@ impl WinInput {
         driven?;
         Ok("hid-events")
     }
+}
+
+/// How long one answer of the app in front is waited for, how many answers
+/// make one typed character read, and how long a busy app is waited for
+/// before the line fails.
+const ANSWER_MS: u32 = 250;
+const ANSWERS: usize = 3;
+const BUSY_MOST: Duration = Duration::from_secs(5);
+
+/// Waits until the app in front has read the character that was just typed.
+///
+/// 0.9.13, on a laptop whose antivirus was slowing every program: 31 Arabic
+/// letters typed into a new Notepad tab came out as 31 letters, most of them
+/// a repeat of a later one ("تجربة" as "ببببة"). The 15 ms between
+/// characters (`keys::TYPE_GAP_MS`) is exact while the app keeps up, and
+/// Windows 11 Notepad reads a queued Unicode key as whichever character is
+/// newest when it gets to it. So the next character is not sent before the
+/// app's message loop has gone round [`ANSWERS`] times: a message sent to a
+/// window is answered before the next input is read, so three answers are
+/// the key down, its character and the key up. An app that does not answer
+/// for [`BUSY_MOST`] fails the line, which then says what happened, instead
+/// of typing into a queue.
+fn caught_up() -> Result<(), String> {
+    // SAFETY: a read of the window in front, and WM_NULL, which a window
+    // procedure ignores; the call returns at its timeout.
+    let answers = |w: HWND| unsafe {
+        SendMessageTimeoutW(w, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ANSWER_MS, None).0 != 0
+    };
+    let began = std::time::Instant::now();
+    let mut got = 0;
+    while got < ANSWERS {
+        // SAFETY: a plain read.
+        let front = unsafe { GetForegroundWindow() };
+        if front.0.is_null() {
+            return Ok(()); // nothing in front (a switch in progress): the watch decides
+        }
+        if answers(front) {
+            got += 1;
+        } else if began.elapsed() > BUSY_MOST {
+            return Err(
+                "type_app_busy: the app in front stopped reading the keyboard, so the rest was not typed".into(),
+            );
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(())
 }
 
 impl Input for WinInput {
@@ -382,6 +430,18 @@ impl Input for WinInput {
 
     fn may_point(&mut self, may: bool) {
         super::cue::set_on(may && self.held.is_empty());
+    }
+
+    fn focused_text(&mut self) -> Option<String> {
+        super::ax::focused_text()
+    }
+
+    fn clipboard_count(&mut self) -> Option<u32> {
+        // SAFETY: takes no arguments and reads one counter of the session.
+        // 0 is what a session reads before anything was ever copied, and
+        // also what it reads without access to the clipboard: the caller
+        // takes a count that stays 0 as "cannot tell".
+        Some(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() })
     }
 
     fn show(&mut self, marks: &[windolive_client_core::marks::Mark]) {

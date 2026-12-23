@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::ui::{self, Dib, color, wide};
+use crate::cmdlog::Outcome;
 use crate::history::{self, Run};
 use crate::i18n::{self, tr};
 use crate::lessons::{self, Lesson, What};
@@ -80,6 +81,10 @@ enum Act {
     /// «آخر المشاكل»: the requests marked "it got me wrong", then the page's own.
     MissedCopy,
     MissedClear,
+    /// Everything that was done, or only what failed; and "take the last
+    /// command back", asked of the brain like the spoken word.
+    Everything,
+    Undo,
     Copy,
     Technical,
     Clear,
@@ -121,6 +126,8 @@ struct Page {
     runs: Vec<Run>,
     /// «آخر المشاكل»: how many requests are marked "it got me wrong".
     missed: usize,
+    /// «آخر المشاكل» shows every request with its steps, not only what failed.
+    everything: bool,
     lessons: Vec<Lesson>,
     /// The lesson whose steps are open, and the steps as changed so far.
     open: Option<(usize, Vec<String>)>,
@@ -345,6 +352,7 @@ fn open_book(book: Book, all: Vec<Lesson>, items: Vec<Item>, runs: Vec<Run>) {
                 } else {
                     0
                 },
+                everything: false,
                 lessons: all,
                 open: None,
                 field: None,
@@ -477,6 +485,9 @@ impl Page {
             Act::DeleteItem(_) => ('\u{E74D}', "Delete", Style::Danger),
             Act::MissedCopy => ('\u{E8C8}', "Copy them", Style::Soft),
             Act::MissedClear => ('\u{E74D}', "Delete them", Style::Danger),
+            Act::Everything if self.everything => ('\u{E7BA}', "Problems only", Style::Soft),
+            Act::Everything => ('\u{E8FD}', "Everything I did", Style::Soft),
+            Act::Undo => ('\u{E7A7}', "Undo the last command", Style::Soft),
             Act::Copy => ('\u{E8C8}', "Copy", Style::Primary),
             Act::Technical => ('\u{E7C3}', "The technical file", Style::Soft),
             Act::Clear => ('\u{E74D}', "Clear the record", Style::Danger),
@@ -507,6 +518,8 @@ impl Page {
                 | Act::NewWord
                 | Act::NewNote
                 | Act::Copy
+                | Act::Everything
+                | Act::Undo
                 | Act::Technical
                 | Act::Clear
         );
@@ -698,28 +711,55 @@ impl Page {
             s.cards.push(rect(x0, top, cw, y - top));
             y += px(12);
         }
-        for (words, notes) in [("My own words", false), ("Notes for the model", true)] {
+        // (heading, which entries, what is shown while there are none, its icon)
+        let sections: [(&str, u8, &str, char); 4] = [
+            (
+                "My own words",
+                0,
+                "No words yet. Press \"A word of mine\", or say: when I say work I mean the Projects folder.",
+                '\u{E8BD}',
+            ),
+            (
+                "What I learned from your answers",
+                1,
+                "Nothing learned yet. When you give me the same answer twice where I ask which one, I keep it here and stop asking.",
+                '\u{E82F}',
+            ),
+            (
+                "People and their email",
+                2,
+                "Nobody yet. Write me a person's name and email address. I never keep an address I only heard.",
+                '\u{E77B}',
+            ),
+            (
+                "Notes for the model",
+                3,
+                "No notes yet. Press \"A note\" and write what I should know about you.",
+                '\u{E70B}',
+            ),
+        ];
+        for (words, section, none, icon) in sections {
             let of: Vec<usize> = (0..self.items.len())
-                .filter(|&i| match &self.items[i] {
-                    Item::Means { .. } => !notes,
-                    Item::Note { .. } => notes,
-                    Item::Prefer { .. } => false,
+                .filter(|&i| {
+                    section
+                        == match &self.items[i] {
+                            Item::Means { .. } => 0,
+                            Item::Pick { .. } => 1,
+                            Item::Person { .. } => 2,
+                            Item::Note { .. } => 3,
+                            Item::Prefer { .. } => u8::MAX,
+                        }
                 })
                 .collect();
+            let notes = section == 3;
             y = self.heading(&mut s, x0, cw, y + px(6), tr(words));
             if of.is_empty() {
-                let none = if notes {
-                    "No notes yet. Press \"A note\" and write what I should know about you."
-                } else {
-                    "No words yet. Press \"A word of mine\", or say: when I say work I mean the Projects folder."
-                };
-                y = self.empty(&mut s, x0, cw, y, if notes { '\u{E70B}' } else { '\u{E8BD}' }, tr(none));
+                y = self.empty(&mut s, x0, cw, y, icon, tr(none));
             }
             for i in of {
                 let item = &self.items[i];
                 let top = y;
-                s.badges
-                    .push((x0 + inset, top + px(16), if notes { '\u{E70B}' } else { '\u{E8BD}' }));
+                s.badges.push((x0 + inset, top + px(16), icon));
                 y += px(14);
                 let title = mine::title(item, arabic);
                 let th = if notes {
@@ -774,7 +814,7 @@ impl Page {
         let gap = px(8);
         let hy = px(HEAD) - px(48);
         let mut x = x0;
-        for act in [Act::Copy, Act::Technical, Act::Clear] {
+        for act in [Act::Everything, Act::Undo, Act::Copy, Act::Technical, Act::Clear] {
             x += self.button(&mut s, x, hy, act, "") + gap;
         }
         let tx = x0 + inset + px(56);
@@ -806,6 +846,11 @@ impl Page {
             y += px(36) + px(16);
             s.cards.push(rect(x0, top, cw, y - top));
             y += px(12);
+        }
+        if self.everything {
+            y = self.everything_cards(&mut s, x0, cw, y);
+            s.tall = y + px(12);
+            return s;
         }
         let mut any = false;
         for run in self.runs.iter().rev() {
@@ -869,6 +914,75 @@ impl Page {
         }
         s.tall = y + px(12);
         s
+    }
+
+    /// «آخر المشاكل» as the whole record: every request, newest first, and
+    /// each step done for it with whether it worked.
+    fn everything_cards(&self, s: &mut Scene, x0: i32, cw: i32, mut y: i32) -> i32 {
+        let px = |v: i32| self.px(v);
+        let arabic = i18n::arabic();
+        let inset = px(18);
+        let tx = x0 + inset + px(56);
+        let tw = cw - 2 * inset - px(56);
+        let mut any = false;
+        for run in self.runs.iter().rev() {
+            let all = history::requests(run);
+            if all.is_empty() {
+                continue;
+            }
+            any = true;
+            y = self.heading(s, x0, cw, y + px(4), history::title(run, arabic));
+            for d in all.iter().rev() {
+                let top = y;
+                let failed = d.steps.iter().any(|(how, _)| *how == Outcome::Failed);
+                s.badges
+                    .push((x0 + inset, top + px(16), if failed { '\u{E7BA}' } else { '\u{E73E}' }));
+                y += px(14);
+                let asked = if d.asked.is_empty() {
+                    tr("(no words)")
+                } else {
+                    d.asked.clone()
+                };
+                let th = ui::measure(self.fonts.name, &asked, tw - px(70)).max(px(24));
+                self.text(
+                    s,
+                    asked,
+                    self.fonts.name,
+                    color::INK,
+                    rect(tx, y, tw - px(70), th),
+                    true,
+                );
+                let at = d.at.get(..5).unwrap_or(&d.at).to_string();
+                self.text(
+                    s,
+                    at,
+                    self.fonts.body,
+                    color::MUTED,
+                    rect(tx + tw - px(60), y + px(2), px(60), px(22)),
+                    false,
+                );
+                y += th + px(6);
+                for (how, what) in &d.steps {
+                    let mark = match how {
+                        Outcome::Done => "✓",
+                        Outcome::Failed => "✗",
+                        Outcome::Preview => "…",
+                    };
+                    let line = format!("{mark} {what}");
+                    let h = ui::measure(self.fonts.body, &line, tw).max(px(22));
+                    self.text(s, line, self.fonts.body, color::MUTED, rect(tx, y, tw, h), true);
+                    y += h + px(4);
+                }
+                y += px(12);
+                s.cards.push(rect(x0, top, cw, y - top));
+                y += px(12);
+            }
+        }
+        if !any {
+            let none = tr("Nothing done yet. Every request shows up here with each step and whether it worked.");
+            y = self.empty(s, x0, cw, y, '\u{E8FD}', none);
+        }
+        y
     }
 
     fn lessons_scene(&self, width: i32) -> Scene {
@@ -1442,6 +1556,21 @@ fn act(a: Act) {
             };
             with(|p| p.note = Some((tr(said), !copied)));
         }
+        Act::Everything => {
+            with(|p| (p.everything, p.scroll, p.note) = (!p.everything, 0, None));
+        }
+        Act::Undo => {
+            // The same as saying it: the brain takes back what it can, and
+            // says so where it cannot (a deleted or a sent thing).
+            let word = if i18n::arabic() { "تراجع" } else { "undo" };
+            if super::app::run_lesson(word.to_string()) {
+                close();
+            } else {
+                with(|p| p.note = Some((tr("Still working on the last task. Try again in a moment."), true)));
+                again();
+            }
+            return;
+        }
         Act::Technical => {
             super::app::open_technical_log();
             return;
@@ -1829,6 +1958,12 @@ fn draw_button(d: &DRAWITEMSTRUCT) {
 /// "drop", "save", "back"), as a click does; false when it is not there or
 /// is off.
 #[doc(hidden)]
+/// Scroll the page down by `dy` pixels, as the wheel does (the pictures of
+/// a page that is taller than its window).
+pub fn scroll(dy: i32) {
+    scroll_by(dy);
+}
+
 pub fn press(what: &str, n: usize) -> bool {
     let a = match what {
         "run" => Act::Run(n),
@@ -1847,6 +1982,7 @@ pub fn press(what: &str, n: usize) -> bool {
         "note" => Act::NewNote,
         "pick" => Act::Pick(n),
         "item" => Act::ChangeItem(n),
+        "everything" => Act::Everything,
         _ => return false,
     };
     let Some(h) = with(|p| p.buttons.values().find(|b| b.act == a).map(|b| b.hwnd)).flatten() else {
