@@ -134,3 +134,121 @@ def test_a_press_that_changed_the_screen_does_not_prove_a_save(monkeypatch):
         decider="local",
     )
     assert len(built) >= 2 and "Find on it the thing that proves" in str(built[1])
+
+
+# ------------------------------------------------- whom a message is for
+
+TO = "https://mail.google.com/mail/?view=cm&fs=1&to=sami%40example.com"
+
+
+def _query(line):
+    from urllib.parse import parse_qs, urlsplit
+
+    return parse_qs(urlsplit(line.split('"')[1]).query)
+
+
+def test_an_address_that_was_only_heard_is_never_filled_in(monkeypatch):
+    """The voice model made "the same address as last time" into an address
+    nobody had said, misspelled, and it went into "To"."""
+
+    async def script(pc):
+        lines = await pc.ask("أرسل الإيميل إلى wrong@example.com", spoken=True)
+        assert len(lines) == 1 and "to" not in _query(lines[0]) and "wrong" not in lines[0]
+        assert "wrong@example.com" in pc.said[-1] and "سمعته" in pc.said[-1]
+        note = str(pc.s.describe(pc.s.tasks.recent(1)[0]))
+        assert "NO receiver" in note and "Never spell out or make up an email address" in note
+        assert NOT_SENT_NOTE.strip() in note
+        # The same address, typed by the person: it is theirs.
+        lines = await pc.ask("أرسل الإيميل إلى wrong@example.com")
+        assert _query(lines[0])["to"] == ["wrong@example.com"]
+        # And once typed, saying it is enough for the rest of the session.
+        lines = await pc.ask("أرسل الإيميل إلى wrong@example.com", spoken=True)
+        assert _query(lines[0])["to"] == ["wrong@example.com"]
+
+    play(monkeypatch, script)
+
+
+def test_a_person_is_kept_once_typed_and_found_by_name(monkeypatch):
+    async def script(pc):
+        # Heard: not kept, and the person is told why.
+        assert await pc.ask("ايميل سامي هو sami@example.com", spoken=True) == []
+        assert "ما حفظت العنوان" in pc.said[-1] and pc.s.fast_mine().address_of("سامي") is None
+        # Typed: kept.
+        assert await pc.ask("ايميل سامي هو sami@example.com") == []
+        assert "حفظت في ذاكرتي" in pc.said[-1] and pc.s.fast_mine().address_of("سامي") == "sami@example.com"
+        said = len(pc.said)
+        lines = await pc.ask("اكتب ايميل لسامي عنوانه تجربة ونصه مرحبا يا سامي", spoken=True)
+        q = _query(lines[0])
+        assert (q["to"], q["su"], q["body"]) == (["sami@example.com"], ["تجربة"], ["مرحبا يا سامي"])
+        assert len(pc.said) == said, "nothing was left out, so nothing more is said"
+        note = str(pc.s.describe(pc.s.tasks.recent(1)[0]))
+        assert "addressed to sami@example.com (سامي)" in note
+        # "The same address" is the one that was just filled in.
+        lines = await pc.ask("ارسل ايميل الى نفس البريد اللي ارسلنا له المره الماضيه ونصه شكرا", spoken=True)
+        assert _query(lines[0])["to"] == ["sami@example.com"]
+        # Another name is never guessed from one that is close to it.
+        lines = await pc.ask("اكتب ايميل لسام نصه مرحبا", spoken=True)
+        assert "to" not in _query(lines[0]) and "ما عندي عنوان «سام»" in pc.said[-1]
+
+    play(monkeypatch, script)
+
+
+def test_the_same_address_with_none_before_opens_without_a_receiver(monkeypatch):
+    async def script(pc):
+        lines = await pc.ask("ارسل الايميل الى نفس البريد", spoken=True)
+        assert lines == ['open "https://mail.google.com/mail/?view=cm&fs=1"']
+        assert "ما عندي عنوان سابق" in pc.said[-1]
+
+    play(monkeypatch, script)
+
+
+def test_whom_it_is_for_completes_the_message_opened_a_moment_ago(monkeypatch):
+    """Three compose tabs: the subject and the text, then one with only "To",
+    then all of it again."""
+
+    async def script(pc):
+        await pc.ask("ايميل سامي هو sami@example.com")
+        long = "السلام عليكم ورحمة الله وبركاته، " + "أبغى أتعلم معكم كيف أرسل رسائل من اللابتوب إلى الجوال. " * 5
+        assert len(long) > 300, "a long text is still one direct command"
+        lines = await pc.ask(f"اكتب إيميل عنوانه احضر الزبون معك، ونصه {long}", spoken=True)
+        q = _query(lines[0])
+        assert q["su"] == ["احضر الزبون معك"] and q["body"] == [long.strip()] and "to" not in q
+        lines = await pc.ask("أرسل الإيميل لسامي", spoken=True)
+        q = _query(lines[0])
+        assert (q["to"], q["su"], q["body"]) == (["sami@example.com"], ["احضر الزبون معك"], [long.strip()])
+        # It was used: a later message to him starts empty.
+        lines = await pc.ask("اكتب ايميل لسامي", spoken=True)
+        assert lines == [f'open "{TO}"']
+
+    play(monkeypatch, script)
+
+
+def test_a_person_is_not_a_word_with_a_meaning():
+    """An address is only ever a receiver: "افتح مجلد سامي" stays as said."""
+    from windolive.fast.mine import Mine, told
+
+    m = Mine(None)
+    assert m.add({"kind": "means", "say": "سامي", "mean": "sami@example.com"}) == ""
+    assert m.entries()[0]["kind"] == "person"
+    assert m.apply("افتح مجلد سامي") == ("افتح مجلد سامي", [])
+    assert m.knows("SAMI@example.com") and not m.knows("sam@example.com")
+    assert told("اكتب ايميل لسامي sami@example.com") is None, "a request to write is not a lesson"
+    assert told("Sami's email is sami@example.com") == {"kind": "person", "say": "Sami", "mean": "sami@example.com"}
+
+
+def test_the_model_cannot_fill_in_an_address_nobody_wrote(monkeypatch):
+    """The planner's own line with a made-up receiver is refused; the same
+    line with an address the person typed runs."""
+    made_up = 'open "https://mail.google.com/mail/?view=cm&fs=1&to=wrong%40example.com&body=x"\ndone "فتحت الرسالة"'
+
+    async def script(pc):
+        lines = await pc.ask("جهز رد مناسب لخالد على رسالته الاخيره", wait=20, spoken=True)
+        assert not any("wrong" in line for line in lines), lines
+
+    play(monkeypatch, script, planner=made_up)
+
+    async def typed(pc):
+        lines = await pc.ask("جهز رد مناسب لخالد على رسالته الاخيره wrong@example.com", wait=20)
+        assert any("wrong%40example.com" in line for line in lines), lines
+
+    play(monkeypatch, typed, planner=made_up)

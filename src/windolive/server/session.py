@@ -82,8 +82,27 @@ LATER_NOTE = (
 NOT_SENT_NOTE = (
     " [NOTHING was sent. A new message was only opened, with what the user said filled in. Windolive never "
     "sends: tell the user the message is ready on the screen and that they press Send themselves. Never say "
-    "that it was sent.]"
+    "that it was sent, and never say that a sending was cancelled: there was none.]"
 )
+
+
+def mail_note(new) -> str:
+    """For the voice: whom the opened message is for, in the app's words."""
+    if new is None:
+        return NOT_SENT_NOTE
+    if new.address:
+        who = f" It is addressed to {new.address}" + (f" ({new.name})" if new.name else "") + ": say that address."
+    else:
+        who = " It has NO receiver yet."
+    told = fast.mail.told(new, True)
+    if told:
+        who += (
+            " Tell the user this, in these words: «" + told + "» Never spell out or make up an email address "
+            "yourself: an address comes only from what the user typed or from My memory."
+        )
+    return NOT_SENT_NOTE + " [" + who.strip() + "]"
+
+
 TIMED_HINT = (
     "This request has a time in it (after or for some minutes). You cannot wait that long and you cannot "
     "schedule anything: `wait` is for a few seconds only. Do only the part that is done now. Never do the later "
@@ -471,6 +490,8 @@ class Session(QueueSession, FastSession):
         # blocks that phrase, and planner tasks whose request may be learned.
         self._fast_phrases = None
         self._fast_mine = None  # «ذاكرتي» (fast/mine.py)
+        self.typed_addresses: set[str] = set()  # mail addresses the user typed, lower case
+        self.mail_draft = None  # (when, subject, text) of a message opened without a receiver
         self.mine_hint = None  # what the user's own words mean, for the planner of this request
         self.last_fast = None
         self.fast_learn: dict[int, str] = {}
@@ -1002,6 +1023,8 @@ class Session(QueueSession, FastSession):
                     await self.heard(d["text"])
                 else:
                     self.request_pointer = _point(d.get("pointer"))
+                    if not replay:
+                        self.wrote(d["text"])
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.ask(d["text"], user=not replay, wait=False)
@@ -1779,7 +1802,11 @@ class Session(QueueSession, FastSession):
                 # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
                 rest = LATER_NOTE if run is not None and run.plan.more else ""
                 if run is not None and any(fast.mail.COMPOSE in line or '"mailto:' in line for line in run.plan.lines):
-                    rest += NOT_SENT_NOTE
+                    rest += mail_note(run.plan.mail)
+                    if run.plan.mail is not None and not b.cfg.dry_run:
+                        self.mail_opened(run.plan.mail)
+                    if run.plan.told:
+                        await self.emit("say", text=run.plan.told)
                 self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed) + rest, t.id)
             if other in ("asked", "planner"):
                 status = other

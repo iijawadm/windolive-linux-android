@@ -79,6 +79,8 @@ class Plan:
     site_named: bool = True  # search: see matcher.Match
     seconds: int = 0  # what the lines wait for on purpose, on top of the usual limit
     more: bool = False  # a second half runs later, on a timer: this is not all of it
+    told: str = ""  # what the person has to hear with it (a receiver that was left out)
+    mail: mail.New | None = None  # the new message the line opens
 
 
 # ------------------------------------------------------------------ words
@@ -1118,13 +1120,28 @@ def _rewritten(w: Words) -> bool:
     return any(w.text[a:b] != x for x, (a, b) in zip(w.written, w.spans, strict=True))
 
 
-def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str]:
-    """The fast plan of a request that is one command."""
-    if (new := mail.compose(text)) is not None:
-        link, address, gmail = new
-        label = "رسالة جديدة" + (f" إلى {address}" if address else "") + (" في جيميل" if gmail else "")
+def one(
+    text: str,
+    find: Matcher,
+    last: Target | None,
+    people: mail.People | None = None,
+    draft: tuple[str, str] | None = None,
+) -> tuple[Plan | None, str]:
+    """The fast plan of a request that is one command. `draft`: the subject
+    and the text of a message opened a moment ago without a receiver."""
+    if (new := mail.new(text, people)) is not None:
+        if draft is not None and not (new.subject or new.body):
+            # "أرسل الإيميل إلى سامي" after "اكتب إيميل عنوانه .. ونصه ..":
+            # the same message, now with whom it is for (0.9.13 opened a
+            # second one with only "To").
+            new = mail.with_draft(new, *draft)
+        label = "رسالة جديدة" + (f" إلى {new.address}" if new.address else " بدون مستلم") + " في جيميل"
         label += " (أنت اللي ترسلها)"
-        return Plan((f"open {quote(link)}",), label, kind="open", id="compose", key=key_of(text)), "ok"
+        told = mail.told(new, is_arabic(text))
+        plan = Plan(
+            (f"open {quote(new.link)}",), label, kind="open", id="compose", key=key_of(text), told=told, mail=new
+        )
+        return plan, "ok"
     w = clean(text)
     raw = split(text)
     if len(raw) >= 3 and raw.folded[0] == "ودي" and (raw.folded[-1] in _SIDES or stem(raw.folded[-1]) in _SIDES):
@@ -1306,9 +1323,15 @@ def jobs(text: str) -> list[str]:
     return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
 
 
-def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | None, str]:
+def plan(
+    text: str,
+    find: Matcher,
+    last: Target | None = None,
+    people: mail.People | None = None,
+    draft: tuple[str, str] | None = None,
+) -> tuple[Plan | None, str]:
     """The lines for `text`, or (None, why) for the planner."""
-    whole, why = one(text, find, last)
+    whole, why = one(text, find, last, people, draft)
     if whole is not None:
         return whole, "ok"
     if any(q in text for q in '"“”«»'):

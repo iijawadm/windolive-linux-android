@@ -29,10 +29,11 @@ class PC:
         self.approve = True
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
 
-    async def ask(self, text, wait=5):
-        """One request, until its task ended: the lines it ran."""
+    async def ask(self, text, wait=5, spoken=False):
+        """One request, until its task ended: the lines it ran. `spoken`: it
+        was heard (the app's own transcript), not typed."""
         start = len(self.lines)
-        await send(self.ws, "input.text.append", text=text)
+        await send(self.ws, "input.text.append", text=text, **({"spoken": True} if spoken else {}))
         async with asyncio.timeout(wait):
             begun = False
             while True:

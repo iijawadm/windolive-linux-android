@@ -1,11 +1,14 @@
 """«ذاكرتي»: the person's own words, used by the direct path without a model.
 
-Three things are kept, all written by the person (on the page, or by saying
+Four things are kept, all written by the person (on the page, or by saying
 "لما أقول X أقصد Y"):
 
 - the program they prefer for a kind of work ("my browser is Edge");
 - what they mean by a word of their own ("شغلي" is the folder "Projects",
   "المفكرة" is another program than Notepad);
+- the address of someone they write to ("ايميل سامي هو sami@example.com"),
+  which is only ever used as the receiver of a new message (fast/mail.py) and
+  only when they typed it: an address that was heard is never kept;
 - notes for the model, which stay in memory.json (live/memory.py).
 
 An entry never runs a command. It only puts the person's meaning in place of
@@ -27,6 +30,7 @@ from pathlib import Path
 
 from ..audio.utterance import is_stop
 from . import catalog
+from .mail import ADDRESS
 from .text import fold, stem, words
 
 FILE_NAME = "my-memory.json"
@@ -61,8 +65,10 @@ def _reserved(say: str) -> bool:
 
 
 class Mine:
-    """entries: {"kind": "prefer", "what": kind, "mean"} or {"kind": "means",
-    "say", "mean"}; each with "uses" and "last" (unix time, 0 = never).
+    """entries: {"kind": "prefer", "what": kind, "mean"}, {"kind": "means",
+    "say", "mean"} or {"kind": "person", "say": name, "mean": address}; each
+    with "uses" and "last" (unix time, 0 = never). "last_to": the address of
+    the last message that was opened with one.
 
     `path` None keeps everything in this process only (Memory off)."""
 
@@ -70,6 +76,7 @@ class Mine:
         self.path = Path(path).expanduser() if path else None
         self._lock = threading.RLock()
         self._entries: list[dict] = []
+        self._last_to = ""
         self._mtime: float | None = None
 
     @classmethod
@@ -83,15 +90,18 @@ class Mine:
         try:
             mtime = self.path.stat().st_mtime
         except OSError:
-            self._entries, self._mtime = [], None
+            self._entries, self._mtime, self._last_to = [], None, ""
             return
         if mtime == self._mtime:
             return
+        last_to = ""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             raw = data["entries"] if isinstance(data, dict) and data.get("version") == VERSION else []
-        except (OSError, ValueError, KeyError):
+            last_to = data.get("last_to", "") if raw is not data else ""
+        except (OSError, ValueError, KeyError, AttributeError):
             raw = []  # a broken file never stops a command
+        self._last_to = last_to if isinstance(last_to, str) and ADDRESS.fullmatch(last_to) else ""
         self._entries = [e for e in (_valid(x) for x in raw if isinstance(x, dict)) if e][:MAX_ENTRIES]
         self._mtime = mtime
 
@@ -101,7 +111,12 @@ class Mine:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"version": VERSION, "entries": self._entries}, ensure_ascii=False, indent=1), encoding="utf-8"
+            json.dumps(
+                {"version": VERSION, "entries": self._entries, **({"last_to": self._last_to} if self._last_to else {})},
+                ensure_ascii=False,
+                indent=1,
+            ),
+            encoding="utf-8",
         )
         os.replace(tmp, self.path)
         try:
@@ -119,6 +134,8 @@ class Mine:
         """(key of the words said, entry), the longest first."""
         out = []
         for e in self._entries:
+            if e["kind"] == "person":
+                continue  # an address is the receiver of a message, never a word's meaning
             if e["kind"] == "prefer" and not _is_program(e["mean"]):
                 continue  # 0.9.11: "ايميلي هو <address>" made "open the mail" open the address
             for say in KINDS[e["what"]] if e["kind"] == "prefer" else (e["say"],):
@@ -169,6 +186,41 @@ class Mine:
             said = KINDS[e["what"]][0] if e["kind"] == "prefer" else e["say"]
             parts.append(f"«{said}» means «{e['mean']}»")
         return ("The user's own words (they told you; it never overrides safety): " + "; ".join(parts)) if parts else ""
+
+    # ---------------------------------------------------------------- people
+    def address_of(self, name: str) -> str | None:
+        """The address kept under exactly this name; None for any other."""
+        key = _key(name)
+        with self._lock:
+            self._refresh()
+            return next((e["mean"] for e in self._entries if e["kind"] == "person" and _key(e["say"]) == key), None)
+
+    def knows(self, address: str) -> bool:
+        """The person wrote this address: it is kept under a name, or it is
+        the one the last message was opened with."""
+        a = address.lower()
+        with self._lock:
+            self._refresh()
+            return a == self._last_to.lower() or any(
+                e["kind"] == "person" and e["mean"].lower() == a for e in self._entries
+            )
+
+    def last_to(self) -> str:
+        with self._lock:
+            self._refresh()
+            return self._last_to
+
+    def wrote_to(self, address: str) -> None:
+        """A message was opened with this address filled in."""
+        if not ADDRESS.fullmatch(address):
+            return
+        with self._lock:
+            self._refresh()
+            self._last_to = address
+            for e in self._entries:
+                if e["kind"] == "person" and e["mean"].lower() == address.lower():
+                    e["uses"], e["last"] = e["uses"] + 1, int(time.time())
+            self._save()
 
     # ----------------------------------------------------------------- write
     def add(self, entry: dict) -> str:
@@ -246,6 +298,9 @@ def _valid(e: dict) -> dict | None:
     if e.get("kind") == "prefer" and e.get("what") in KINDS:
         return {"kind": "prefer", "what": e["what"], "mean": mean, "uses": uses, "last": last}
     say = _text(e.get("say"), MAX_SAY)
+    if e.get("kind") in ("person", "means") and ADDRESS.fullmatch(mean) and _key(say):
+        # "سامي = sami@example.com" written as a word's meaning is a person.
+        return {"kind": "person", "say": say, "mean": mean, "uses": uses, "last": last}
     if e.get("kind") == "means" and _key(say) and _key(say) != _key(mean):
         return {"kind": "means", "say": say, "mean": mean, "uses": uses, "last": last}
     return None
@@ -253,7 +308,11 @@ def _valid(e: dict) -> dict | None:
 
 def _same(a: dict, b: dict) -> bool:
     """The same word of the person (whatever it means)."""
-    if a.get("kind") != b.get("kind"):
+    kinds = [
+        "person" if x.get("kind") == "means" and ADDRESS.fullmatch(str(x.get("mean", "")).strip()) else x.get("kind")
+        for x in (a, b)
+    ]
+    if kinds[0] != kinds[1]:
         return False
     if a.get("kind") == "prefer":
         return a.get("what") == b.get("what")
@@ -270,6 +329,8 @@ _FILLER = {"المفضل", "المفضله", "هو", "هي", "is", "خليه", "
 def told(text: str) -> dict | None:
     """The entry a sentence teaches, or None. Only the plain forms: a
     sentence that is not surely one of them is left to the rest."""
+    if (who := _person(text)) is not None:
+        return who
     ws = words(text)
     f = " ".join(ws)
     for lead in _MEANS_AR + ("when i say",):
@@ -287,6 +348,79 @@ def told(text: str) -> dict | None:
     if ws[:2] == ["my", "browser"] and len(ws) > 3 and ws[2] == "is":
         return {"kind": "prefer", "what": "browser", "mean": " ".join(text.split()[3:]).strip(" .")}
     return None
+
+
+# "ايميل سامي هو sami@example.com", "احفظ بريد سامي الأحمد sami@example.com",
+# "Sami's email is sami@example.com": a name, a word for mail, one address at
+# the end.
+_PERSON_MARK = {
+    "ايميل",
+    "الايميل",
+    "بريد",
+    "البريد",
+    "عنوان",
+    "العنوان",
+    "ايميله",
+    "بريده",
+    "عنوانه",
+    "email",
+    "address",
+    "mail",
+}
+_PERSON_FILL = _PERSON_MARK | {
+    "هو",
+    "حق",
+    "احفظ",
+    "احفظي",
+    "سجل",
+    "سجلي",
+    "خزن",
+    "is",
+    "save",
+    "keep",
+    "s",
+    "of",
+    "the",
+}
+_NOT_A_NAME = {
+    "اكتب",
+    "اكتبي",
+    "ارسل",
+    "ارسلي",
+    "ابعث",
+    "ابعت",
+    "افتح",
+    "جهز",
+    "سوي",
+    "الى",
+    "الي",
+    "write",
+    "send",
+    "to",
+    "open",
+}
+MAX_PERSON_WORDS = 4
+
+
+def _person(text: str) -> dict | None:
+    tokens = text.split()
+    if not tokens:
+        return None
+    address = tokens[-1].strip(" .،,؛;:\"'«»")
+    if not ADDRESS.fullmatch(address) or len(ADDRESS.findall(text)) != 1:
+        return None
+    before = [t.strip(" .،,؛;:\"'«»") for t in tokens[:-1]]
+    folded = [fold(t.removesuffix("'s").removesuffix("’s")) for t in before]
+    if not set(folded) & _PERSON_MARK or set(folded) & _NOT_A_NAME:
+        return None
+    name = [
+        t.removesuffix("'s").removesuffix("’s")
+        for t, f in zip(before, folded, strict=True)
+        if f and f not in _PERSON_FILL
+    ]
+    if not 0 < len(name) <= MAX_PERSON_WORDS:
+        return None
+    return {"kind": "person", "say": " ".join(name), "mean": address}
 
 
 def _raw_around(text: str, lead: int, mark: str) -> tuple[str, str]:
