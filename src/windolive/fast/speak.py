@@ -276,14 +276,43 @@ def why(error: str, reason: str, ar: bool) -> str:
     return _REFUSED[i] if "not confirmed" in reason else _BLOCKED[i]
 
 
-def failed(line: str | Command, error: str, reason: str, ar: bool, done=()) -> str:
-    """ "ما قدرت على فتح «X»: ما لقيت ..." and what had worked before it."""
+def _steps(lines, ar: bool) -> list[str]:
+    out = []
+    for x in lines:
+        if str(x).startswith(("wait ", "done", "say ")):
+            continue
+        try:
+            out.append(step(x, ar))
+        except Exception:  # noqa: BLE001 - a line nobody can put in words is left out of a sentence
+            continue
+    return list(dict.fromkeys(out))[:4]
+
+
+def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
+    """What a job that stopped half way had done, and what it had not: the
+    person is never left to guess where it stopped. `rest_unknown`: the
+    steps after the stop were never planned (a model's job)."""
+    before, after = _steps(done, ar), _steps(left, ar)
+    text = ""
+    if before:
+        text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."
+    elif rest_unknown or after:
+        text += " ما تم شي قبلها." if ar else " Nothing was done before that."
+    if after:
+        text += f" والباقي ما سويته: {'، '.join(after)}." if ar else f" Not done after it: {', '.join(after)}."
+    elif rest_unknown:
+        text += " وقفت هنا، وباقي الطلب ما انسوى." if ar else " I stopped there: the rest of the request was not done."
+    return text
+
+
+def failed(line: str | Command, error: str, reason: str, ar: bool, done=(), left=(), rest_unknown=False) -> str:
+    """ "ما قدرت على فتح «X»: ما لقيت ...", what had worked before it and
+    what was left undone after it."""
     text = (
         f"ما تم {step(line, ar)}: {why(error, reason, ar)}."
         if ar
         else (f"Could not {step(line, ar)}: {why(error, reason, ar)}.")
     )
-    before = list(dict.fromkeys(step(x, ar) for x in done if not str(x).startswith("wait ")))[:4]
-    if before:
-        text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."
-    return text[:300]
+    if done or left or rest_unknown:
+        text += so_far(done, left, ar, rest_unknown)
+    return text[:400]

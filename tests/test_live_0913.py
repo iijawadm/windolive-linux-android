@@ -464,3 +464,28 @@ def test_the_words_of_a_correction(said, rest):
     from windolive import fast
 
     assert fast.meant(said) == rest
+
+
+# ----------------------------------------- a job that stopped half way
+
+
+def test_a_command_that_stops_half_way_says_what_was_done_and_what_was_not(monkeypatch):
+    async def script(pc):
+        await pc.ask("افتح التنزيلات وبعدها سكر كروم وبعدها افتح الوورد")
+        assert pc.problems == [
+            "ما تم إغلاق «Chrome»: النافذة ما تغيّرت، يمكن تسألك عن شي مثل حفظ الملف. "
+            "اللي قبلها تم: فتح «Downloads». والباقي ما سويته: فتح «Word»."
+        ]
+
+    play(monkeypatch, script, {'window close "Chrome"': "window_unchanged: x"})
+
+
+def test_where_a_job_stopped_in_words():
+    from windolive.fast import speak
+
+    assert speak.so_far(['open "Downloads"'], (), True, rest_unknown=True) == (
+        " اللي قبلها تم: فتح «Downloads». وقفت هنا، وباقي الطلب ما انسوى."
+    )
+    assert speak.so_far((), (), True, rest_unknown=True) == " ما تم شي قبلها. وقفت هنا، وباقي الطلب ما انسوى."
+    assert speak.so_far((), (), True) == ""
+    assert "Not done after it" in speak.so_far((), ['open "Word"'], False)

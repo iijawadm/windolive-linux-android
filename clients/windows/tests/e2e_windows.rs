@@ -1516,6 +1516,99 @@ fn a_document_is_saved_by_name() {
     assert!(again.unwrap_err().starts_with("save_exists"));
 }
 
+/// 0.9.13 on a real PC: an Arabic sentence came out of Notepad with letters
+/// repeated and others missing, and was reported as written. The text is
+/// typed as the client types it and read back from the box that has the
+/// keyboard, which is how "written" is now known; a copy is known by the
+/// clipboard.
+#[test]
+fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::backend::typed_state;
+    use windolive_client_core::plan::PlannedEvent;
+
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let mut app = Command::new("notepad.exe").spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while b.input.window("front", "Notepad").is_err() {
+        assert!(
+            Instant::now() < until,
+            "Notepad did not open: {:?}",
+            win::window::list()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3)); // listed before it takes keys
+    let text = format!(
+        "جملة جميلة في مستند جديد، رقم {} وكلمات مثل: مرحباً بالعالم!",
+        std::process::id()
+    );
+    let before = b.input.focused_text();
+    let typed = b
+        .input
+        .post(&[PlannedEvent::Unicode { text: text.clone() }], Mode::Drive, None);
+    let mut after = None;
+    let mut state = "unread";
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        after = b.input.focused_text();
+        state = typed_state(before.as_deref(), after.as_deref(), &text);
+        if state == "seen" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    // A copy of all of it changes the clipboard's count; the count is what
+    // "copied" is said from.
+    let key = |k: &str, down: bool| {
+        if down {
+            PlannedEvent::KeyDown { key: k.into() }
+        } else {
+            PlannedEvent::KeyUp { key: k.into() }
+        }
+    };
+    let combo = |k: &str| {
+        vec![
+            key("control", true),
+            key(k, true),
+            key(k, false),
+            key("control", false),
+            PlannedEvent::Sleep { ms: 300 },
+        ]
+    };
+    let _ = b.input.post(&combo("a"), Mode::Drive, None);
+    let count = b.input.clipboard_count();
+    let _ = b.input.post(&combo("c"), Mode::Drive, None);
+    let copied = b.input.clipboard_count();
+    // Nothing is left behind for the Notepad of another test to restore.
+    let _ = b.input.post(
+        &[
+            key("delete", true),
+            key("delete", false),
+            PlannedEvent::Sleep { ms: 300 },
+        ],
+        Mode::Drive,
+        None,
+    );
+    let _ = b.input.window("close", "Notepad");
+    let _ = app.kill();
+    let _ = app.wait();
+    eprintln!(
+        "typed: {typed:?}; before {:?}; after {} chars; state {state}; clipboard {count:?} -> {copied:?}",
+        before.as_deref().map(str::len),
+        after.as_deref().map_or(0, |t| t.chars().count())
+    );
+    assert_eq!(typed.unwrap(), "hid-events");
+    assert_eq!(state, "seen", "typed {text:?}, read {after:?}");
+    assert!(
+        count.is_some() && copied.is_some() && count != copied,
+        "{count:?} -> {copied:?}"
+    );
+}
+
 /// "The second window" is the one behind the one in front, also while Task
 /// View is open; and what Task View is, for the log.
 #[test]

@@ -106,6 +106,11 @@ UNPROVEN_NOTE = {
 }
 
 
+def worked(b) -> list[str]:
+    """The lines of this job that ran, in order."""
+    return [e.removesuffix(" (ok)") for e in b.confirmed if e.endswith(" (ok)")]
+
+
 DELETED_NOTE = (
     " [It was checked: it is gone from its folder and is in the Recycle Bin now. Tell the user that it was deleted, "
     "by its name, in one short sentence.]"
@@ -1605,7 +1610,10 @@ class Session(QueueSession, FastSession):
                 if result.status == "stopped" and b.refused is not None and self.fast_windows():
                     # Which step, and why: never a bare "command failed".
                     line, error, reason = b.refused
-                    message = speak.failed(line, error, reason, arabic(t.title))
+                    message = speak.failed(line, error, reason, arabic(t.title), worked(b), rest_unknown=True)
+                elif self.fast_windows() and result.status != "cancelled":
+                    # A time limit or a model that gave up: where it stopped.
+                    message = (message.rstrip() + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
@@ -1663,7 +1671,7 @@ class Session(QueueSession, FastSession):
             why = "guide_mode" if b.cfg.guide else "stopped"
         elif self.fast_windows():
             line, error, reason = b.refused
-            return speak.failed(line, error, reason, arabic(t.title), lines[:at])
+            return speak.failed(line, error, reason, arabic(t.title), lines[:at], lines[at + 1 :])
         else:
             why = b.refused[1] or "blocked by the safety gate"
         why = self.INSTANT_ERRORS.get(why.split(":")[0], why)

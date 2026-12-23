@@ -74,13 +74,6 @@ pub const TYPE_KEYS: &str = "type_keys";
 /// line said done), "unread" when nobody can tell: the box cannot be read, or
 /// what it says did not change at all (a cell or a game shows typed text
 /// somewhere else). Line breaks and tabs are keys, so they are left out.
-/// Whether these keys are a copy or a cut: the two presses whose whole result
-/// is the clipboard, which no screenshot shows.
-pub fn takes_to_clipboard(keys: &[String]) -> bool {
-    let has = |k: &str| keys.iter().any(|x| x.eq_ignore_ascii_case(k));
-    keys.len() == 2 && (has("control") || has("ctrl")) && (has("c") || has("x"))
-}
-
 pub fn typed_state(before: Option<&str>, after: Option<&str>, typed: &str) -> &'static str {
     let plain = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
     let (Some(after), typed) = (after.map(plain), plain(typed)) else {
@@ -95,6 +88,13 @@ pub fn typed_state(before: Option<&str>, after: Option<&str>, typed: &str) -> &'
     } else {
         "differs"
     }
+}
+
+/// Whether these keys are a copy or a cut: the two presses whose whole result
+/// is the clipboard, which no screenshot shows.
+pub fn takes_to_clipboard(keys: &[String]) -> bool {
+    let has = |k: &str| keys.iter().any(|x| x.eq_ignore_ascii_case(k));
+    keys.len() == 2 && (has("control") || has("ctrl")) && (has("c") || has("x"))
 }
 
 pub trait Input {
@@ -171,7 +171,17 @@ pub struct Backends {
 
 #[cfg(test)]
 mod typed_tests {
-    use super::typed_state;
+    use super::{takes_to_clipboard, typed_state};
+
+    #[test]
+    fn only_a_copy_or_a_cut_is_checked_against_the_clipboard() {
+        let keys = |k: &[&str]| k.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(takes_to_clipboard(&keys(&["control", "c"])));
+        assert!(takes_to_clipboard(&keys(&["Control", "X"])));
+        assert!(!takes_to_clipboard(&keys(&["control", "v"])));
+        assert!(!takes_to_clipboard(&keys(&["control", "shift", "c"])));
+        assert!(!takes_to_clipboard(&keys(&["c"])));
+    }
 
     #[test]
     fn typed_text_is_seen_only_where_it_shows() {
