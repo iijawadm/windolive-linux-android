@@ -397,6 +397,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "windolive-page-bridge"
+version = "0.9.15"
+
+[[package]]
 name = "windolive-protocol"
 version = "0.9.15"
 dependencies = [
