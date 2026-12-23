@@ -86,6 +86,12 @@ NOT_SENT_NOTE = (
 )
 
 
+DELETED_NOTE = (
+    " [It was checked: it is gone from its folder and is in the Recycle Bin now. Tell the user that it was deleted, "
+    "by its name, in one short sentence.]"
+)
+
+
 def mail_note(new) -> str:
     """For the voice: whom the opened message is for, in the app's words."""
     if new is None:
@@ -1801,6 +1807,10 @@ class Session(QueueSession, FastSession):
             if other is None or other == "ran":
                 # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
                 rest = LATER_NOTE if run is not None and run.plan.more else ""
+                if run is not None and any(line.startswith("window delete_files ") for line in run.plan.lines):
+                    # 0.9.13: the voice said "working on it" at the question
+                    # and never that the folder was gone.
+                    rest += DELETED_NOTE
                 if run is not None and any(fast.mail.COMPOSE in line or '"mailto:' in line for line in run.plan.lines):
                     rest += mail_note(run.plan.mail)
                     if run.plan.mail is not None and not b.cfg.dry_run:

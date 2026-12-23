@@ -511,7 +511,7 @@ def _file_search(place: str, said: str, key: str) -> Plan | None:
 
 _MAKE = _f("سوي سويلي اعمل اعملي اعمللي انشئ انشي انشيء حط ضيف اضف افتح create make add")
 _FOLDER = _f("مجلد فولدر مجلدا folder directory")
-_NEW = _f("جديد جديده new a")
+_NEW = _f("جديد جديده فاضي فاضيه فارغ فارغه new a an empty")  # every new folder is empty
 _CALLED = _f("اسمه اسمها باسم سمه سميه وسميه وسمه اسم بعنوان called named name")
 _DESKTOP = {
     tuple(fold(w) for w in x.split())

@@ -252,3 +252,36 @@ def test_the_model_cannot_fill_in_an_address_nobody_wrote(monkeypatch):
         assert any("wrong%40example.com" in line for line in lines), lines
 
     play(monkeypatch, typed, planner=made_up)
+
+
+# ------------------------------------------------------- folders, by name
+
+
+@pytest.mark.parametrize(
+    ("said", "line"),
+    [
+        ("سوي مجلد فاضي باسم رحلة.", 'open "Desktop new folder رحلة"'),
+        ("انشئ مجلد فارغ اسمه رحلة", 'open "Desktop new folder رحلة"'),
+        ("create an empty folder called Trip", 'open "Desktop new folder Trip"'),
+    ],
+)
+def test_an_empty_folder_is_a_new_folder(monkeypatch, said, line):
+    """ "فاضي" sent it to the model: 12 s to the first step, 28 s in all, and
+    the same line written twice."""
+
+    async def script(pc):
+        assert await pc.ask(said) == [line]
+
+    play(monkeypatch, script)
+
+
+def test_the_voice_is_told_that_it_was_deleted(monkeypatch):
+    """ "جاري معالجة الطلب", and then nothing about whether it was gone."""
+    from windolive.server.session import DELETED_NOTE
+
+    async def script(pc):
+        assert await pc.ask("احذف مجلد رحلة") == ['window delete_files "Files/رحلة"']
+        task = pc.s.tasks.recent(1)[0]
+        assert DELETED_NOTE.strip() in str(pc.s.describe(task)) and task.id not in pc.s.plain_done
+
+    play(monkeypatch, script)
