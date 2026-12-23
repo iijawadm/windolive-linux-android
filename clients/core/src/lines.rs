@@ -197,6 +197,19 @@ pub const WINDOW_ACTIONS: [&str; 36] = [
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
 pub const MAX_OPEN_CHARS: usize = 200;
+/// A link is longer than a name: a search in Arabic takes six characters of
+/// address for every letter.
+pub const MAX_LINK_CHARS: usize = 2000;
+
+/// How long the target of `open` may be: a link's limit, or a name's.
+pub fn open_limit(target: &str) -> usize {
+    let lower = target.to_ascii_lowercase();
+    if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+        MAX_LINK_CHARS
+    } else {
+        MAX_OPEN_CHARS
+    }
+}
 
 impl Line {
     pub fn is_element(&self) -> bool {
@@ -430,7 +443,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
         "open" => {
             let target = unquote(quoted)?;
             if target.trim().is_empty()
-                || target.chars().count() > MAX_OPEN_CHARS
+                || target.chars().count() > open_limit(&target)
                 || target.chars().any(char::is_control)
             {
                 return Err("open needs an app or folder name".into());
@@ -536,6 +549,18 @@ fn element(verb: &str, right: bool, rest: &str) -> Result<Line, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.9.11: an Arabic search of seven words is over 200 characters once
+    /// it is a link, and the whole job failed.
+    #[test]
+    fn a_link_may_be_longer_than_a_name() {
+        let link = format!("https://www.google.com/search?q={}", "%D8%AA".repeat(100));
+        assert!(link.len() > MAX_OPEN_CHARS);
+        assert!(matches!(parse(&format!("open \"{link}\"")), Ok(Line::Open { .. })));
+        let long = format!("https://example.com/{}", "a".repeat(MAX_LINK_CHARS));
+        assert!(parse(&format!("open \"{long}\"")).is_err());
+        assert!(parse(&format!("open \"{}\"", "a".repeat(MAX_OPEN_CHARS + 1))).is_err());
+    }
 
     #[test]
     fn parses_the_demo_script_and_elements() {

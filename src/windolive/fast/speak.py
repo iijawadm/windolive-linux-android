@@ -10,6 +10,7 @@ from __future__ import annotations
 from ..commands import LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
 from .files import browser_search
+from .mail import is_compose
 
 _WINDOW = {
     "minimize": ("تصغير", "minimize"),
@@ -158,6 +159,10 @@ _WHY = {
         "قدامك الملفات، والتراجع هنا ممكن يرجّع نقل أو حذف قديم",
         "your files are in front, and undo there may take back an old move or delete",
     ),
+    "denied": (
+        "ما أفتح نوافذ الأوامر مثل CMD وباور شيل، عشان سلامة جهازك",
+        "I do not open command windows such as CMD or PowerShell; that keeps your PC safe",
+    ),
     "taskbar_click": ("ما أضغط على أيقونات الشريط بالتخمين", "taskbar icons are never clicked by a guess"),
     "off_target_app": ("هذه الجلسة تشتغل في برنامج واحد بس", "this session only acts in its target app"),
     "stale_target": ("الشاشة تغيّرت، جرّب مرة ثانية", "the screen changed; try again"),
@@ -185,6 +190,8 @@ def step(line: str | Command, ar: bool) -> str:
         place, made, name = text.partition(" new folder ")
         if made:
             return f"إنشاء مجلد «{clean(name)}»" if ar else f"make the folder “{clean(name)}”"
+        if is_compose(text):
+            return "فتح رسالة جديدة" if ar else "open a new message"
         if found := browser_search(text):
             words = clean(found[1])
             return f"البحث عن «{words}»" if ar else f"search for “{words}”"

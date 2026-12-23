@@ -294,6 +294,7 @@ On Windows, the [CI workflow](.github/workflows/ci.yml) also runs the client end
 - [x] Sets the volume and a laptop's brightness to the exact level you say, and reads it back (0.9.9)
 - [x] Never calls a step done that nobody saw; saves a document by name, hides the desktop icons and searches the Microsoft Store in one line; finds, opens and fills your own folders by name, and records the screen itself (0.9.10)
 - [x] A queue for requests, a stop the Windows side confirms, undo with a record per command, timers, "My memory", "Recent problems", and the owner's real requests as tests with every version (0.9.11)
+- [x] 0.9.12: the owner's 0.9.11 test: the report button no longer blocks a direct command, Win+D is not repeated, long search links, new direct commands (all windows, close Start, timed recording, a new message that is never sent), recipes kept after two identical successes
 - [x] Reliability pass: input that Windows refuses, per-message window checks, password fields painted out of screenshots, lost hooks, stop on Quit and Ctrl+C
 - [ ] Code-signed MSI (applying to [SignPath Foundation](https://signpath.org) for free open-source signing) and `winget install windolive`
 - [ ] Multi-monitor sessions that follow the app across screens

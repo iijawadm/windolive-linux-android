@@ -1832,3 +1832,45 @@ fn acceptance_a_folder_named_projects_is_really_there() {
     );
     std::fs::remove_dir(&path).unwrap();
 }
+
+/// "اخفي شاشة ابدأ": Start is closed when it is open, and nothing at all is
+/// pressed when it is not (Esc in another window would cancel something).
+#[test]
+fn the_start_menu_is_closed_and_nothing_else_is_touched() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow};
+    use windows::core::w;
+
+    win::init().unwrap();
+    let _fx = fixture();
+    let mut b = win::backends(None, false).unwrap();
+    // SAFETY: finds the fixture's own top-level window.
+    let main = unsafe { FindWindowW(w!("WindoliveFixture"), None) }.expect("the fixture window");
+    assert!(!win::window::start_open());
+    assert_eq!(b.input.window("close", "Start").unwrap(), "start-closed");
+    assert!(
+        unsafe { IsWindow(Some(main)) }.as_bool(),
+        "the window in front was left alone"
+    );
+
+    let win_key = [
+        PlannedEvent::KeyDown { key: "cmd".into() },
+        PlannedEvent::KeyUp { key: "cmd".into() },
+    ];
+    b.input.post(&win_key, Mode::Drive, None).unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    while !win::window::start_open() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !win::window::start_open() {
+        // A runner without a shell that shows Start: the closed case above is what could be checked.
+        eprintln!("Start did not open on this machine");
+        return;
+    }
+    assert_eq!(b.input.window("minimize", "Start").unwrap(), "start-close");
+    assert!(!win::window::start_open());
+    assert!(unsafe { IsWindow(Some(main)) }.as_bool());
+}

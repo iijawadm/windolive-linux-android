@@ -124,6 +124,12 @@ pub fn started(old: &str, version: &str, day: &str, at: &str) -> String {
     out
 }
 
+/// How a step that ended in a question to the person reads (`choose_`).
+const ASKS: [&str; 2] = [
+    "There are several, so I am asking which one.",
+    "فيه أكثر من واحد، فبسألك أي واحد.",
+];
+
 fn asked(e: &Entry) -> String {
     let t = e.text.as_str();
     t.strip_prefix("أنت: ")
@@ -168,6 +174,8 @@ pub fn problems(run: &Run) -> Vec<Problem> {
                     });
                 }
             }
+            // A question to the person is not a problem.
+            Kind::Step(Outcome::Failed) if ASKS.iter().any(|a| e.text.contains(a)) => {}
             Kind::Step(Outcome::Failed) | Kind::Problem => {
                 let p = now.get_or_insert_with(|| Problem {
                     at: e.at.clone(),
@@ -328,5 +336,29 @@ mod tests {
         // Newest first, and the request that worked is not there.
         assert!(text.find("typed with no words").unwrap() < text.find("نقصي").unwrap());
         assert!(!text.contains("التنزيلات"));
+    }
+
+    /// 0.9.11: "which Chrome profile?" was listed among his problems.
+    #[test]
+    fn a_question_to_the_person_is_not_a_problem() {
+        let mut run = Run {
+            version: "0.9.11".into(),
+            day: "2026-12-23".into(),
+            at: "01:15:00".into(),
+            entries: vec![
+                e("01:20:30", Kind::Task, "افتحي كروم"),
+                e(
+                    "01:20:30",
+                    Kind::Step(Outcome::Failed),
+                    "فتح: \"Chrome profile ?\" (ما تمّت: فيه أكثر من واحد، فبسألك أي واحد.)",
+                ),
+            ],
+        };
+        assert!(problems(&run).is_empty());
+        run.entries[1].text =
+            "Open \"Chrome profile ?\" (not done: There are several, so I am asking which one.)".into();
+        assert!(problems(&run).is_empty());
+        run.entries[1].text = "Open \"Chrome\" (not done: no such program)".into();
+        assert_eq!(problems(&run).len(), 1);
     }
 }

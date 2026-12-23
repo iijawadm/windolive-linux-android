@@ -265,6 +265,8 @@ const ALIASES: [(&str, &str); 14] = [
 ];
 
 pub const MAX_OPEN_CHARS: usize = 512;
+/// A link may be as long as the command line lets it be.
+pub const MAX_LINK_CHARS: usize = 2000;
 
 fn link(target: &str) -> Option<Result<Launch, String>> {
     let lower = target.to_lowercase();
@@ -272,7 +274,7 @@ fn link(target: &str) -> Option<Result<Launch, String>> {
         .into_iter()
         .find(|s| lower.starts_with(s))?;
     let ok = target.len() > scheme.len()
-        && target.len() <= MAX_OPEN_CHARS
+        && target.len() <= MAX_LINK_CHARS
         && !target.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
     Some(if ok {
         Ok(Launch::Link(target.to_string()))
@@ -540,11 +542,14 @@ pub fn resolve(target: &str, running: &[(String, String)], shortcuts: &[String])
 /// page of Settings, a folder, and every refusal. None: an app's name.
 pub fn direct(target: &str) -> Option<Result<Launch, String>> {
     let target = target.trim();
-    if target.is_empty() || target.chars().count() > MAX_OPEN_CHARS {
+    if target.is_empty() {
         return Some(Err("bad_command: open needs an app, folder or link".into()));
     }
     if let Some(l) = link(target) {
         return Some(l);
+    }
+    if target.chars().count() > MAX_OPEN_CHARS {
+        return Some(Err("bad_command: open needs an app, folder or link".into()));
     }
     if target.contains(['\\', '/', ':', '%', '&', '|', '<', '>', '^']) {
         return Some(Err(
@@ -1188,6 +1193,11 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
             Err(choose("choose_window", &names))
         }
     }
+}
+
+/// `window close "Start"`: the Start menu, which is no window with a name.
+pub fn is_start(name: &str) -> bool {
+    matches!(name.trim().to_lowercase().as_str(), "start" | "start menu")
 }
 
 /// Bringing a shell to the front is refused, as `open` refuses it: what is

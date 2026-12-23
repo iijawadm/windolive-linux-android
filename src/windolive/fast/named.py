@@ -207,6 +207,7 @@ _MINUTES = _f("دقيقه دقايق دقائق minute minutes min")
 _FOR = _f("بعد وبعد لمده مده لين for after")
 _STOP = _f("وقف وقفي وقفه وقفيه وقفها اوقف اوقفه اوقفي توقف انهي انهيه سكر سكره خلص stop")
 _ITS = _f("التسجيل تسجيل الشاشه it recording the التصوير")
+_WHOLE = _f("وحدد حدد الشاشه كامله كامل كلها")
 MAX_RECORD_S = 600
 
 
@@ -218,6 +219,8 @@ def seconds(f: list[str]) -> tuple[int, int, int] | None:
     for k, x in enumerate(f):
         if x in _f("دقيقتين ثانيتين"):
             n, start = (120 if x.startswith("دق") else 2), k
+        elif x in _MINUTES and k and f[k - 1] in _f("نص نصف half"):
+            n, start = 30, k - 1
         elif x in _SECONDS | _MINUTES:
             for start in (k - 2, k - 1):
                 if start >= 1 and (said := _number(f[start:k])) is not None:
@@ -242,6 +245,8 @@ def records_for(f: list[str], records) -> int | None:
     n, start, end = found
     rest = [x for x in f[end:] if x not in _f("و ثم and then")]
     rest = [x.removeprefix("و") if x.removeprefix("و") in _STOP else x for x in rest]
+    if rest and set(rest) <= _WHOLE:
+        rest = []  # "... وحدد الشاشة كاملة"
     if rest and not (rest[0] in _STOP and set(rest[1:]) <= _ITS):
         return None
     return n if 1 <= n <= MAX_RECORD_S and records(f[:start]) == "record_start" else None

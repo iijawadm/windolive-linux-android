@@ -148,6 +148,17 @@ MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
+# A link is longer than a name: a search in Arabic takes six characters of
+# address for every letter (0.9.11: a search of eight words was refused as
+# "invalid command batch").
+MAX_LINK_CHARS = 2000
+LINK_STARTS = ("https://", "http://", "mailto:")
+
+
+def open_limit(text: str) -> int:
+    return MAX_LINK_CHARS if text.lower().startswith(LINK_STARTS) else MAX_OPEN_CHARS
+
+
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
@@ -514,8 +525,10 @@ def parse_line(
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "open":
-            if not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
-                return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")
+            if not (text.strip() and len(text) <= open_limit(text) and text.isprintable()):
+                # The limit named is the link's only for a link that is too long.
+                most = open_limit(text) if len(text) > MAX_OPEN_CHARS and text.isprintable() else MAX_OPEN_CHARS
+                return bad(f"open needs an app, folder or link (1-{most} printable chars)")
             if error := link_error(text):
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)

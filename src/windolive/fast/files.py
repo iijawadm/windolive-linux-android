@@ -163,6 +163,10 @@ _RECORDING = _f("تسجيل التسجيل بتسجيل recording")
 _SCREEN = _f("شاشه الشاشه شاشتي screen")
 _VIDEO = _f("فيديو الفيديو video")
 _EXTRA = _f("لي الان الحين دحين هلا من a the my of now")
+# "بأداة القصاصة", "وحدد الشاشة كاملة": Windolive's own recorder takes the
+# whole screen, which is what these ask for (the Snipping Tool's recorder
+# waits for the person to mark an area and press Start).
+_TOOL = _f("باداه اداه بادات القصاصه قصاصه القص وحدد حدد كامله كامل كلها snipping tool with whole full entire")
 
 
 def records(f: list[str]) -> str | None:
@@ -171,12 +175,14 @@ def records(f: list[str]) -> str | None:
         return None
     rest = set(f[1:])
     known = _SCREEN | _VIDEO | _RECORDING | _EXTRA
-    if not rest <= known:
-        return None
     if f[0] in _END:
-        return "record_stop" if rest & _RECORDING else None
+        return "record_stop" if rest <= known and rest & _RECORDING else None
+    if not rest <= known | _TOOL:
+        return None
     if not rest & _SCREEN:
         return None  # a voice, a call: not the screen
+    if f[0] in _RECORDING:
+        return "record_start"  # "تسجيل الشاشة", said as the name of the job
     if f[0] in _OPEN and rest & _RECORDING:
         return "record_start"  # "افتح تسجيل الشاشة فيديو"
     if f[0] in _RECORD:

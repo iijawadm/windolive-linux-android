@@ -561,6 +561,17 @@ def _site_at(folded: list[str], i: int) -> tuple[catalog.Site | None, int]:
     return None, 0
 
 
+_SEARCH_WITH = frozenset(fold(x) for x in "بروفايل البروفايل profile باستخدام using حساب بحساب account".split())
+_SEARCH_THEN = frozenset(
+    fold(x)
+    for x in (
+        "شوف شوفي شوفلي قارن قارني اختر اختار اختاري قل قول قولي قلي عطني اعطني اعطيني احجز احجزي اشتر اشتري"
+        " لخص لخصي افتح افتحي ادخل اضغط اقرا اقرأ رتب جب جيب هات ارسل"
+        " see check compare pick choose tell give book buy summarize open click read find send"
+    ).split()
+)
+
+
 def match_search(w: Words) -> tuple[Match | None, str]:
     folded = list(w.folded)
     if not folded or folded[0] not in catalog.SEARCH_VERBS:
@@ -591,6 +602,17 @@ def match_search(w: Words) -> tuple[Match | None, str]:
         return None, "a search in the user's own files or mail"
     if len(query) > MAX_QUERY_CHARS:
         return None, "query too long"
+    said = folded[i:end]
+    # "... باستخدام بروفايل كروم الخاص بسامي": where to search is part of the
+    # request, and a search engine is not told it as words to look for.
+    if any(x.removeprefix("ال") in _SEARCH_WITH or x in _SEARCH_WITH for x in said):
+        return None, "a search that names the browser profile or tool to use"
+    # "... وشوف أرخص تذكرة": the second half needs the page read (0.9.11
+    # searched for the whole sentence and called it done).
+    for k, x in enumerate(said[1:], 1):
+        then = x[1:] if x.startswith("و") and len(x) > 2 else (x if said[k - 1] in ("و", "and", "then") else "")
+        if then and (then in _SEARCH_THEN or stem(then) in _SEARCH_THEN):
+            return None, "a search and then a job on its results"
     named = site is not None
     site = site or catalog.DEFAULT_SITE
     q = quote(query, safe="") if site.url.endswith("/") else quote_plus(query)

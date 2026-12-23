@@ -172,6 +172,14 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("The task took too long, so it was stopped.", "المهمة طولت، فوقفتها."),
     (
+        "I did not find a right way to do that, so I did nothing. Say it in other words.",
+        "ما لقيت طريقة صحيحة أسويها، فما سويت شي. قلها لي بكلام ثاني.",
+    ),
+    (
+        "I do not open command windows such as CMD or PowerShell. That keeps your PC safe.",
+        "ما أفتح نوافذ الأوامر مثل CMD وباور شيل، عشان سلامة جهازك.",
+    ),
+    (
         "The same step kept repeating and nothing changed, so I stopped.",
         "نفس الخطوة تتكرر وما يتغير شي، فوقفت.",
     ),

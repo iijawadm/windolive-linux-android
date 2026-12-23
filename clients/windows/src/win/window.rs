@@ -326,6 +326,32 @@ fn all(back: bool) -> Result<&'static str, String> {
     }
 }
 
+/// Windows' own panels that Esc closes: Start and search.
+const START_PANELS: [&str; 3] = ["startmenuexperiencehost.exe", "searchhost.exe", "searchapp.exe"];
+
+pub fn start_open() -> bool {
+    // SAFETY: a plain read of the window in front.
+    let h = unsafe { GetForegroundWindow() };
+    let path = probe::image_path(probe::pid_of(h)).unwrap_or_default();
+    let exe = path.rsplit('\\').next().unwrap_or("").to_lowercase();
+    START_PANELS.contains(&exe.as_str())
+}
+
+/// `window close "Start"`. Esc, and only while Start is in front: in any
+/// other window Esc would cancel something of the person's. The Win key is a
+/// switch and would open Start when it was closed.
+pub fn close_start(mut press: impl FnMut(&[&str]) -> Result<&'static str, String>) -> Result<&'static str, String> {
+    if !start_open() {
+        return Ok("start-closed");
+    }
+    press(&["escape"])?;
+    if seen(|| !start_open(), Duration::from_secs(1)) {
+        Ok("start-close")
+    } else {
+        Err("window_unchanged: the Start menu is still open".into())
+    }
+}
+
 /// `window ACTION "Name"`; "" is the window in front.
 pub fn run(action: WindowAction, name: &str) -> Result<&'static str, String> {
     if matches!(action, WindowAction::Desktop | WindowAction::RestoreAll) {

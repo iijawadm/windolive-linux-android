@@ -449,3 +449,30 @@ def test_no_fast_commands_in_a_session_bound_to_one_app(monkeypatch):
             assert s.job is None or s.job.done()
 
     asyncio.run(go())
+
+
+def test_blocks_of_older_versions_are_not_read_and_a_block_lasts_an_hour(tmp_path):
+    """0.9.11, the owner's file: eleven of his requests blocked for a week by
+    the report button. What he taught and what was learned stay."""
+    import json
+    import time
+
+    from windolive.fast import learned
+
+    path = tmp_path / learned.FILE_NAME
+    old = {
+        "version": 2,
+        "learned": [
+            {"key": "افتح مفكره قديمه", "text": "افتح المفكرة القديمة", "lines": ['open "Notepad"'], "t": time.time()}
+        ],
+        "blocked": [{"key": "اظهر سطح مكتب", "t": time.time()}, {"key": "شغل بلوتوث", "t": time.time()}],
+        "taught": [],
+        "profiles": {},
+    }
+    path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    p = learned.Phrases(path)
+    assert not p.blocked("اظهر سطح مكتب") and not p.blocked("شغل بلوتوث")
+    assert p.lookup("افتح مفكره قديمه") == ('open "Notepad"',), "a learned phrase of version 2 is kept"
+    p.block("اظهر سطح مكتب")
+    assert p.blocked("اظهر سطح مكتب")
+    assert learned.BLOCKED_S <= 3600
