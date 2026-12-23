@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, TYPE_KEYS};
+use crate::backend::{AxAction, Backends, TYPE_KEYS, takes_to_clipboard, typed_state};
 use crate::lines::{self, Line};
 use crate::marks::{self, Shape};
 use crate::media::{self, MediaKind};
@@ -25,6 +25,10 @@ use crate::transport::{Incoming, Transport};
 /// The most characters of a long `type` that go out before the client looks
 /// for a stop again (about a second of typing).
 pub const TYPE_PIECE: usize = 60;
+/// How long a typed text is given to show before it is read again.
+const TYPED_READ_MS: u64 = 120;
+/// A program fills the clipboard a moment after Ctrl+C: looked at for 0.7 s.
+const CLIP_READ_MS: u64 = 100;
 /// A command the brain's stop dropped or cut.
 pub const STOPPED_ERROR: &str = "bad_command: stopped";
 /// The most messages kept while a command runs.
@@ -778,6 +782,19 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        // Drive mode only: there the keyboard goes to the box that has the
+        // focus, so that box is the one to read.
+        let typing = match &line {
+            Line::Type { text } if self.cfg.mode == Mode::Drive => Some(text.as_str()),
+            _ => None,
+        };
+        let before = typing.and_then(|_| self.b.input.focused_text());
+        let clip = match &line {
+            Line::Press { keys } if self.cfg.mode == Mode::Drive && takes_to_clipboard(keys) => {
+                self.b.input.clipboard_count()
+            }
+            _ => None,
+        };
         let posted = match &line {
             // Long text goes out in pieces, so a stop said meanwhile cuts it
             // within a second instead of after the last character.
@@ -785,7 +802,16 @@ impl<T: Transport> Client<T> {
             _ => self.b.input.post(&events, self.cfg.mode, target),
         };
         match posted {
-            Ok(via) => Ok(json!({ "via": via })),
+            Ok(via) => {
+                let mut observed = json!({ "via": via });
+                if let Some(text) = typing {
+                    observed["typed"] = json!(self.typed(before.as_deref(), text));
+                }
+                if let Some(was) = clip {
+                    observed["copied"] = json!(self.copied(was));
+                }
+                Ok(observed)
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -834,6 +860,39 @@ impl<T: Transport> Client<T> {
             }
         }
         Ok(false)
+    }
+
+    /// `observed.copied`: whether the clipboard took new content after a
+    /// copy or a cut.
+    fn copied(&mut self, was: u32) -> bool {
+        for wait in [0, CLIP_READ_MS, CLIP_READ_MS * 2, CLIP_READ_MS * 4] {
+            if wait > 0 {
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            if self.b.input.clipboard_count().is_some_and(|now| now != was) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `observed.typed`: the box the keyboard goes to is read again, a few
+    /// times, since a program shows typed text a moment after it takes it.
+    fn typed(&mut self, before: Option<&str>, text: &str) -> &'static str {
+        let mut state = "unread";
+        for wait in [0, TYPED_READ_MS, TYPED_READ_MS * 2] {
+            if wait > 0 {
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            let Some(after) = self.b.input.focused_text() else {
+                return "unread";
+            };
+            state = typed_state(before, Some(&after), text);
+            if state == "seen" {
+                break;
+            }
+        }
+        state
     }
 
     /// `type` of a long text, a piece at a time, looking for a stop between

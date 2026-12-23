@@ -86,6 +86,26 @@ NOT_SENT_NOTE = (
 )
 
 
+UNPROVEN_NOTE = {
+    "differs": (
+        " [NOT done: the text was typed, but what is in the box now is not that text (letters wrong or missing). Tell "
+        "the user exactly that and ask them to look. Never say it was written.]"
+    ),
+    "not_copied": (
+        " [NOT done: the clipboard did not change, so nothing was copied (nothing was selected). Tell the user "
+        "exactly that. Never say it was copied.]"
+    ),
+    "unread": (
+        " [The text was typed, but it could not be read back, so nobody knows that it came out right. Say: "
+        "«كتبت النص وما قدرت أتأكد إنه طلع صح»، never just done.]"
+    ),
+    "unseen": (
+        " [The keys were sent, but nothing on the screen changed, so nobody knows that it worked. Say: "
+        "«سويت الخطوات وما قدرت أتأكد»، never just done.]"
+    ),
+}
+
+
 DELETED_NOTE = (
     " [It was checked: it is gone from its folder and is in the Recycle Bin now. Tell the user that it was deleted, "
     "by its name, in one short sentence.]"
@@ -1685,6 +1705,22 @@ class Session(QueueSession, FastSession):
         log("fast command corrected by the user: that request goes to the planner from now on")
         return last[1]
 
+    async def unproven(self, b) -> str | None:
+        """What is not known about a direct command that ran: "differs",
+        "not_copied", "unread" (typed text nobody could read back), "unseen" (keys after
+        which the screen stayed as it was), or None when every line has its
+        proof. Keys count as seen once the screen changed after them."""
+        hows = [how for _, how in b.unproven]
+        if "differs" in hows:
+            return "differs"
+        if "not_copied" in hows:
+            return "not_copied"
+        if any(cmd.verb == "type" for cmd, _ in b.unproven):
+            return "unread"
+        if hows and await b.screen_moved() is not True:
+            return "unseen"
+        return None
+
     @staticmethod
     def _fast_write(fn, *args):
         """Write the phrases file off the event loop: a slow disk or a virus
@@ -1807,6 +1843,13 @@ class Session(QueueSession, FastSession):
             if other is None or other == "ran":
                 # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
                 rest = LATER_NOTE if run is not None and run.plan.more else ""
+                if run is not None and ran and not shown and intent.kind == "fast" and (how := await self.unproven(b)):
+                    # "Done" needs proof from Windows itself (a file that is
+                    # there, a window that came, text read back). 0.9.13: a
+                    # garbled line in Notepad was reported as written.
+                    ar = arabic(t.title)
+                    rest += UNPROVEN_NOTE[how]
+                    await self.emit("say", text=fast.speak.UNPROVEN[how][0 if ar else 1])
                 if run is not None and any(line.startswith("window delete_files ") for line in run.plan.lines):
                     # 0.9.13: the voice said "working on it" at the question
                     # and never that the folder was gone.

@@ -432,6 +432,16 @@ impl Input for WinInput {
         super::cue::set_on(may && self.held.is_empty());
     }
 
+    fn focused_text(&mut self) -> Option<String> {
+        super::ax::focused_text()
+    }
+
+    fn clipboard_count(&mut self) -> Option<u32> {
+        // SAFETY: takes no arguments and reads one counter of the session.
+        let n = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (n != 0).then_some(n)
+    }
+
     fn show(&mut self, marks: &[windolive_client_core::marks::Mark]) {
         super::marks::show(marks);
     }

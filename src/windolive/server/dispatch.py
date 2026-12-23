@@ -427,6 +427,10 @@ class WireSink(Executor):
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("via") == "open-starting":
             result.opened_starting = True
+        if cmd.verb == "type" and isinstance(observed, dict) and observed.get("typed") in ("seen", "differs", "unread"):
+            result.typed = observed["typed"]
+        if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
+            result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

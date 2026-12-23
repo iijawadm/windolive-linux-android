@@ -43,6 +43,11 @@ class ExecResult:
     opened_kind: str | None = None
     # `open` was taken by the OS but no window came yet (observed.via "open-starting").
     opened_starting: bool = False
+    # `type`: what the client read where the keyboard went afterwards
+    # (observed.typed): "seen" | "differs" | "unread"; None when it does not say.
+    typed: str | None = None
+    # A copy or a cut: whether the clipboard took new content (observed.copied).
+    copied: bool | None = None
 
 
 class Executor:

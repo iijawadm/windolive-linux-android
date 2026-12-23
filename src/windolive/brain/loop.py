@@ -117,6 +117,40 @@ OPEN_STARTING = (
     "{line} was accepted and is still starting: no window came yet. Write wait 2000 and look again. "
     "Do not open it a second time."
 )
+TYPED_DIFFERS = (
+    "{line} ran, but what is in that box now is NOT the text: letters are wrong or missing. Look at the "
+    "screenshot, fix it (select the wrong text and type it again), and never say it was written until it reads right."
+)
+
+NOT_COPIED_NOTE = (
+    "{line} ran, but the clipboard did not change: nothing was copied (nothing was selected there). Select what "
+    "is meant first, and never say it was copied."
+)
+
+# What is known about a line that ran without an error.
+SEEN = "seen"  # the client itself checked the result
+UNSEEN = "unseen"  # keys or a click: the client sent them and cannot tell what they did
+DIFFERS = "differs"  # text was typed, and what is there now is not that text
+NOT_COPIED = "not_copied"  # a copy or a cut after which the clipboard holds what it held
+_HANDS = frozenset({"press", "click", "double", "drag", "hold", "scroll", "el_press", "el_focus"})
+
+
+def proof(cmd: Command, res) -> str:
+    """Whether anything checked what `cmd` did. `open` and `window` are
+    checked by the client (a window that came, a level that was read back, a
+    file that is there or gone); typed text is, when the client could read it
+    afterwards; keys and clicks never are."""
+    if cmd.verb == "type":
+        return {"seen": SEEN, "differs": DIFFERS}.get(getattr(res, "typed", None) or "", UNSEEN)
+    if cmd.verb == "open":
+        return UNSEEN if getattr(res, "opened_starting", False) else SEEN
+    if cmd.verb == "press" and set(cmd.args["keys"]) & SHOWS_NOTHING:
+        return SEEN  # a media or volume key: it cannot miss, and no screen shows it
+    if cmd.verb == "press" and getattr(res, "copied", None) is not None:
+        return SEEN if res.copied else NOT_COPIED
+    return UNSEEN if cmd.verb in _HANDS else SEEN
+
+
 # Asked for one more look when done came with lines whose result nobody saw.
 LOOK_BEFORE_DONE = (
     "You wrote done in the same reply as an action, before seeing its result. This screenshot shows the result. "
@@ -554,6 +588,9 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        # Lines that ran and whose result nothing checked (`proof`): the
+        # answer never says "done" over one of these without a look.
+        self.unproven: list[tuple[Command, str]] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1610,6 +1647,17 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
+        how = proof(cmd, res) if res.error is None and not self.cfg.dry_run else SEEN
+        if how == SEEN and cmd.verb == "type" and res.error is None:
+            # The text was read where the keys before it were to bring the
+            # keyboard: they did.
+            self.unproven = [(c, h) for c, h in self.unproven if h != UNSEEN]
+        elif how != SEEN:
+            self.unproven.append((cmd, how))
+            if how == DIFFERS:
+                self.feedback.append(TYPED_DIFFERS.format(line=cmd.as_written))
+            elif how == NOT_COPIED:
+                self.feedback.append(NOT_COPIED_NOTE.format(line=cmd.as_written))
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])

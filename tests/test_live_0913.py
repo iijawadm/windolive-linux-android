@@ -285,3 +285,84 @@ def test_the_voice_is_told_that_it_was_deleted(monkeypatch):
         assert DELETED_NOTE.strip() in str(pc.s.describe(task)) and task.id not in pc.s.plain_done
 
     play(monkeypatch, script)
+
+
+# ------------------------------------------------- "done" only with proof
+
+
+def _last_note(pc):
+    return pc.s.tasks.all()[-1].notes[-1] if hasattr(pc.s.tasks, "all") else ""
+
+
+def test_text_that_came_out_wrong_is_never_reported_as_written(monkeypatch):
+    """0.9.13 on his laptop: a garbled line in Notepad, and "كتبت"."""
+    said = "افتح مفكرة جديدة واكتب مرحبا يا عالم"
+
+    async def script(pc):
+        typed = 'type "مرحبا يا عالم"'
+        pc.observed[typed] = {"via": "hid-events", "typed": "differs"}
+        assert typed in await pc.ask(said, wait=8)
+        assert any("مو نفس اللي كتبته" in x for x in pc.said), pc.said
+        assert not pc.s.plain_done
+        pc.said.clear()
+        pc.observed[typed] = {"via": "hid-events", "typed": "unread"}
+        await pc.ask(said, wait=8)
+        assert any("ما قدرت أتأكد" in x for x in pc.said), pc.said
+        assert not pc.s.plain_done
+        pc.said.clear()
+        pc.observed[typed] = {"via": "hid-events", "typed": "seen"}
+        await pc.ask(said, wait=8)
+        assert not any("أتأكد" in x or "مو نفس" in x for x in pc.said), pc.said
+
+    play(monkeypatch, script)
+
+
+def test_copied_is_said_only_when_the_clipboard_took_something(monkeypatch):
+    async def script(pc):
+        pc.observed["press control+c"] = {"via": "hid-events", "copied": False}
+        assert await pc.ask("انسخ") == ["press control+c"]
+        assert pc.said == ["ما انتسخ شي: ما فيه شي محدد."]
+        assert not pc.s.plain_done
+        pc.said.clear()
+        pc.observed["press control+c"] = {"via": "hid-events", "copied": True}
+        await pc.ask("انسخ")
+        assert pc.said == [] and len(pc.s.plain_done) == 1
+
+    play(monkeypatch, script)
+
+
+def test_keys_after_which_the_screen_stayed_the_same_are_not_done(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("حدد الكل") == ["press control+a"]
+        assert pc.said == ["سويت الخطوات، وما قدرت أتأكد من النتيجة."]
+        assert not pc.s.plain_done
+        # What the client itself checks needs no second look and no hedge.
+        pc.said.clear()
+        await pc.ask("صغر كروم")
+        await pc.ask("علي الصوت")
+        assert pc.said == [] and len(pc.s.plain_done) == 2
+
+    play(monkeypatch, script)
+
+
+def test_what_proves_a_line():
+    from types import SimpleNamespace as R
+
+    from windolive.brain.loop import DIFFERS, NOT_COPIED, SEEN, UNSEEN, proof
+
+    from windolive.commands import parse_line
+
+    def how(line, **res):
+        return proof(parse_line(line), R(**res))
+
+    assert how('type "x"', typed="seen") == SEEN
+    assert how('type "x"', typed="differs") == DIFFERS
+    assert how('type "x"', typed="unread") == UNSEEN
+    assert how('type "x"') == UNSEEN  # an older client says nothing
+    assert how("press control+c", copied=True) == SEEN
+    assert how("press control+c", copied=False) == NOT_COPIED
+    assert how("press control+v") == UNSEEN
+    assert how("press volumeup") == SEEN
+    assert how('open "Notepad"', opened_starting=True) == UNSEEN
+    assert how('open "Notepad"') == SEEN
+    assert how('window minimize "Chrome"') == SEEN

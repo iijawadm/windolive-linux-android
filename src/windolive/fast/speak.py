@@ -241,6 +241,21 @@ def step(line: str | Command, ar: bool) -> str:
     return "الضغط على الشاشة" if ar else "click on the screen"
 
 
+# Said after a direct command whose result nothing could check.
+UNPROVEN = {
+    "differs": (
+        "كتبت النص، بس اللي ظهر مو نفس اللي كتبته: فيه حروف غلط أو ناقصة. شوفه.",
+        "I typed the text, but what is there now is not what I typed: letters are wrong or missing. Have a look.",
+    ),
+    "not_copied": ("ما انتسخ شي: ما فيه شي محدد.", "Nothing was copied: nothing is selected."),
+    "unread": (
+        "كتبت النص، وما قدرت أتأكد إنه طلع صح.",
+        "I typed the text, and could not check that it came out right.",
+    ),
+    "unseen": ("سويت الخطوات، وما قدرت أتأكد من النتيجة.", "I did the steps, and could not check the result."),
+}
+
+
 def why(error: str, reason: str, ar: bool) -> str:
     """`error`: the client's refusal; `reason`: the gate's, for a denied line."""
     i = 0 if ar else 1
