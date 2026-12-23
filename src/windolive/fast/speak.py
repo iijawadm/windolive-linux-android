@@ -155,6 +155,10 @@ _WHY = {
         "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
         "the file is not there yet; look whether the program is asking you something",
     ),
+    "type_app_busy": (
+        "البرنامج اللي قدامك علّق وما يقرأ الكتابة، فما كملت الكتابة. شوف اللي انكتب وقل لي من جديد",
+        "the program in front stopped reading the keyboard, so the typing was not finished; look at what is there",
+    ),
     "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),
