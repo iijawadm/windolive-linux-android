@@ -807,8 +807,8 @@ impl<T: Transport> Client<T> {
                 if let Some(text) = typing {
                     observed["typed"] = json!(self.typed(before.as_deref(), text));
                 }
-                if let Some(was) = clip {
-                    observed["copied"] = json!(self.copied(was));
+                if let Some(copied) = clip.and_then(|was| self.copied(was)) {
+                    observed["copied"] = json!(copied);
                 }
                 Ok(observed)
             }
@@ -864,16 +864,18 @@ impl<T: Transport> Client<T> {
 
     /// `observed.copied`: whether the clipboard took new content after a
     /// copy or a cut.
-    fn copied(&mut self, was: u32) -> bool {
+    /// None: a count that was 0 and stayed 0 may be a clipboard this process
+    /// cannot read, so nothing is said either way.
+    fn copied(&mut self, was: u32) -> Option<bool> {
         for wait in [0, CLIP_READ_MS, CLIP_READ_MS * 2, CLIP_READ_MS * 4] {
             if wait > 0 {
                 std::thread::sleep(Duration::from_millis(wait));
             }
             if self.b.input.clipboard_count().is_some_and(|now| now != was) {
-                return true;
+                return Some(true);
             }
         }
-        false
+        (was != 0).then_some(false)
     }
 
     /// `observed.typed`: the box the keyboard goes to is read again, a few

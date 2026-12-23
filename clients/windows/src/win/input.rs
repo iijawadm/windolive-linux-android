@@ -438,8 +438,10 @@ impl Input for WinInput {
 
     fn clipboard_count(&mut self) -> Option<u32> {
         // SAFETY: takes no arguments and reads one counter of the session.
-        let n = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
-        (n != 0).then_some(n)
+        // 0 is what a session reads before anything was ever copied, and
+        // also what it reads without access to the clipboard: the caller
+        // takes a count that stays 0 as "cannot tell".
+        Some(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() })
     }
 
     fn show(&mut self, marks: &[windolive_client_core::marks::Mark]) {
