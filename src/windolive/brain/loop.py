@@ -123,6 +123,11 @@ LOOK_BEFORE_DONE = (
     "Find on it the thing that proves the task is complete. You see it: reply with done alone, naming it. You do not "
     "see it: it did not happen, so correct it, or say with say what is not there. Never write done on a guess."
 )
+# A press that changed the screen proves nothing where a file is saved: the
+# change can be the program's "the path does not exist" (0.9.13, "saved" said
+# three times over that window). The model looks at the result itself.
+# Only the order to save: "اختر عدم الحفظ" / "don't save" is a button to press.
+SAVES = re.compile(r"(?<![\u0600-\u06ff])و?ت?(?:[اإ]حفظ|تحفظ|حفظ(?=ي|ه|ها|\s))|(?<!n't )(?<!not )\bsave\b", re.I)
 # Lines that can miss: the click lands beside its target, the text goes to
 # another field. `open` and `window` are checked by the client itself.
 CAN_MISS = frozenset({"click", "double", "drag", "type", "el_press", "el_type", "el_focus"})
@@ -2729,7 +2734,12 @@ class Brain:
                     and bool(self._turn_unseen)
                     and getattr(self.decider, "name", "") == "local"
                 )
-                if blind and self._turn_unseen == {"el_press"} and await self._press_took(changes0):
+                if (
+                    blind
+                    and self._turn_unseen == {"el_press"}
+                    and not SAVES.search(self.task)
+                    and await self._press_took(changes0)
+                ):
                     # The client pressed that very control, by its number, and
                     # the screen answered: a dialog closed, a page changed. No
                     # model has to look again (0.9.10: the weaker model used

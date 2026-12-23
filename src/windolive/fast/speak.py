@@ -243,6 +243,13 @@ def why(error: str, reason: str, ar: bool) -> str:
     if str(error).startswith("files_same: it is in "):
         place = clean(str(error).removeprefix("files_same: it is in ").removesuffix(" already"))
         return f"موجود في {place} من قبل، وما نقلت شي" if ar else f"it is in {place} already, so nothing was moved"
+    said = str(error).partition("the program says: ")[2].strip()
+    if str(error).startswith("save_asks") and said:
+        # The program's own words: the reason, never a guess.
+        said = clean(said)[:160]
+        return (
+            f"الملف ما انحفظ، والبرنامج يقول: «{said}»" if ar else f"the file was not saved; the program says: “{said}”"
+        )
     if error:
         return _WHY.get(str(error).split(":")[0].strip(), _OTHER)[i]
     if "nobody answered" in reason:

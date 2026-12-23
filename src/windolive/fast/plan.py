@@ -627,7 +627,7 @@ def match_pc(w: Words, key: str) -> Plan | None:
         line = f"open {quote(f'Microsoft Store search {words}')}"
         target = Target("Microsoft Store", 'open "Microsoft Store"')
         return Plan((line,), f"بحث في متجر مايكروسوفت: {words}", kind="search", id="store", key=key, target=target)
-    if (saved := files.save_as(w.folded, w.source, lambda i, j: named.folder(w, i, j))) is not None:
+    if (saved := files.save_as(w.folded, w.source, lambda i, j: named.folder(w, i, j, loose=True))) is not None:
         line = f"window save_as {quote('/'.join(saved))}"
         return Plan((line,), f"حفظ «{saved[1]}» في {saved[0]}", kind="files", id="save_as", key=key)
     if (browser := _refreshed(w.folded)) is not None:
@@ -1257,6 +1257,12 @@ def _special(piece: str, before: tuple[str, ...]) -> Plan | None:
             return Plan(("window show_moved",), "عرض مكان الملف", kind="files", id="show_moved")
     if before and (put := _moves_what_was_opened(piece, before)) is not None:
         return put
+    if before and before[0] == 'open "Notepad"' and (words := named.written_next(clean(piece))):
+        # "افتحي مفكرة جديدة واكتبي عليها ... واحفظيها باسم ...": always on a
+        # page of its own, never over a note that Notepad brought back.
+        fresh = () if "press control+n" in before else ("press control+n", SETTLE)
+        note = Target("Notepad", before[0])
+        return Plan((*fresh, f"type {quote(words)}"), "كتابة في المفكرة", kind="open", id="note", target=note)
     if before and undo.bare(piece) and (back := undo.reverse(before)) is not None:
         return Plan(back, "تراجع", kind="undo", id="undo")
     return None
@@ -1321,7 +1327,16 @@ def plan(text: str, find: Matcher, last: Target | None = None) -> tuple[Plan | N
         first = clean(piece).folded[:1]
         if first and (first[0] in catalog.OPEN_VERBS or first[0] in _VERBS):
             verb = clean(piece).written[0]
-        elif verb and first and not (_pronoun(first[0]) or first[0] in _JOB_VERBS):
+        elif (
+            verb
+            and first
+            and not (
+                _pronoun(first[0])
+                or first[0] in _JOB_VERBS
+                or first[0] in files.SAVE_VERBS  # "واحفظي ..." is a job of its own
+                or named.written_next(clean(piece))
+            )
+        ):
             piece = f"{verb} {piece}"
         special = _special(piece, before)
         p, reason = (special, "ok") if special is not None else one(piece, find, target)

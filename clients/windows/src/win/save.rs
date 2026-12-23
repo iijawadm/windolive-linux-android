@@ -85,6 +85,52 @@ fn fill(field: HWND, text: &str) -> bool {
     }
 }
 
+/// What a small window of the program says, when one is in front after the
+/// save ("the path does not exist", "replace the file?"): the words of its
+/// labels, so the person hears the reason and not a guess. "" when there is
+/// none. (0.9.13 on a laptop: "saved" was said three times over such a
+/// window.)
+fn says(pid: u32) -> String {
+    unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+        // SAFETY: `all` is the vector below, alive during the call.
+        unsafe { (*(all.0 as *mut Vec<HWND>)).push(h) };
+        true.into()
+    }
+    let front = probe::hwnd(window::front());
+    if process(front) != pid || class(front) != "#32770" || control(front, NAME, "Edit").is_some() {
+        return String::new();
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    // SAFETY: the callback only runs during this call; the buffer outlives
+    // each message, which gives up on a program that hangs.
+    unsafe {
+        let _ = EnumChildWindows(Some(front), Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
+        for h in all {
+            if class(h) != "Static" || !IsWindowVisible(h).as_bool() {
+                continue;
+            }
+            let mut text = [0u16; 300];
+            let mut n = 0usize;
+            SendMessageTimeoutW(
+                h,
+                WM_GETTEXT,
+                WPARAM(text.len()),
+                LPARAM(text.as_mut_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                500,
+                Some(&mut n),
+            );
+            let line = String::from_utf16_lossy(text.get(..n).unwrap_or_default());
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !line.is_empty() {
+                words.push(line);
+            }
+        }
+    }
+    words.join(" ").chars().take(200).collect()
+}
+
 /// A file called `name`, with any ending, in `dir`.
 fn there(dir: &Path, name: &str) -> bool {
     let name = name.to_lowercase();
@@ -150,6 +196,11 @@ pub fn save_as(
     if window::seen(|| there(&dir, name), WRITES) {
         Ok("save-as")
     } else {
-        Err("save_asks: the file is not there yet; the program may be asking something".into())
+        let said = says(pid);
+        if said.is_empty() {
+            Err("save_asks: the file is not there yet; the program may be asking something".into())
+        } else {
+            Err(format!("save_asks: the file is not there; the program says: {said}"))
+        }
     }
 }
