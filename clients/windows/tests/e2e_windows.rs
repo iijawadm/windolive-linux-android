@@ -1530,6 +1530,9 @@ fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
     use windolive_client_core::plan::PlannedEvent;
 
     win::init().unwrap();
+    // The hooks run as in the app: a line that takes longer than a second
+    // to type is stopped when nothing watches for the user's own keys.
+    let _monitor = win::monitor::Monitor::start().unwrap();
     let mut b = win::backends(None, false).unwrap();
     let mut app = Command::new("notepad.exe").spawn().unwrap();
     let until = Instant::now() + Duration::from_secs(20);

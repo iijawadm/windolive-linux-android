@@ -1958,6 +1958,12 @@ fn draw_button(d: &DRAWITEMSTRUCT) {
 /// "drop", "save", "back"), as a click does; false when it is not there or
 /// is off.
 #[doc(hidden)]
+/// Scroll the page down by `dy` pixels, as the wheel does (the pictures of
+/// a page that is taller than its window).
+pub fn scroll(dy: i32) {
+    scroll_by(dy);
+}
+
 pub fn press(what: &str, n: usize) -> bool {
     let a = match what {
         "run" => Act::Run(n),

@@ -3221,6 +3221,11 @@ fn take_shots(dir: &std::path::Path) {
                 },
             ]);
             shot(super::lessons::window(), 0, "memory");
+            super::lessons::scroll(100_000);
+            pump(200);
+            shot(super::lessons::window(), 0, "memory-learned");
+            super::lessons::scroll(-100_000);
+            pump(200);
             super::lessons::press("word", 0);
             pump(200);
             shot(super::lessons::window(), 0, "memory-new-word");
