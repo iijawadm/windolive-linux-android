@@ -185,7 +185,7 @@ _CORRECTIONS_FOLDED = tuple(tuple(fold(w) for w in c) for c in _CORRECTIONS)
 
 
 _MEANT = re.compile(
-    r"^\s*(?:لا+ء?|لأ|غلط|خط[أا]|no|nope|wrong)[\s،,.!]*(?:انا\s+|أنا\s+)?"
+    r"^\s*(?:(?:لا+ء?|لأ|غلط|خط[أا]|no|nope|wrong)[\s،,.!]*){1,3}(?:انا\s+|أنا\s+)?"
     r"(?:قصدي|أقصد|اقصد|أعني|اعني|i\s+meant|i\s+mean)\s+(?:اني\s+|إني\s+)?(\S.*)$",
     re.IGNORECASE,
 )

@@ -883,6 +883,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Choose", "اختر"),
     ("Change", "غيّر"),
     ("The technical file", "الملف التقني"),
+    ("Everything I did", "كل اللي سويته"),
+    ("Problems only", "المشاكل بس"),
+    ("Undo the last command", "تراجع عن آخر أمر"),
+    ("Nothing done yet.", "ما سويت شي للحين."),
+    (
+        "Every request shows up here with each step and whether it worked.",
+        "كل طلب يطلع هنا مع كل خطوة وهل نجحت أو لا.",
+    ),
+    ("Try again in a moment.", "جرب بعد شوي."),
     ("Clear the record", "امسح السجل"),
     (
         "Write your word, then =, then what it means.",
@@ -902,6 +911,22 @@ const TABLE: &[(&str, &str)] = &[
     (
         "Press \"A note\" and write what I should know about you.",
         "اضغط \"ملاحظة\" واكتب اللي لازم أعرفه عنك.",
+    ),
+    ("What I learned from your answers", "اللي تعلمته من أجوبتك"),
+    ("Nothing learned yet.", "ما تعلمت شي للحين."),
+    (
+        "When you give me the same answer twice where I ask which one, I keep it here and stop asking.",
+        "لما تجاوبني نفس الجواب مرتين على «أي واحد؟» أحفظه هنا وما أسألك مرة ثانية.",
+    ),
+    ("People and their email", "الأشخاص وإيميلاتهم"),
+    ("Nobody yet.", "ما فيه أحد للحين."),
+    (
+        "Write me a person's name and email address.",
+        "اكتب لي مثلاً: ايميل سامي هو، وبعدها العنوان.",
+    ),
+    (
+        "I never keep an address I only heard.",
+        "ما أحفظ عنوان سمعته وما شفته مكتوب.",
     ),
     ("No words yet.", "ما فيه كلمات للحين."),
     (

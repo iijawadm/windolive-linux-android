@@ -193,6 +193,62 @@ pub fn problems(run: &Run) -> Vec<Problem> {
     out
 }
 
+/// One request and everything that was done for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Did {
+    pub at: String,
+    pub asked: String,
+    /// Each step in the order it ran, and whether it worked. A preview and a
+    /// question to the person are steps too: nothing was done by them.
+    pub steps: Vec<(Outcome, String)>,
+}
+
+/// Every request of `run` with its steps, oldest first: the whole record,
+/// where [`problems`] is only what failed.
+pub fn requests(run: &Run) -> Vec<Did> {
+    let mut out: Vec<Did> = Vec::new();
+    let mut tasks = 0;
+    let new = |e: &Entry, asked: String| Did {
+        at: e.at.clone(),
+        asked,
+        steps: Vec::new(),
+    };
+    for e in &run.entries {
+        match &e.kind {
+            Kind::You => {
+                tasks = 0;
+                out.push(new(e, asked(e)));
+            }
+            Kind::Task => {
+                tasks += 1;
+                // The task made of the words just said is that request's own.
+                if out.is_empty() || tasks > 1 {
+                    tasks = 1;
+                    out.push(new(e, asked(e)));
+                }
+            }
+            Kind::Step(_) | Kind::Problem => {
+                let how = match &e.kind {
+                    Kind::Step(Outcome::Done) => Outcome::Done,
+                    Kind::Step(Outcome::Preview) => Outcome::Preview,
+                    _ => Outcome::Failed,
+                };
+                if out.is_empty() {
+                    out.push(new(e, String::new()));
+                }
+                if let Some(d) = out.last_mut()
+                    && !d.steps.iter().any(|(_, t)| t == &e.text)
+                {
+                    d.steps.push((how, e.text.clone()));
+                }
+            }
+            Kind::Said => {}
+        }
+    }
+    out.retain(|d| !d.steps.is_empty());
+    out
+}
+
 /// "Version 0.9.11 · 2026-12-22 · 21:44", as a run is headed.
 pub fn title(run: &Run, arabic: bool) -> String {
     let at = run.at.get(..5).unwrap_or(&run.at);
@@ -248,6 +304,34 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn everything_done_for_each_request_is_listed_in_order() {
+        let text = file(&[(
+            "0.9.14",
+            vec![
+                e("21:45:00", Kind::You, "You: open Downloads"),
+                e("21:45:00", Kind::Task, "open Downloads"),
+                e("21:45:01", Kind::Step(Outcome::Done), "Opened Downloads"),
+                e("21:45:02", Kind::Said, "Done"),
+                e("21:46:00", Kind::You, "You: save it"),
+                e("21:46:01", Kind::Step(Outcome::Done), "Pressed Ctrl+S"),
+                e("21:46:03", Kind::Step(Outcome::Failed), "The file was not saved"),
+                e("21:47:00", Kind::You, "You: hello"),
+            ],
+        )]);
+        let all = requests(&read(&text)[0]);
+        assert_eq!(all.len(), 2, "a request with no step is talk, not something done");
+        assert_eq!(all[0].asked, "open Downloads");
+        assert_eq!(all[0].steps, [(Outcome::Done, "Opened Downloads".to_string())]);
+        assert_eq!(
+            all[1].steps,
+            [
+                (Outcome::Done, "Pressed Ctrl+S".to_string()),
+                (Outcome::Failed, "The file was not saved".to_string())
+            ]
+        );
     }
 
     #[test]
