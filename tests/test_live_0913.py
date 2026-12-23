@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from test_live_0912 import play
 
-from windolive.fast import mail
+from windolive.fast import mail, mine
 from windolive.server.session import NOT_SENT_NOTE
 
 
@@ -366,3 +368,99 @@ def test_what_proves_a_line():
     assert how('open "Notepad"', opened_starting=True) == UNSEEN
     assert how('open "Notepad"') == SEEN
     assert how('window minimize "Chrome"') == SEEN
+
+
+# ----------------------------------------- memory: answers to "which one?"
+
+
+def test_the_same_answer_twice_is_not_asked_a_third_time(monkeypatch, tmp_path):
+    """He asked for a memory that learns: until now only "دايما" kept a pick."""
+    from test_fast_flow import PROFILES
+
+    ask = 'open "browser profile ?"'
+
+    async def script(pc):
+        assert await pc.ask("افتح المتصفح") == [ask]
+        assert await pc.ask("Work") == ['open "Google Chrome profile Work"']
+        assert not any("حفظت" in x for x in pc.said)  # once is not a habit
+        await pc.ask("افتح المتصفح")
+        await pc.ask("الأول")
+        assert "«Google Chrome» يعني «Work»" in pc.said[-1]
+        # The third time: the question is not put, the learned one opens.
+        pc.said.clear()
+        assert await pc.ask("افتح المتصفح") == [ask, 'open "Google Chrome profile Work"']
+        assert not any("أي بروفايل" in x for x in pc.said)
+        assert pc.s.fast_choice is None
+
+    play(monkeypatch, script, {ask: PROFILES}, data_dir=str(tmp_path), memory=True)
+    kept = json.loads((tmp_path / "my-memory.json").read_text(encoding="utf-8"))["entries"]
+    assert [(e["kind"], e["what"], e["say"], e["mean"]) for e in kept] == [("pick", "profile", "Google Chrome", "Work")]
+
+
+def test_a_learned_answer_is_only_ever_one_of_the_real_choices(tmp_path):
+    m = mine.Mine(tmp_path / "my-memory.json")
+    assert not m.answered("app", "Notes", "Sticky Notes")
+    assert not m.answered("app", "Notes", "Notepad")  # another answer: the count starts again
+    assert m.answered("app", "Notes", "Notepad")
+    assert m.pick_for("app", "notes")["mean"] == "Notepad"
+    assert m.pick_for("profile", "notes") is None
+    assert not m.answered("window", "Notes", "Notepad")  # windows are never learned
+    assert m.apply("افتح notes")[0] == "افتح notes"  # it is no word with a meaning
+    # He answers something else where it asked again: the old one goes.
+    assert not m.answered("app", "Notes", "Sticky Notes")
+    assert m.pick_for("app", "Notes") is None
+    # Deleted on the page: learned again only from two new answers.
+    m.answered("app", "Notes", "Sticky Notes")
+    assert m.delete({"kind": "pick", "what": "app", "say": "Notes"}) == ""
+    assert not m.answered("app", "Notes", "Sticky Notes")
+
+
+def test_ask_me_every_time_forgets_the_learned_profile(monkeypatch, tmp_path):
+    from test_fast_flow import PROFILES
+
+    ask = 'open "browser profile ?"'
+
+    async def script(pc):
+        for _ in range(2):
+            await pc.ask("افتح المتصفح")
+            await pc.ask("Work")
+        await pc.ask("اسألني عن البروفايل كل مرة")
+        assert await pc.ask("افتح المتصفح") == [ask]
+        assert pc.s.fast_choice is not None
+
+    play(monkeypatch, script, {ask: PROFILES}, data_dir=str(tmp_path), memory=True)
+
+
+# ------------------------------------------- memory: "لا، قصدي ..."
+
+
+def test_what_was_meant_runs_at_once_and_is_kept_only_when_told_to(monkeypatch, tmp_path):
+    async def script(pc):
+        assert await pc.ask("افتح المستندات") == ['open "Documents"']
+        assert await pc.ask("لا، قصدي افتح التنزيلات") == ['open "Downloads"']
+        assert pc.said[-1] == "تبغاني أحفظ إن «افتح المستندات» يعني «افتح التنزيلات»؟ قل: احفظها."
+        # Not kept yet: a "no" alone teaches nothing.
+        assert pc.s.fast_phrases().items()["taught"] == []
+        assert await pc.ask("احفظها") == []
+        assert "تعلمت" in pc.said[-1]
+        assert await pc.ask("افتح المستندات") == ['open "Downloads"']
+
+    play(monkeypatch, script, data_dir=str(tmp_path), memory=True)
+
+
+@pytest.mark.parametrize(
+    ("said", "rest"),
+    [
+        ("لا، قصدي افتح التنزيلات", "افتح التنزيلات"),
+        ("لا لا انا اقصد كروم", "كروم"),
+        ("غلط، أقصد الوورد.", "الوورد"),
+        ("no, I meant Downloads", "Downloads"),
+        ("لا", None),
+        ("قصدي التنزيلات", None),  # no "no": a sentence of its own
+        ("لا تفتح التنزيلات", None),
+    ],
+)
+def test_the_words_of_a_correction(said, rest):
+    from windolive import fast
+
+    assert fast.meant(said) == rest

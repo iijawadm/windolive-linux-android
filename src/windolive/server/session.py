@@ -528,6 +528,8 @@ class Session(QueueSession, FastSession):
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
+        self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
+        self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
@@ -1737,6 +1739,9 @@ class Session(QueueSession, FastSession):
         else:
             intent = instant.Intent("fast", lines=tuple(hit.lines), label=hit.label)
         self.last_fast = (self.clock.now(), hit.key) if hit.key else None
+        self.last_fast_said = text
+        if self.fast_offer:
+            hit, self.fast_offer = replace(hit, told=f"{hit.told} {self.fast_offer}".strip()), ""
         if hit.kind == "learned":
             self._fast_write(self.fast_phrases().used, hit.key)
         log(f"fast command: {hit.kind} {hit.id!r} score={hit.score}")
@@ -1858,8 +1863,8 @@ class Session(QueueSession, FastSession):
                     rest += mail_note(run.plan.mail)
                     if run.plan.mail is not None and not b.cfg.dry_run:
                         self.mail_opened(run.plan.mail)
-                    if run.plan.told:
-                        await self.emit("say", text=run.plan.told)
+                if run is not None and run.plan.told and ran:
+                    await self.emit("say", text=run.plan.told)
                 self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed) + rest, t.id)
             if other in ("asked", "planner"):
                 status = other

@@ -180,6 +180,19 @@ def answer(c: Choice, text: str) -> str | None:
     return " ".join(x for x, f in zip(w.written, w.folded, strict=True) if f in keep)
 
 
+def asked_about(c: Choice) -> str:
+    """The name the question is about: the program that was asked for, or
+    the browser whose profile it is. "" for a window."""
+    p = parse_line(c.line)
+    if c.kind == "window" or p is None or getattr(p, "verb", "") != "open":
+        return ""
+    text = str(p.args["text"])
+    if c.kind == "profile":
+        found = browser_search(text)
+        return c.browser or (found[0] if found else text).partition(" profile ")[0]
+    return text
+
+
 def line_for(c: Choice, option: str) -> str:
     """The refused line again, with the option named exactly."""
     p = parse_line(c.line)

@@ -16,6 +16,8 @@ Windows only: the catalogue's keys are Windows shortcuts.
 
 from __future__ import annotations
 
+import re
+
 from ..commands import MAX_LINK_CHARS
 from ..platforms import resolve_platform
 from . import buttons, choices, files, later, levels, mail, mine, named, numbers, own, speak, teach, undo, ways
@@ -180,6 +182,20 @@ _CORRECTIONS = (
     ("i", "didnt"),
 )
 _CORRECTIONS_FOLDED = tuple(tuple(fold(w) for w in c) for c in _CORRECTIONS)
+
+
+_MEANT = re.compile(
+    r"^\s*(?:لا+ء?|لأ|غلط|خط[أا]|no|nope|wrong)[\s،,.!]*(?:انا\s+|أنا\s+)?"
+    r"(?:قصدي|أقصد|اقصد|أعني|اعني|i\s+meant|i\s+mean)\s+(?:اني\s+|إني\s+)?(\S.*)$",
+    re.IGNORECASE,
+)
+
+
+def meant(text: str) -> str | None:
+    """ "لا، قصدي افتح التنزيلات" -> "افتح التنزيلات": what the person says
+    they meant by the request before; None for any other sentence."""
+    m = _MEANT.match(text[:300]) if isinstance(text, str) else None
+    return m.group(1).strip(" .،!") or None if m else None
 
 
 def is_correction(text: str) -> bool:

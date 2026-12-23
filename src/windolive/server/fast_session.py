@@ -247,8 +247,24 @@ class FastSession:
             return None
         phrases = self.fast_phrases()
         said = text
+        was = self.last_fast_said
         if self.fast_correction(text) is not None:
             self.fast_choice = None
+            # "لا، قصدي ...": what they meant runs at once when it is a direct
+            # command, and is kept as the meaning of the first words only
+            # when they then say to keep it. Nothing is learned from a "no".
+            if (rest := fast.meant(text)) and was and fast.key_of(was) != fast.key_of(rest):
+                ar = arabic(text)
+                self.fast_offer = (
+                    f"تبغاني أحفظ إن «{was}» يعني «{rest}»؟ قل: احفظها."
+                    if ar
+                    else f"Shall I keep that “{was}” means “{rest}”? Say: save."
+                )
+                started = self._fast_rest(rest, said, app, mode, decider, user, False, phrases)
+                self.fast_offer = ""
+                if started is not None:
+                    self.teach_pending = (self.clock.now(), was, rest)
+                return started
             return None
         if (reply := self._fast_answer(text, app)) is not None:
             if isinstance(reply, str):
@@ -424,6 +440,7 @@ class FastSession:
             return self._run_plan(said, way, mode, decider, user, False)
         if fast.choices.is_ask_again(text):
             self._fast_write(phrases.ask_profiles)
+            self._fast_write(self.fast_mine().forget_picks, "profile")
             return self.start_reply(
                 text,
                 "تمام، بسألك عن البروفايل كل مرة." if arabic(text) else "OK, I will ask which profile every time.",
@@ -547,6 +564,15 @@ class FastSession:
             if hit is not None:
                 return None
         line = fast.choices.line_for(c, option)
+        told = ""
+        about = fast.choices.asked_about(c)
+        if about and option in c.options and self.fast_mine().answered(c.kind, about, option):
+            # The same answer twice: it is not asked a third time.
+            told = (
+                f"حفظت في ذاكرتي: «{about}» يعني «{option}»، وما أسألك عنه مرة ثانية. تقدر تغيره من صفحة ذاكرتي."
+                if arabic(c.text) or arabic(text)
+                else f"Kept in my memory: “{about}” means “{option}”. I will not ask again; change it on the memory page."
+            )
         if c.kind == "profile" and fast.choices.wants_always(text):
             key = fast.choices.browser_key(c.line)
             named = fast.choices.browser_key(f'open "{c.browser} profile ?"') if c.browser else None
@@ -563,7 +589,15 @@ class FastSession:
             target=fast.Target(name, line if p.verb == "open" else "") if action != "close" else None,
             clears_target=action == "close",
             tries=True,
+            told=told,
         )
+
+    def learned_pick(self, choice):
+        """The answer the person gave twice to this very question, when it is
+        still one of the choices; None asks."""
+        about = fast.choices.asked_about(choice)
+        pick = self.fast_mine().pick_for(choice.kind, about) if about else None
+        return pick if pick is not None and pick["mean"] in choice.options else None
 
     def ask_choice(self, t, choice):
         """Put the question to the user; the next request may answer it."""
@@ -910,6 +944,18 @@ class FastSession:
         code = str(error).split(":")[0].strip()
         failed, rest = lines[at], lines[at + 1 :]
         choice = fast.choices.parse(error, failed, rest, text=run.text, t=self.clock.now())
+        if choice is not None and (pick := self.learned_pick(choice)) is not None:
+            from .session import NoModel
+
+            again = self.brain(model=NoModel())  # the refusal ended this one's turn
+            await again.raw([fast.choices.line_for(choice, pick["mean"]), *choice.rest])
+            b.confirmed[:] = again.confirmed
+            b.refused = again.refused
+            b.unproven[:] = again.unproven
+            if again.refused is None and not any(m.extra.get("error") for m in again.timings):
+                self._fast_write(self.fast_mine().used, [pick])
+                return "ran"
+            return None
         if choice is not None:
             await self.emit("say", text=self.ask_choice(t, choice))
             return "asked"
