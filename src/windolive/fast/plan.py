@@ -78,6 +78,7 @@ class Plan:
     fallback: tuple[str, ...] = field(default=())  # when the window is not open
     site_named: bool = True  # search: see matcher.Match
     seconds: int = 0  # what the lines wait for on purpose, on top of the usual limit
+    more: bool = False  # a second half runs later, on a timer: this is not all of it
 
 
 # ------------------------------------------------------------------ words
@@ -374,6 +375,26 @@ _OPEN_WHEN = _f(
 )
 
 
+_BRING = _f("اظهر اظهري تظهر طلع طلعي")
+_BRING_WINDOW = _BRING | _f("وريني ورني جيب جيبي هات bring show")
+_A_WINDOW = _f("نافذه النافذه شباك window")
+
+
+def match_show_window(w: Words, key: str) -> Plan | None:
+    """ "أظهر نافذة متصفح إيدج", "طلع لي كروم": that program's window in
+    front; opened only when it is not open."""
+    f = [x for x in w.folded if x not in _f("لي me")]
+    if not 2 <= len(f) <= 6 or f[0] not in _BRING_WINDOW:
+        return None
+    windowed = f[1] in _A_WINDOW
+    if not windowed and f[0] not in _BRING:
+        return None  # "وريني الطقس" asks for something else
+    app = _named(f[1 + windowed :])
+    if app is None or (t := target_of(app)) is None or t.web:
+        return None
+    return _window("front", t, key, fallback=(t.open,) if t.open else ())
+
+
 def match_open_one(w: Words, key: str) -> Plan | None:
     """ "افتح المفكرة المفتوحة حالياً": that window in front, not a new one;
     opened only when it turns out not to be open."""
@@ -501,9 +522,10 @@ _BAD_NAME = re.compile(r'[\\/:*?"<>|]')
 def match_new_folder(w: Words, key: str) -> Plan | None:
     """ "سوي مجلد جديد في سطح المكتب اسمه تجربة", "create a folder called
     Trip in Downloads": made at once, by name, with nothing typed into
-    whatever is in front. Without a place or a name the planner looks."""
+    whatever is in front. Without a place it goes on the desktop; without a
+    name the planner looks."""
     f = w.folded
-    if len(f) < 5 or f[0] not in _MAKE:
+    if len(f) < 4 or f[0] not in _MAKE:
         return None
     i = 1
     while i < len(f) and f[i] in _NEW | _f("لي me"):
@@ -528,6 +550,10 @@ def match_new_folder(w: Words, key: str) -> Plan | None:
         )
         place, at = next((x for x in found if x[0]), ("", 0))
         name = w.source(n + 1, at) if at else ""
+        if not at and not any(x in _PLACE_WORDS | catalog.SEQUENCE for x in f[n + 1 :]):
+            # No place said: on the desktop, where a person looks for it
+            # first, and the answer says so (0.9.12: 13 s through the model).
+            place, name = "Desktop", w.source(n + 1, len(f))
     if not place or not name or len(name) > 60 or _BAD_NAME.search(name):
         return None
     return Plan(
@@ -574,6 +600,9 @@ def match_pc(w: Words, key: str) -> Plan | None:
         what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
         said = f"{'نسخ' if action == 'copy_files' else 'نقل'} {what} إلى {place.removeprefix('Files/')}"
         return Plan((f"window {action} {quote(line)}",), said, kind="files", id=action, key=key)
+    if what := named.deletes(w):
+        said = f"حذف «{what.rpartition('/')[2]}» (إلى سلة المحذوفات)"
+        return Plan((f"window delete_files {quote(what)}",), said, kind="files", id="delete_files", key=key)
     if (radio := files.bluetooth(w.folded)) is not None:
         action, there = radio
         lines = ('open "bluetooth settings"', SETTLE) if there else ()
@@ -1011,6 +1040,8 @@ def finishes(text: str, action: str) -> bool:
         # One file, said another way. "أ وب" are two, and so is "الملفات".
         one_job = not any(x.startswith("و") for x in w.folded) and not set(w.folded) & (named._SEVERAL | _EVERY)
         return one_job and files.moves_files(w.folded) and guarded(text, w) is None
+    if action == "delete_files":
+        return bool(named.deletes(w))
     if action in ("record_start", "record_stop"):
         return files.records(w.folded) == action
     return len(w) <= 5 and _VERBS.get(w.folded[0]) == action and guarded(text, w) is None
@@ -1039,6 +1070,8 @@ def match_profile(w: Words, key: str) -> Plan | None:
         return None
     at = [i for i, x in enumerate(f) if x in _PROFILE]
     where = [i for i, x in enumerate(f) if i and stem(x) in _BROWSER_LINES]
+    if len(where) == 2 and len(named_ones := [i for i in where if _BROWSER_LINES[stem(f[i])] != "browser"]) == 1:
+        where = named_ones  # "متصفح كروم": the word "browser" beside its name
     if len(at) != 1 or len(where) > 1:
         return None
     if f[at[0]] == "حساب" and not where:
@@ -1089,7 +1122,8 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
     """The fast plan of a request that is one command."""
     if (new := mail.compose(text)) is not None:
         link, address, gmail = new
-        label = f"رسالة جديدة إلى {address}" + (" في جيميل" if gmail else "") + " (أنت اللي ترسلها)"
+        label = "رسالة جديدة" + (f" إلى {address}" if address else "") + (" في جيميل" if gmail else "")
+        label += " (أنت اللي ترسلها)"
         return Plan((f"open {quote(link)}",), label, kind="open", id="compose", key=key_of(text)), "ok"
     w = clean(text)
     raw = split(text)
@@ -1119,6 +1153,7 @@ def one(text: str, find: Matcher, last: Target | None) -> tuple[Plan | None, str
         match_previous(w, key),
         match_all_but(whole, key),
         match_open_one(w, key),
+        match_show_window(w, key),
         match_it(w, key, last),
         match_sort(w, key, last),
         match_profile(w, key),

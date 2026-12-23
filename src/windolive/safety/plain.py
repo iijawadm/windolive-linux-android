@@ -28,6 +28,7 @@ CLOSE = "close"
 PC = "pc"
 FILES = "files"
 GONE = "gone"
+BIN = "bin"
 ENTER = "enter"
 
 _KINDS = (
@@ -69,10 +70,22 @@ _WHY = {
     PAY: ("هذا فيه دفع أو شراء.", "This pays or buys something."),
     SIGN_IN: ("هذا فيه تسجيل دخول أو كلمة سر.", "This signs in or uses a password."),
     GONE: ("كل اللي فيها ينحذف وما يرجع.", "Everything in it is deleted for good."),
+    BIN: (
+        "يروح لسلة المحذوفات، وتقدر ترجّعه منها.",
+        "It goes to the Recycle Bin, and you can bring it back from there.",
+    ),
     FILES: ("ممكن يكون تغيير سويته أنت قبل.", "It may be a change you made yourself earlier."),
     ENTER: ("إذا هذي محادثة، راح ينرسل.", "If this is a chat, it will be sent."),
     PC: ("أي شي ما انحفظ ممكن يضيع.", "Anything not saved may be lost."),
     CLOSE: ("أي شي ما انحفظ فيه ممكن يضيع.", "Anything not saved there may be lost."),
+}
+_PLACES_AR = {
+    "desktop": "سطح المكتب",
+    "downloads": "التنزيلات",
+    "documents": "المستندات",
+    "pictures": "الصور",
+    "music": "الموسيقى",
+    "videos": "الفيديوهات",
 }
 _ROLES_AR = {
     "button": "زر",
@@ -172,6 +185,14 @@ def question(
             "Undo the last change to your files (a move, copy, rename or delete)?",
         )
         kind = FILES
+    elif verb == "window" and cmd.args.get("action") == "delete_files":
+        at, _, what = clean(cmd.args.get("text", ""), 90).rpartition("/")
+        where = _PLACES_AR.get(at.lower(), at) if at.lower() != "files" else ""
+        ask = say(
+            f"أحذف «{what}»" + (f" من {where}؟" if where else "؟"),
+            f"Delete “{what}”" + (f" from {at}?" if where else "?"),
+        )
+        kind = BIN
     elif verb == "window" and cmd.args.get("action") == "empty_bin":
         ask = say("أفرّغ سلة المحذوفات كلها؟", "Empty the whole Recycle Bin?")
         kind = GONE

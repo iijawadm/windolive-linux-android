@@ -14,7 +14,7 @@ import pytest
 from windolive.brain.prompt import build_context, system_prompt
 from windolive.commands import Command, LineParser, Rejected, describe_command, parse_line
 from windolive.config import Config
-from windolive.elements import ElementStore, ElementTable, parse_table
+from windolive.elements import MAX_ELEMENTS, ElementStore, ElementTable, parse_table
 from windolive.providers.fake import FakeProvider
 from windolive.safety.gate import SafetyGate
 from windolive.server import Hub
@@ -126,8 +126,8 @@ def test_table_privacy_and_validation():
     ]:
         with pytest.raises(ValueError):
             parse_table(bad)
-    many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 200)]))
-    assert len(many) == 150 and many.truncated
+    many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 300)]))
+    assert len(many) == MAX_ELEMENTS == 250 and many.truncated
 
 
 def test_prompt_lists_elements_in_the_models_space():

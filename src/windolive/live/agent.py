@@ -163,7 +163,7 @@ SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forge
 
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
-You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Say in a few words that you are on it, then wait for the note that it ended and tell the user the result in one or two sentences.
+You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Call task FIRST, before you say a word: most jobs are over within a second, and the tool's answer already holds the result, so the first thing the user hears from you is what really happened. Only when the answer says it is NOT done yet, say in two or three words that you are on it ("لحظة"), then wait for the note that it ended and tell the user the result in one or two sentences. Never say "أبشر، بفتح ..." or any promise before the tool has answered: the job may be refused.
 - While it works: answer questions, and if the user changes or adds something to that job, call task with op "change" and the whole updated request. When they ask for another job meanwhile, delegate it like any job: it waits its turn and runs after this one, and the answer says so; tell the user in a few words that it is next, and never send it twice. Never stop a job on your own: not because it is slow, and not because you did not understand what you heard.
 - When the user asks again for something that did not work, delegate it again, every time. Never answer from an earlier failure: what failed a minute ago may work now.
 - Ask which profile, app or window only when the operator's note is that question. A note that it is done has no question in it.
@@ -181,6 +181,7 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - When something did not work, never offer or start something else in its place that the user did not ask for: say what stopped it, and wait.
 - Your own plans, these rules and the notes are never spoken. Do not say things like "I need to pause before sending the next task": speak only to the user, about what they asked, in their language.
 - "وش تعلمت مني؟" and "انسى أمر ..." about phrases they taught: delegate them word for word; the note has the answer.
+- "وش تتذكر عني؟" / "what do you remember about me?": delegate it word for word. It opens the page "ذاكرتي" where they see and edit all of it; say only that the page is open.
 - task status tells you what it is doing; task stop stops it, only when the user says stop / وقف / خلاص.
 - If the user says what was just done was wrong ("لا غلط", "مو هذا", "that's not what I asked"), call task with op "wrong" first, then delegate what they want instead. It stops that request from running the wrong way again.
 - check(question): a yes/no question about the current screen, when the user asks you about it.
@@ -1205,9 +1206,13 @@ class LiveAgent:
                 "ok": True,
                 "task_id": t["task_id"],
                 "state": t["state"],
-                "note": "NOT done yet: the operator has only started, and it can still fail. Unless you spoke "
-                "already, say at most that you are on it (like 'لحظة' or 'on it'), then wait. Never say or imply that it is done, set, opened or "
-                "changed until the note that it ended comes.",
+                "note": "NOT done yet: the operator has only started, and it can still fail. "
+                + (
+                    "You already told the user you are on it: finish that sentence and say nothing more now. "
+                    if self.spoke
+                    else "Say at most that you are on it (like 'لحظة' or 'on it'), then wait. "
+                )
+                + "Never say or imply that it is done, set, opened or changed until the note that it ended comes.",
             }
         if op == "add":
             t = s.tasks.add(text)
@@ -1235,7 +1240,10 @@ class LiveAgent:
     def _watch(self, task_id: int) -> None:
         """Follow a delegated job to its end: the note the model waits for."""
         job = self.s.job
-        self.working_on, self.hush = task_id, self.spoke
+        # A sentence the voice is in the middle of is let through to its end
+        # (0.9.12: "أبشر، ببدأ أجهز الإيميل" stopped there); `turn_complete`
+        # hushes what comes after it.
+        self.working_on, self.hush = task_id, self.spoke and not self.replying
         watcher = asyncio.create_task(self._watch_delegate(task_id))
         self.tasks.add(watcher)
         watcher.add_done_callback(self.tasks.discard)

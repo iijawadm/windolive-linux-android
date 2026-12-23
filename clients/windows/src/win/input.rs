@@ -397,6 +397,7 @@ impl Input for WinInput {
             WindowAction::MoveFiles | WindowAction::CopyFiles => {
                 return super::files::send(name, action == WindowAction::CopyFiles);
             }
+            WindowAction::DeleteFiles => return super::files::delete(name),
             WindowAction::ShowMoved => return super::files::show_moved(),
             WindowAction::BluetoothOn | WindowAction::BluetoothOff => {
                 return super::radio::bluetooth(action == WindowAction::BluetoothOn);

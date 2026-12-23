@@ -1031,7 +1031,8 @@ pub const PROBLEM_BLOCKED: &str =
 pub const PROBLEM_LIVE_ENDED: &str =
     "The voice conversation dropped and did not come back. Press the shortcut to talk again.";
 pub const PROBLEM_TOO_LONG: &str = "The task took too long, so it was stopped.";
-pub const PROBLEM_REPEATING: &str = "The same step kept repeating and nothing changed, so I stopped.";
+pub const PROBLEM_REPEATING: &str =
+    "The same step kept repeating, so I stopped. Tell me what to change, or do it and say go on.";
 pub const PROBLEM_NO_WAY: &str = "I did not find a right way to do that, so I did nothing. Say it in other words.";
 pub const PROBLEM_NOT_SEEN: &str = "I could not see that it worked. Look at the screen, and tell me if it did not.";
 pub const PROBLEM_UNFINISHED: &str = "I tried many steps and did not finish. Say it another way, or in smaller parts.";
@@ -1041,7 +1042,7 @@ pub const PROBLEM_OTHER: &str =
     "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
 
 /// The client's own refusals, by the code they begin with.
-pub const REFUSALS: [(&str, &str); 30] = [
+pub const REFUSALS: [(&str, &str); 31] = [
     (
         "bad_command: interrupted by the user",
         "You moved the mouse or pressed a key, so I stopped.",
@@ -1067,6 +1068,10 @@ pub const REFUSALS: [(&str, &str); 30] = [
         "I could not see which file is selected. Click it once, then tell me again.",
     ),
     ("files_same", "It is in that folder already."),
+    (
+        "files_kept",
+        "That is one of your main folders, and I never delete those.",
+    ),
     (
         "files_missing",
         "Nothing there has that name, and nothing else was touched.",

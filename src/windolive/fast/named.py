@@ -166,6 +166,50 @@ def moves(w: Words) -> tuple[str, str] | None:
     return None
 
 
+_DELETE = _f("احذف احذفي احذفلي حذف تحذف delete")
+# "امسح", "شيل", "remove" are said of many things (text, icons, a window):
+# a file only when the word "file" or "folder" is there.
+_DELETE_A_FILE = _f("امسح امسحي امسحلي شيل شيلي ارم ارمي remove erase trash")
+# "This one", which only the screen can tell: the selection, and nothing named.
+_POINTS = _f("هذا هذه هاذا هذي هاذي ذا دا دي ده this these selected selection المحدد المحدده المحددين المختار المختاره")
+DELETE_WORDS, FILE_WORDS, THIS_WORDS = _DELETE | _DELETE_A_FILE, _FILE - _POINTS, _POINTS
+_NO_FILES = _f("الايقونات ايقونات الايقونه ايقونه icons icon الكلام النص الكلمه السطر text word line")
+_FOR_GOOD = _f("نهائيا نهائي للابد تماما بالكامل permanently forever completely")
+
+
+def deletes(w: Words) -> str:
+    """The file or folder "احذف مجلد التجربة نهائياً من سطح المكتب" names, as
+    `window delete_files` takes it: "Desktop/التجربة", "Files/التجربة". It goes
+    to the Recycle Bin whatever was said, after one question by its name.
+    "" for what is selected ("احذف هذا الملف") and for anything that is no
+    file: those stay the planner's."""
+    f = w.folded
+    if not 2 <= len(f) <= MAX_WORDS or f[0] not in DELETE_WORDS or any(x in catalog.NEGATIONS for x in f):
+        return ""
+    i, j, at = 1, len(f), ""
+    while i < j and f[i] in _MINE:
+        i += 1
+    if set(f) & _NO_FILES or (f[0] in _DELETE_A_FILE and not (i < j and f[i] in _FOLDER | _A_FILE)):
+        return ""
+    if cut := [k for k in range(i, j) if f[k] in _FOR_GOOD]:
+        if cut != list(range(cut[0], cut[-1] + 1)):
+            return ""
+        if cut[-1] + 1 < j:
+            # "... نهائياً من سطح المكتب"
+            if f[cut[-1] + 1] not in _FROM or not (at := folder(w, cut[-1] + 2, j)):
+                return ""
+        j = cut[0]
+    if (what := _source(w, i, j)) is None:
+        if not at or i >= j or f[i] in _THIS:
+            return ""
+        what = ("", _name(w, i, j))
+    if not what[1] or (at and what[0]):
+        return ""
+    if (first := fold(what[1].split()[0])).startswith("و") and len(first) >= 4 and not first.startswith("وال"):
+        return ""  # "احذف الملف وفرغ السلة": a second job, not a name
+    return f"{what[0] or at or 'Files'}/{what[1]}"
+
+
 _A_FILE = _f("ملف الملف مستند المستند file document")
 
 
@@ -276,4 +320,4 @@ def note_text(w: Words) -> str:
     return text if 0 < len(text) <= 200 and '"' not in text and not set(f[i:]) & asks else ""
 
 
-__all__ = ["folder", "moves", "note_text", "opens", "records_for", "same_folder", "seconds"]
+__all__ = ["deletes", "folder", "moves", "note_text", "opens", "records_for", "same_folder", "seconds"]

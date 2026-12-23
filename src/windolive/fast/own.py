@@ -17,7 +17,12 @@ _YOURS = r"(?: (?:حقتك|حقك|تبعك|بتاعتك|بتاعك|تبعتك|ح
 _PAGES = (
     (
         "memory",
-        re.compile(rf"^{_ASK}?{_APP}(?:ذاكرتي|الذاكره|ذاكرتك|ذاكره {_NAME}|my memory|your memory|memory)$"),
+        re.compile(
+            rf"^{_ASK}?{_APP}(?:ذاكرتي|الذاكره|ذاكرتك|ذاكره {_NAME}|my memory|your memory|memory)$|"
+            # 0.9.12: asked aloud, one fact was read out and no page opened.
+            r"^(?:وش|ايش|ايه|شو|ماذا) (?:اللي |الي )?(?:تتذكر|تتذكره|تذكر|تعرف|تعرفه|حافظ|حافظه) (?:عني|مني)$|"
+            r"^what do you (?:remember|know) about me$"
+        ),
     ),
     (
         "problems",

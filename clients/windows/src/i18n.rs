@@ -180,8 +180,8 @@ const TABLE: &[(&str, &str)] = &[
         "ما أفتح نوافذ الأوامر مثل CMD وباور شيل، عشان سلامة جهازك.",
     ),
     (
-        "The same step kept repeating and nothing changed, so I stopped.",
-        "نفس الخطوة تتكرر وما يتغير شي، فوقفت.",
+        "The same step kept repeating, so I stopped. Tell me what to change, or do it and say go on.",
+        "نفس الخطوة تتكرر وما يتغير شي، فوقفت. قل لي وش أغيّر، أو سوّ هالخطوة بيدك وقل لي كمّل.",
     ),
     (
         "I could not see that it worked. Look at the screen, and tell me if it did not.",
@@ -534,6 +534,10 @@ const TABLE: &[(&str, &str)] = &[
         "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وقل لي من جديد.",
     ),
     ("It is in that folder already.", "موجود في هذاك المجلد من قبل."),
+    (
+        "That is one of your main folders, and I never delete those.",
+        "هذا واحد من مجلداتك الأساسية، وما أحذفه.",
+    ),
     (
         "Nothing there has that name, and nothing else was touched.",
         "ما لقيت شي بهذا الاسم هناك، وما لمست غيره.",

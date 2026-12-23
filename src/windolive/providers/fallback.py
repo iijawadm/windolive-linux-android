@@ -41,6 +41,11 @@ ASK_ANOTHER_AGAIN_S = 2.0
 # Silent for this long while another request is out: cancelled for good. Only
 # one answer is ever read, so no command can run twice.
 GIVE_UP_S = 10.0
+# The last request of a turn in which the other models failed already, silent
+# for this long: given up, so the person is told instead of waiting on a
+# request that hangs (0.9.12: thirty seconds of nothing, until they pressed
+# "got me wrong").
+LONE_GIVE_UP_S = 12.0
 MAX_RUNS = 3
 LIMIT_REST_MAX_S = 3 * 3600.0  # the longest a model over its limit is left alone
 
@@ -241,6 +246,7 @@ class FallbackProvider:
         ask = {"images": images, "tools": tools, "max_tokens": max_tokens}
         runs = [_Run(chosen, self._made[chosen].stream(messages, **ask))]
         twice: set[int] = set()  # models that were asked a second time
+        last_error: Exception | None = None
         try:
             while True:
                 # (A model that was not needed yet is not built just to ask.)
@@ -250,6 +256,8 @@ class FallbackProvider:
                 patience = self._patience(last.at)
                 ask_at = last.since + patience if more else math.inf
                 stop_at = runs[0].since + GIVE_UP_S if len(runs) > 1 else math.inf
+                if len(runs) == 1 and not more and (failed or twice):
+                    stop_at = runs[0].since + LONE_GIVE_UP_S
                 until = min(ask_at, stop_at)
                 done, _ = await asyncio.wait(
                     [r.first for r in runs],
@@ -263,6 +271,9 @@ class FallbackProvider:
                     if all(r.at != late.at for r in runs):
                         failed.append((late.at, "busy"))
                         self._failed(late.at, "busy")
+                    if not runs:
+                        note(f"no model answered within {LONE_GIVE_UP_S:.0f} s; the turn is given up")
+                        raise last_error or ProviderError("HTTP 503 from the AI service: no model answered in time")
                     continue
                 if not done:
                     backup = self._next(tried) if others else last.at
@@ -289,6 +300,7 @@ class FallbackProvider:
                         self._use(run.at)
                         raise what
                     why = _why(what)
+                    last_error = what
                     failed.append((run.at, why))
                     self._failed(run.at, why)
                     name = self._made[run.at].name

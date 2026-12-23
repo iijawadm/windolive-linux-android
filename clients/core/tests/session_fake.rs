@@ -251,14 +251,23 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(h.acted.borrow().len(), 2);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
 
-    // The element moved: the old table no longer holds.
+    // The element moved (0.9.12: a page that scrolled made every number
+    // stale): it is still the only "Search" button, so it is the one.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
-    let r = command(
-        &mut brain,
-        &mut c,
-        json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]),
-    );
+    let press =
+        |id: &str| json!([{"cmd_id": id, "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]);
+    let r = command(&mut brain, &mut c, press("c6"));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
+    // A second one like it: which of them was meant is not assumed.
+    h.tree.borrow_mut().push(button("Search", [300, 10, 80, 30], true));
+    let r = command(&mut brain, &mut c, press("c7"));
     assert_eq!(r[0]["error"], json!("stale_target"));
+    h.tree.borrow_mut().pop();
+    // It became another control: the old table no longer holds.
+    h.tree.borrow_mut()[0].title = Some("Sign out".into());
+    let r = command(&mut brain, &mut c, press("c8"));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    h.tree.borrow_mut()[0].title = Some("Search".into());
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();

@@ -131,6 +131,26 @@ LOOKS = 2  # after lines that can miss; a shortcut gets one look
 SHOWS_NOTHING = frozenset({"printscreen", "volumeup", "volumedown", "mute", "playpause", "nexttrack", "prevtrack"})
 
 
+# 0.9.12: "تم إرسال الجيميل بنجاح" after Tab and Enter in a page where nothing
+# was sent. Nobody here can see an outbox, so "sent" is never said as a fact.
+_SENT = re.compile(
+    r"تم\s+(?:ال)?[إا]رسال|[أا]رسلت|انرسل|[أا]ُرسل|\b(?:was|were|been|is|i)\s+sent\b|\bsent\s+(?:it|the|your|successfully)\b",
+    re.I,
+)
+_NOT_SENT = re.compile(r"(?:لم|لن|ما|مو|مش)\s+(?:\S+\s+)?(?:يتم|تم|انرسل|[أا]رسل)|\bnot\b|n't\b", re.I)
+UNSEEN_SEND = (
+    "خلصت الخطوات، بس ما أقدر أتأكد إن الرسالة انرسلت. شوف المرسل عندك وتأكد.",
+    "I finished the steps, but I cannot confirm that the message was sent. Check your Sent folder.",
+)
+
+
+def honest_done(text: str) -> str:
+    """The words of a `done`, without a claim nobody can check."""
+    if _SENT.search(text) and not _NOT_SENT.search(text):
+        return UNSEEN_SEND[0 if re.search(r"[\u0600-\u06ff]", text) else 1]
+    return text
+
+
 def nobody_saw(cmd: Command) -> bool:
     """A line that may have done nothing, or something else, without anyone
     knowing: the client posts it and cannot tell what the app made of it."""
@@ -1467,7 +1487,7 @@ class Brain:
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
-            self._done_summary = cmd.args["text"] or "done"
+            self._done_summary = honest_done(cmd.args["text"]) or "done"
 
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
@@ -2182,8 +2202,9 @@ class Brain:
         if self._repeat_streak == 1:
             self.feedback.append(
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
-                "the task. Do something different, or say what is blocking you. The same actions again will be "
-                "skipped."
+                "the task. Do something different. If you see no other way, ask the user with say: tell them in one "
+                "short sentence which step does not work and what you need from them, then end with done. The same "
+                "actions again will be skipped."
             )
         return False
 
