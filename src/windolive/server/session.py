@@ -1611,9 +1611,10 @@ class Session(QueueSession, FastSession):
                     # Which step, and why: never a bare "command failed".
                     line, error, reason = b.refused
                     message = speak.failed(line, error, reason, arabic(t.title), worked(b), rest_unknown=True)
-                elif self.fast_windows() and result.status != "cancelled":
-                    # A time limit or a model that gave up: where it stopped.
-                    message = (message.rstrip() + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
+                elif self.fast_windows() and worked(b):
+                    # A time limit or a model that gave up after it had done
+                    # something: where it stopped.
+                    message = (message.rstrip(". ") + "." + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
