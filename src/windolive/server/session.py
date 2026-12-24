@@ -44,7 +44,7 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore, FrontElements
 from ..fast import speak
 from ..types import Frame
-from .fast_session import FastRun, FastSession, arabic
+from .fast_session import RESUMES, FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .job import Jobs
 from . import routines
@@ -536,6 +536,7 @@ class Session(QueueSession, FastSession):
         self.live_restarts: list[float] = []
         self.not_done: dict[int, list[str]] = {}  # a job's steps that were refused, in plain words
         self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.resumes: dict[int, str] = {}  # task id -> the request its job goes on with (an answer mid-job)
         self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
@@ -1546,6 +1547,7 @@ class Session(QueueSession, FastSession):
 
     async def plan(self, b, t, routine=None):
         candidate = None
+        code_asked = False
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -1562,19 +1564,23 @@ class Session(QueueSession, FastSession):
                             # made every single step ask (0.9.6).
                             b.hints.append(extra)
                             b.private_hints.append(extra)
-                        if self.fast_windows() and self.has_picture() and fast.sends_picture(t.title):
+                        # An answer in the middle of a job: the job goes on
+                        # in the words it was asked in (fast_session).
+                        request = self.resumes.pop(t.id, None) or t.title
+                        if self.fast_windows() and self.has_picture() and fast.sends_picture(request):
                             b.hints.append(
                                 "The screenshot was taken already and is on the clipboard. Do not take another. Open the "
                                 "app it goes to by name, press its message box, press ctrl+v, and look: the picture has "
                                 "to show in the box. Only then send it, once. Never say it is attached before you see it."
                             )
-                        if self.fast_windows() and (several := fast.jobs(t.title)):
+                        if self.fast_windows() and (several := fast.jobs(request)):
                             listed = "; ".join(f"{i}) {job}" for i, job in enumerate(several, 1))
                             b.hints.append(
                                 f"The task has {len(several)} parts: {listed}. Do each one exactly once, in this "
                                 "order. When one is done go to the next, and write done only after the last."
                             )
-                        result = await b.run(t.title)
+                        result = await b.run(request)
+                        b, result, code_asked = await self.settle_choice(b, t, result)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
@@ -1617,7 +1623,7 @@ class Session(QueueSession, FastSession):
                 self.unseen.add(t.id)
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
-                if result.status == "asked":
+                if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
                     self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
                 if getattr(b, "recording", None) is not None:
@@ -1839,7 +1845,9 @@ class Session(QueueSession, FastSession):
             async with self.limited(limit):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
-                b.job = self.jobs.of(t.id, t.title)
+                # An answer belongs to the request it answers: the record
+                # keeps those words, not the two words of the answer.
+                b.job = self.jobs.of(t.id, (run.plan.request if run is not None else "") or t.title)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1869,6 +1877,10 @@ class Session(QueueSession, FastSession):
                     if other == "planner":
                         takeover = why
                     ran = ran or other == "ran"
+                if run is not None and run.plan.resume and ran and other is None and self.planner_ready():
+                    # The answer ran, and the request it belongs to has more
+                    # in it: the planner goes on with that request.
+                    other, takeover = "planner", RESUMES
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
                 # ignores the event): it is done only when the screen shows it.

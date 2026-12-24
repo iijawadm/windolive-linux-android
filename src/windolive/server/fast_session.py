@@ -26,6 +26,13 @@ TARGET_S = 180.0  # "صغرها" is about the last command's window for this lon
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
 DRAFT_S = 600.0  # "send it to Sami" is about the message opened without a receiver for this long
 UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
+# `fast_takeover`: nothing failed. An answer ran in the middle of a job.
+RESUMES = "answered: the job goes on"
+RESUME_HINT = (
+    "The user's request is {request!r}. One step of it fitted several things, Windolive asked which one, and "
+    "{how}: {answer!r}. Already done and checked by the PC, never repeat it: {ran}. Do only what is left of the "
+    "request, by the exact names you can see. If nothing is left, write done and nothing else."
+)
 NOT_THERE = ("open_not_found", "window_not_found", "files_missing", "files_folder")
 FIND_S = 6.0  # a control of a shown job may take this long to appear (its window opens first)
 WAY_WAITS_S = 600.0  # a shown job waits this long for the user to type a password
@@ -591,6 +598,8 @@ class FastSession:
             clears_target=action == "close",
             tries=True,
             told=told,
+            request=c.text,
+            resume=not self.answer_finishes(c, line),
         )
 
     def learned_pick(self, choice):
@@ -599,6 +608,56 @@ class FastSession:
         about = fast.choices.asked_about(choice)
         pick = self.fast_mine().pick_for(choice.kind, about) if about else None
         return pick if pick is not None and pick["mean"] in choice.options else None
+
+    async def settle_choice(self, b, t, result):
+        """A model's job that ended on "which one?" (job.asking): the same
+        mechanism as a direct command's. The answer the person gave twice
+        before runs now, by the code; otherwise the question is put, and
+        `_fast_answer` reads the answer. (brain, result, the code asked)."""
+        from .session import NoModel
+
+        for resumed in range(3):
+            choice, b.job.asking = b.job.asking, None
+            if result.status != "asked" or choice is None:
+                return b, result, False
+            pick = self.learned_pick(choice) if resumed < 2 else None
+            again = None
+            if pick is not None:
+                line = fast.choices.line_for(choice, pick["mean"])
+                again = self.brain(model=NoModel())
+                again.job = b.job
+                await again.raw([line])
+            if again is None or again.refused is not None or any(m.extra.get("error") for m in again.timings):
+                # Nothing remembered, or it does not work now: the person says.
+                question = self.ask_choice(t, choice)
+                await self.emit("say", text=question)
+                result.status, result.summary = "asked", question
+                return b, result, True
+            self._fast_write(self.fast_mine().used, [pick])
+            if self.answer_finishes(choice, line):
+                b.confirmed.extend(again.confirmed)
+                result.status, result.summary = "done", "; ".join(again.confirmed)
+                return b, result, False
+            hint = RESUME_HINT.format(
+                request=choice.text[:300], how="they chose it before", answer=pick["mean"][:120], ran=line[:300]
+            )
+            b = self.planning = self.brain(planning=True)
+            b.job = again.job
+            b.hints.append(hint)
+            b.private_hints.append(hint)
+            result = await b.run(choice.text)
+        return b, result, False
+
+    def answer_finishes(self, choice, line) -> bool:
+        """Is the request done once `line`, the refused line with the name
+        picked, has run? Decided by the request's own words."""
+        if not choice.open_ended:
+            return True  # a direct command: its other lines came with it (`rest`)
+        p = parse_line(line)
+        if p is not None and getattr(p, "verb", "") == "window":
+            return fast.finishes(choice.text, p.args["action"])
+        hit = fast.plan(choice.text, platform=self.platform)[0] or fast.attempt(choice.text, platform=self.platform)
+        return hit is not None and len(hit.lines) == 1 and hit.lines[0].startswith("open ")
 
     def ask_choice(self, t, choice):
         """Put the question to the user; the next request may answer it."""
@@ -1006,14 +1065,27 @@ class FastSession:
         return True
 
     async def fast_takeover(self, t, b, run, error):
-        """The planner does the task a fast command could not, told what ran."""
+        """The planner does the task a fast command could not, told what ran.
+        `error` RESUMES: nothing failed; an answer ran in the middle of a
+        job, and the job goes on with the request it began with."""
         ran = [e for e in b.confirmed if e.endswith(" (ok)")]
-        hint = (
-            f"A quick try at this task stopped: the PC answered {str(error)[:1500]!r}. "
-            + (f"Already done, do not repeat: {'; '.join(ran)[:400]}. " if ran else "")
-            + "Look at the screenshot and do what the user asked, by the exact names you can see. "
-            "If there is no such thing on this PC, say so."
-        )
+        if error is RESUMES:
+            self.resumes[t.id] = run.plan.request
+            while len(self.resumes) > 32:
+                self.resumes.pop(next(iter(self.resumes)))
+            hint = RESUME_HINT.format(
+                request=run.plan.request[:300],
+                how="they answered",
+                answer=t.title[:120],
+                ran="; ".join(ran)[:400],
+            )
+        else:
+            hint = (
+                f"A quick try at this task stopped: the PC answered {str(error)[:1500]!r}. "
+                + (f"Already done, do not repeat: {'; '.join(ran)[:400]}. " if ran else "")
+                + "Look at the screenshot and do what the user asked, by the exact names you can see. "
+                "If there is no such thing on this PC, say so."
+            )
         log(f"fast command: handed to the planner ({str(error).split(':')[0]})")
         self.last_fast = None
         if run.learn:

@@ -81,6 +81,8 @@ class Plan:
     more: bool = False  # a second half runs later, on a timer: this is not all of it
     told: str = ""  # what the person has to hear with it (a receiver that was left out)
     mail: mail.New | None = None  # the new message the line opens
+    request: str = ""  # an answer: the request whose question it answers, in its own words
+    resume: bool = False  # an answer in the middle of a job: the planner goes on with `request`
 
 
 # ------------------------------------------------------------------ words

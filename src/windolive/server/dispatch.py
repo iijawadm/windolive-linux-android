@@ -5,6 +5,7 @@ import math
 import os
 import re
 import uuid
+from dataclasses import replace
 from urllib.parse import unquote
 from contextlib import suppress
 
@@ -29,7 +30,7 @@ from ..commands import (
     quote,
 )
 from ..elements import _clean_text
-from ..fast import buttons, files, mail, named, speak
+from ..fast import buttons, choices, files, mail, named, speak
 from ..fast.matcher import clean
 from ..fast.matcher import match as match_fast
 from ..fast.plan import closes_as_said, finishes, longer_name, named_browser
@@ -820,6 +821,12 @@ class SessionBrain(Brain):
                         cmd.verb,
                         *(x.strip() for x in str(error).rpartition(":")[2].split("|") if x.strip()),
                     )
+                    choice = choices.parse(error, cmd.raw, (), text=self.task, t=s.clock.now())
+                    if choice is not None and self._planned and self.on_windows() and not self._says_which(choice):
+                        # One way to ask, for a direct command and for a
+                        # model's line alike: the session puts the question,
+                        # and the answer runs this line with the name picked.
+                        self.job.asking = replace(choice, open_ended=True)
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
@@ -859,6 +866,15 @@ class SessionBrain(Brain):
 
     def _owes(self):
         return self.job.owed[1] if self.job.owed is not None and self.on_windows() else None
+
+    def _says_which(self, choice) -> bool:
+        """Does the request name exactly one of the choices, whole?"""
+        said = set(clean(self.task).folded)
+        named = [o for o in choice.options if (w := {fold(x) for x in re.findall(r"\w+", o)}) and w <= said]
+        return len(named) == 1
+
+    def _asks(self):
+        return choices.question(self.job.asking) if self.job.asking is not None else None
 
     def _finished_by(self):
         did, self._did_from = self._did, len(self.job.steps)

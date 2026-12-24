@@ -50,6 +50,9 @@ class Job:
     owed: tuple[str, str] | None = None
     # (verb, name, name, ...): the client asked which one, and the user picks.
     choices: tuple[str, ...] = ()
+    # The client asked which one and the request names none: the code puts
+    # the question (fast.choices.Choice), never the model.
+    asking: object | None = None
     just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
     outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
     summary: str = ""
