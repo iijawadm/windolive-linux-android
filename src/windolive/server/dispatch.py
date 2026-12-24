@@ -41,6 +41,7 @@ from ..act.keys import normalize_key
 from ..safety import plain
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, presses_return, window_closes
 from ..tasks.routines import Recording
+from .job import DENIED, FAILED, OK, REFUSED, SKIPPED, Job
 
 
 def target(cmd, frame):
@@ -590,19 +591,54 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.refusals: list[Command] = []  # every refused line, for the report of the job
-        self._owed: tuple[str, str] | None = None  # (action, what happened) of a refused step the task is about
-        self._did: list[Command] = []  # what this turn ran, and it worked
-        self._just_ran = ""  # the last line that worked, see _ran_already
+        # What happened for the request is in its record (server/job.py); a
+        # brain that belongs to no task writes into one of its own.
+        self._by = 0
+        self._did_from = 0  # the record's steps before this one were looked at already
+        self.job = Job()
         self._again = 0
         self._told_language = False
-        self._choices: tuple[str, ...] = ()  # the client asked which one: these, and the user picks
         self._told_type_into = False
         self._planned = False  # a model writes the lines
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    @property
+    def job(self) -> Job:
+        return self._job
+
+    @job.setter
+    def job(self, job: Job) -> None:
+        """This brain works on that request from here on."""
+        self._job, self._by, self._did_from = job, job.joined(), len(job.steps)
+
+    @property
+    def refusals(self) -> list[Command]:
+        """Every line of this brain that the client or the gate turned down."""
+        return [s.cmd for s in self.job.refusals(self._by)]
+
+    @property
+    def _did(self) -> list[Command]:
+        """What this brain ran since the last look, and it worked."""
+        return [
+            s.cmd for s in self.job.worked(self._by, self._did_from) if s.cmd.verb in MUTATING and s.cmd.verb != "note"
+        ]
+
+    def _record(self, cmd, timing) -> None:
+        """One line of the request and what became of it."""
+        error, extra = timing.extra.get("error"), timing.extra
+        if extra.get("repeat_skipped") or extra.get("skipped"):
+            self.job.add(cmd, SKIPPED, by=self._by)
+        elif error:
+            self.job.add(cmd, FAILED, str(error), by=self._by)
+        elif extra.get("verdict") == "deny":
+            _, _, reason = (self.confirmed[-1] if self.confirmed else "").rpartition(" (denied: ")
+            self.job.add(cmd, DENIED, reason.removesuffix(")"), by=self._by)
+        else:
+            sent = self.last_result is not None and self.last_result[0] is cmd
+            self.job.add(cmd, OK, proof=self.last_result[2] if sent else "", by=self._by)
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -752,6 +788,7 @@ class SessionBrain(Brain):
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
+        self._record(cmd, timing)
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
@@ -768,9 +805,8 @@ class SessionBrain(Brain):
         if error or timing.extra.get("verdict") == "deny":
             _, _, reason = (self.confirmed[-1] if self.confirmed else "").rpartition(" (denied: ")
             self.refused = (cmd, str(error or ""), "" if error else reason)
-            self.refusals.append(cmd)
             if (action := self._settles(cmd)) and not str(error).startswith("files_same"):
-                self._owed = (action, f"{cmd.raw} did not run ({client_reason(str(error or 'not allowed'))})")
+                self.job.owed = (action, f"{cmd.raw} did not run ({client_reason(str(error or 'not allowed'))})")
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
@@ -780,7 +816,7 @@ class SessionBrain(Brain):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 if str(error).split(":")[0].strip() in CHOICE_ERRORS:
-                    self._choices = (
+                    self.job.choices = (
                         cmd.verb,
                         *(x.strip() for x in str(error).rpartition(":")[2].split("|") if x.strip()),
                     )
@@ -793,13 +829,12 @@ class SessionBrain(Brain):
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._just_ran = self._once(cmd)
+            self.job.just_ran = self._once(cmd)
             if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
                 s.last_picture = (s.clock.now(),)
             self._recoveries = 0
-            self._did.append(cmd)
-            if self._owed is not None and self._makes_up_for(cmd, self._owed[0]):
-                self._owed = None
+            if self.job.owed is not None and self._makes_up_for(cmd, self.job.owed[0]):
+                self.job.owed = None
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -823,11 +858,17 @@ class SessionBrain(Brain):
         return action == "save_as" and cmd.verb in ("press", "el_press", "click")
 
     def _owes(self):
-        return self._owed[1] if self._owed is not None and self.on_windows() else None
+        return self.job.owed[1] if self.job.owed is not None and self.on_windows() else None
 
     def _finished_by(self):
-        did, self._did = self._did, []
-        if not did or did[-1].verb != "window" or self._owed is not None or not self._planned or not self.on_windows():
+        did, self._did_from = self._did, len(self.job.steps)
+        if (
+            not did
+            or did[-1].verb != "window"
+            or self.job.owed is not None
+            or not self._planned
+            or not self.on_windows()
+        ):
             return None
         if not finishes(self.task, did[-1].args["action"]):
             return None
@@ -852,7 +893,7 @@ class SessionBrain(Brain):
         to the other parts of the request. The second copy does not run, and
         the model is told to go on with the next part."""
         line = self._once(cmd)
-        if not line or line != self._just_ran or self._stopping():
+        if not line or line != self.job.just_ran or self._stopping():
             return False
         self._again += 1
         self._skip(cmd, timing, assessment, "it already ran and worked")
@@ -938,11 +979,11 @@ class SessionBrain(Brain):
                     "the user wants the picture that was taken already, not a new one. It is on the clipboard: open the "
                     "app it goes to, press its message box, then press ctrl+v and look that the picture is there"
                 )
-        if self._choices and cmd.verb == self._choices[0] and (name := str(cmd.args.get("text") or "")):
+        if (choices := self.job.choices) and cmd.verb == choices[0] and (name := str(cmd.args.get("text") or "")):
             # 0.9.12: three profiles fit the name, the client said so twice,
             # and the model then opened "(Default)" by itself.
             said = set(words)
-            picked = next((c for c in self._choices[1:] if fold(c) in fold(name)), None)
+            picked = next((c for c in choices[1:] if fold(c) in fold(name)), None)
             if picked is None or not {fold(x) for x in re.findall(r"\w+", picked)} <= said:
                 return (
                     "several fit and the user did not say which, so the choice is theirs, never yours. Ask them with "
@@ -1051,6 +1092,7 @@ class SessionBrain(Brain):
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
         timing.extra["skipped"] = True
+        self.job.add(cmd, REFUSED, why, by=self._by)
         self.confirmed.append(f"{cmd.raw} (skipped: {why})")
         self._finish_timing(timing)
 

@@ -948,6 +948,7 @@ class FastSession:
             from .session import NoModel
 
             again = self.brain(model=NoModel())  # the refusal ended this one's turn
+            again.job = b.job
             await again.raw([fast.choices.line_for(choice, pick["mean"]), *choice.rest])
             b.confirmed[:] = again.confirmed
             b.refused = again.refused
@@ -964,6 +965,7 @@ class FastSession:
             from .session import NoModel
 
             again = self.brain(model=NoModel())  # the refusal ended this one's turn
+            again.job = b.job
             await again.raw(list(fallback))
             b.confirmed[:] = again.confirmed
             b.refused = again.refused
@@ -983,6 +985,7 @@ class FastSession:
             from .session import NoModel
 
             again = self.brain(model=NoModel())
+            again.job = b.job
             await again.raw(["window undo_files"])
             b.confirmed[:] = again.confirmed
             b.refused = again.refused

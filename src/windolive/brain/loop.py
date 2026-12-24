@@ -591,6 +591,8 @@ class Brain:
         # Lines that ran and whose result nothing checked (`proof`): the
         # answer never says "done" over one of these without a look.
         self.unproven: list[tuple[Command, str]] = []
+        # (line, the executor's answer, its proof) of the last line that was sent.
+        self.last_result: tuple | None = None
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1648,6 +1650,7 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         how = proof(cmd, res) if res.error is None and not self.cfg.dry_run else SEEN
+        self.last_result = (cmd, res, how)
         if how == SEEN and cmd.verb == "type" and res.error is None:
             # The text was read where the keys before it were to bring the
             # keyboard: they did.

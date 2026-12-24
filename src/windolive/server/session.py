@@ -46,6 +46,7 @@ from ..fast import speak
 from ..types import Frame
 from .fast_session import FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .job import Jobs
 from . import routines
 from .queue_session import QueueSession
 
@@ -531,6 +532,7 @@ class Session(QueueSession, FastSession):
         self.live_restarts: list[float] = []
         self.not_done: dict[int, list[str]] = {}  # a job's steps that were refused, in plain words
         self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
@@ -1538,6 +1540,7 @@ class Session(QueueSession, FastSession):
             async with self.limited(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
+                b.job = self.jobs.of(t.id, t.title)
                 try:
                     if routine is None:
                         if extra := self.task_context.get(t.id, ""):
@@ -1567,11 +1570,13 @@ class Session(QueueSession, FastSession):
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
+                            b.job = self.jobs.of(t.id, t.title)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            b.job.end(result.status, result.summary or "")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1623,20 +1628,24 @@ class Session(QueueSession, FastSession):
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
+            self.jobs.of(t.id, t.title).end("timeout")
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            self.jobs.of(t.id, t.title).end("stopped")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
+            self.jobs.of(t.id, t.title).end("refused", acting_code(exc))
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             log(f"task {t.id} refused: {acting_code(exc)}")
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
+            self.jobs.of(t.id, t.title).end("error", error_text(exc)[:300])
             await self.task_crashed(t, exc)
         self.fast_learn.pop(t.id, None)
         self.tasks.done(t.id)
@@ -1818,6 +1827,7 @@ class Session(QueueSession, FastSession):
             async with self.limited(limit):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                b.job = self.jobs.of(t.id, t.title)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1925,6 +1935,10 @@ class Session(QueueSession, FastSession):
             status = "error"
             await self.task_crashed(t, exc)
         finally:
+            # "planner": the direct command gave the request to the planner,
+            # which writes how it ended.
+            if status != "planner":
+                self.jobs.of(t.id, t.title).end(status)
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         if takeover is not None:
