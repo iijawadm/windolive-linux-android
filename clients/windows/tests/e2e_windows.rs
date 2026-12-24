@@ -715,12 +715,15 @@ fn asking_again_right_after_a_move_is_answered_every_time() {
             wrong.push(format!("round {round}: {e}"));
         }
         let _ = std::fs::remove_file(documents.join(&name));
+        // A new window each round, as the person's is: a file written into
+        // a folder that is already open was not listed there for 30 s here.
+        let _ = b.input.window("close", from.file_name().unwrap().to_str().unwrap());
+        std::thread::sleep(Duration::from_millis(500));
     }
     eprintln!(
         "the selection emptied between count and fetch {} times in 25 rounds",
         win::files::emptied() - before
     );
-    let _ = b.input.window("close", from.file_name().unwrap().to_str().unwrap());
     let _ = std::fs::remove_dir_all(&from);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
