@@ -171,14 +171,33 @@ def test_a_model_that_does_not_say_when_the_person_speaks():
 def test_heard_waits_only_for_whole_unanswered_words():
     h = Heard()
     assert not h.waits()
-    h.voice(1.0, True)
-    h.voice(2.0, False)
-    h.piece(2.1, "افتح المفكرة", True)
+    h.voice(True)
+    h.voice(False)
+    h.piece("افتح المفكرة", True)
     assert not h.waits(), "no reply yet"
-    h.answered_t = 3.0
+    h.answer()
     assert h.waits()
-    h.sent_t = 2.5
-    assert not h.waits()
+    h.send()
+    assert not h.waits(), "sent after the words began"
+
+
+def test_order_does_not_depend_on_the_clock(monkeypatch):
+    """Windows CI: every event of a test carried the same time, and the
+    second utterance was taken for the first."""
+
+    async def go(agent, sent):
+        agent.s.clock.now = lambda: 5.0
+        for _ in range(2):
+            await says(agent, "علي الصوت")
+            await answers(agent, "أبشر")
+        assert sent == ["delegate:علي الصوت"] * 2
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("turn_complete"))
+        await agent._on_event(LiveEvent("activity", active=False))
+        await agent._on_event(LiveEvent("transcript_in", text="وقف التسجيل", final=True))
+        assert len(sent) == 2
+
+    live(go)
 
 
 def test_the_session_says_what_it_knows_for_sure(monkeypatch):

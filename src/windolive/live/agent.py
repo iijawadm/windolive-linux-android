@@ -388,40 +388,59 @@ SENDING_OPS = frozenset({"delegate", "change", "add"})
 
 
 class Heard:
-    """One utterance of the person: when it began and ended, its words, and
-    what was done about it. Times are the session clock's."""
+    """One utterance of the person: its words, and what was done about it.
+
+    Order is kept by counting the events, never by the clock: two events can
+    carry the same time (the Windows clock steps about 15 ms), and then one
+    utterance was taken for the one before it."""
 
     def __init__(self) -> None:
-        self.began_t = -1e9  # the utterance began (their voice, or its first words)
-        self.ended_t = -1e9  # their voice stopped, where the model tells
+        self.step = 0  # counts every event noted here
+        self.n = 0  # counts the utterances; `n` names the current one
+        self.began = 0  # the step the utterance began at (their voice, or its first words)
+        self.ended = 0  # ... their voice stopped at, where the model tells
         self.text = ""  # the whole of it, once final
         self.open = False  # pieces are still arriving
-        self.sent_t = -1e9  # the last acting tool call
-        self.answered_t = -1e9  # the voice model's last reply ended
-        self.done_for: float | None = None  # `began_t` of the utterance already looked at
-        self.ran_for: float | None = None  # ... of the one the code ran itself
+        self.sent = 0  # the step of the last acting tool call
+        self.answered = 0  # ... the voice model's last reply ended at
+        self.looked = 0  # the utterance `_run_unsent` has dealt with
+        self.ran = 0  # the utterance the code ran itself
         self.ran_task: int | None = None
-        self.ran_t = -1e9
+        self.ran_t = -1e9  # session clock: for how long a late copy is held back
 
-    def voice(self, now: float, active: bool) -> None:
+    def _next(self) -> int:
+        self.step += 1
+        return self.step
+
+    def _begin(self) -> None:
+        self.n += 1
+        self.began, self.open, self.text = self._next(), True, ""
+
+    def voice(self, active: bool) -> None:
         if active:
-            self.began_t, self.open, self.text = now, True, ""
+            self._begin()
         else:
-            self.ended_t = now
+            self.ended = self._next()
 
-    def piece(self, now: float, text: str, final: bool) -> None:
+    def piece(self, text: str, final: bool) -> None:
         if not self.open:
-            self.began_t, self.open, self.text = now, True, ""
+            self._begin()
         if final:
             self.text, self.open = text, False
+
+    def send(self) -> None:
+        self.sent = self._next()
+
+    def answer(self) -> None:
+        self.answered = self._next()
 
     def waits(self) -> bool:
         """Whole words are in, nothing was sent since they began, and the
         voice's reply to them is over. A reply that ended while the person
         was still talking was to something earlier."""
-        if self.open or not self.text.strip() or self.done_for == self.began_t:
+        if self.open or not self.text.strip() or self.looked == self.n:
             return False
-        return self.sent_t < self.began_t and self.answered_t >= max(self.began_t, self.ended_t)
+        return self.sent < self.began and self.answered > max(self.began, self.ended)
 
 
 SAME_BREATH_S = 2.5  # nobody says a request, hears it done and says it again this fast
@@ -793,7 +812,7 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
-            self.heard.piece(s.clock.now(), ev.text if ev.final else "", ev.final)
+            self.heard.piece(ev.text if ev.final else "", ev.final)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if not self.metrics.speech_events:
                 self.spoke = self.hush = False  # this voice model does not tell when the user speaks
@@ -833,7 +852,7 @@ class LiveAgent:
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             self.user_talking = ev.active
-            self.heard.voice(s.clock.now(), ev.active)
+            self.heard.voice(ev.active)
             if ev.active:
                 self.user_text = ""
                 self.spoke = self.hush = False
@@ -857,7 +876,7 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
-            self.heard.answered_t = s.clock.now()
+            self.heard.answer()
             await self._run_unsent()
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
@@ -900,7 +919,7 @@ class LiveAgent:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
         if ev.name in SENDS and (ev.name != "task" or ev.args.get("op") in SENDING_OPS):
-            self.heard.sent_t = t0
+            self.heard.send()
         handler = {
             "act": self.tool_act,
             "find": self.tool_find,
@@ -1224,7 +1243,7 @@ class LiveAgent:
         model's words, so no text can be compared. It is not started twice.
         The person speaking again ends this."""
         h, s = getattr(self, "heard", None), self.s
-        if h is None or h.ran_for is None or h.ran_for != h.began_t:
+        if h is None or not h.ran or h.ran != h.n:
             return None
         if not 0 <= s.clock.now() - h.ran_t <= SAME_WORDS_S:
             return None
@@ -1248,12 +1267,12 @@ class LiveAgent:
         h, s = self.heard, self.s
         if not h.waits() or self.closed or self.heard_stop:
             return
-        h.done_for = h.began_t  # looked at once, whatever the answer
+        h.looked = h.n  # looked at once, whatever the answer
         text = " ".join(h.text.split())
         knows = getattr(s, "fast_knows", None)
         if knows is None or is_stop(text) or not knows(text):
             return
-        h.ran_for, h.ran_task, h.ran_t = h.began_t, None, s.clock.now()
+        h.ran, h.ran_task, h.ran_t = h.n, None, s.clock.now()
         self.trace.append({"t": round(s.clock.now(), 3), "run_unsent": True})
         print("Live: the user's own words were run; the voice sent nothing for them", file=sys.stderr, flush=True)
         result = await self._task("delegate", text)
