@@ -13,6 +13,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.prompt import SWITCH_KEYS
 from ..clock import ActionTiming
 from ..commands import (
     FILE_ACTIONS,
@@ -31,10 +32,10 @@ from ..commands import (
 )
 from ..elements import _clean_text
 from ..fast import buttons, choices, files, mail, named, speak
-from ..fast.matcher import clean
+from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
 from ..fast.plan import closes_as_said, finishes, longer_name, named_browser
-from ..fast.text import fold, is_arabic
+from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
 from ..picture import Picture
 from ..platforms import resolve_platform
@@ -601,6 +602,9 @@ class SessionBrain(Brain):
         self._told_language = False
         self._told_type_into = False
         self._planned = False  # a model writes the lines
+        # (earlier request, Windolive's question) this request may be the
+        # answer to: names in them were put before the user too.
+        self.answers = ("", "")
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
@@ -938,6 +942,40 @@ class SessionBrain(Brain):
         )
         return next((a for a in found if not people.trusts(a) and a.lower() not in seen), None)
 
+    def _against_the_record(self, cmd) -> str | None:
+        """The general rules for a model's line, read from the request's own
+        record and words, whatever the request is. None: the line may go on.
+
+        1. A file action that Windows did and checked is not sent a second
+           time in the same request: what it named is gone or moved, and a
+           second time can only fail or reach something else of that name.
+           A new request has a new record, so asking again is never stopped.
+        2. A delete goes only to a name the user said (or that Windolive
+           put before them in its question): never to one the model chose.
+        """
+        if cmd.verb != "window":
+            return None
+        action, text = cmd.args.get("action"), str(cmd.args.get("text") or "")
+        named_files = action == "delete_files" or action in FILE_ACTIONS and " > " in text
+        if (named_files or action == "empty_bin") and any(
+            s.state == OK and s.cmd.raw == cmd.raw for s in self.job.steps
+        ):
+            return (
+                "Windows did exactly this already in this request, and checked it. It is not done twice: go on with "
+                "what is left of the request, or write done if nothing is left"
+            )
+        if action == "delete_files":
+            name = re.sub(r"\.\w{1,5}$", "", text.rpartition("/")[2].strip())
+            heard = " ".join((self.task, *self.answers))
+            said = {stem(w) for w in (*split(heard).folded, *clean(heard).folded)}
+            if not (words := {stem(fold(w)) for w in re.findall(r"\w+", name)}) or not words <= said:
+                return (
+                    f'nobody named "{name}": the user did not say it. A delete goes only to a name they said, never '
+                    "to one you picked. If what they mean has another name on this PC, ask them with say, naming "
+                    "it, and write nothing else"
+                )
+        return None
+
     def _better_way(self, cmd) -> str | None:
         """Why this line is surely not what the user asked for, and what is;
         None for every other line."""
@@ -959,13 +997,11 @@ class SessionBrain(Brain):
                     "a letter in that menu can shut the PC down or put it to sleep, and the user did not ask for that. "
                     "Do it another way; if it is not clear what the user wants, ask with say"
                 )
-            if keys == {"cmd", "d"}:
+            if (switch := SWITCH_KEYS.get(frozenset(keys))) is not None:
                 # 0.9.11: the desktop was shown, then a second win+d two turns
-                # later brought every window back.
-                return (
-                    "it is a switch: a second press brings every window back. Write window desktop to show the "
-                    "desktop (asking twice changes nothing), or window restore_all to bring the windows back"
-                )
+                # later brought every window back. The prompt names the same
+                # switches with the same words (brain/prompt.py).
+                return switch[1]
             if keys & {"forwarddelete", "delete"} and (said := set(words)) & named.DELETE_WORDS:
                 # 0.9.12: "delete the folder Trip" became a Delete key on
                 # whatever was selected, four times, each with the user's yes.
@@ -984,11 +1020,6 @@ class SessionBrain(Brain):
                 return (
                     "that only opens a tool where the user has to mark an area and press Start. Write window "
                     "record_start: it records the whole screen by itself, and window record_stop ends it"
-                )
-            if keys == {"cmd", "option", "r"}:
-                return (
-                    "it is a switch: a second press stops the recording. Write window record_start to begin, or "
-                    "window record_stop to end; both check what Windows does"
                 )
             if "printscreen" in keys and self.executor.s.has_picture() and files.sends_picture(words):
                 return (
@@ -1087,7 +1118,7 @@ class SessionBrain(Brain):
     def _not_that_way(self, cmd, timing, assessment) -> bool:
         """A line that would do something else than what was asked does not
         run; the model is told why and the rest of its turn is dropped."""
-        if self._stopping() or (why := self._better_way(cmd)) is None:
+        if self._stopping() or (why := self._against_the_record(cmd) or self._better_way(cmd)) is None:
             return False
         self._skip(cmd, timing, assessment, "not what was asked")
         self.feedback.append(f"{cmd.raw} was not run: {why}.")

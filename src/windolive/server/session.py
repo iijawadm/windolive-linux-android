@@ -536,6 +536,7 @@ class Session(QueueSession, FastSession):
         self.live_restarts: list[float] = []
         self.not_done: dict[int, list[str]] = {}  # a job's steps that were refused, in plain words
         self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.answered = ("", "")  # (request, Windolive's question) the newest request may answer
         self.resumes: dict[int, str] = {}  # task id -> the request its job goes on with (an answer mid-job)
         self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
         self.open_question = None  # (brain clock, request, question): the next request may answer it
@@ -1341,6 +1342,7 @@ class Session(QueueSession, FastSession):
         if planning and not guide and (hint := self.question_hint()):
             b.hints.append(hint)
             b.private_hints.append(hint)
+            b.answers = self.answered
         if planning and not guide and (earlier := self.history):
             hint = history_hint(earlier)
             b.hints.append(hint)

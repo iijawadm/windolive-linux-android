@@ -207,8 +207,10 @@ class FastSession:
         """For the planner: the question the user may be answering now. Told
         once."""
         q, self.open_question = self.open_question, None
+        self.answered = ("", "")
         if q is None or not 0 <= self.clock.now() - q[0] <= QUESTION_S:
             return None
+        self.answered = (q[1], q[2])  # for the brain that gets the hint (SessionBrain.answers)
         return (
             f"Just before this, the user asked: {q[1]!r}, and Windolive asked back: {q[2]!r}. "
             "This request may be the answer: then do the earlier request with it. If it is a new request, "
