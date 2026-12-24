@@ -75,6 +75,10 @@ PLAYBACK_SLACK_S = 1.0
 NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
+STILL_RECORDING = (
+    " The screen recording is still ON (Windows says so): this did not end it. Never say that no recording is "
+    "running. If the user asked to end the recording, call task with op delegate and their exact words now."
+)
 
 TOOLS = [
     ToolSpec(
@@ -377,6 +381,68 @@ PREVIEW_NOTE = (
 QUICK_RESULT_S = 1.0  # a fast command's answer is waited for this long
 SAME_WORDS_S = 60.0  # the same job again without the user speaking in between is a slip
 SAME_WORDS_BLIND_S = 10.0  # ... for a voice model that does not tell when the user speaks
+# Tools that send the person's request on its way. find/check/say and task
+# status/stop/wrong only look or talk: after them the request is still unsent.
+SENDS = frozenset({"act", "draw", "task", "remember", "forget", "learn"})
+SENDING_OPS = frozenset({"delegate", "change", "add"})
+
+
+class Heard:
+    """One utterance of the person: its words, and what was done about it.
+
+    Order is kept by counting the events, never by the clock: two events can
+    carry the same time (the Windows clock steps about 15 ms), and then one
+    utterance was taken for the one before it."""
+
+    def __init__(self) -> None:
+        self.step = 0  # counts every event noted here
+        self.n = 0  # counts the utterances; `n` names the current one
+        self.began = 0  # the step the utterance began at (their voice, or its first words)
+        self.ended = 0  # ... their voice stopped at, where the model tells
+        self.text = ""  # the whole of it, once final
+        self.open = False  # pieces are still arriving
+        self.sent = 0  # the step of the last acting tool call
+        self.answered = 0  # ... the voice model's last reply ended at
+        self.looked = 0  # the utterance `_run_unsent` has dealt with
+        self.ran = 0  # the utterance the code ran itself
+        self.ran_task: int | None = None
+        self.ran_t = -1e9  # session clock: for how long a late copy is held back
+
+    def _next(self) -> int:
+        self.step += 1
+        return self.step
+
+    def _begin(self) -> None:
+        self.n += 1
+        self.began, self.open, self.text = self._next(), True, ""
+
+    def voice(self, active: bool) -> None:
+        if active:
+            self._begin()
+        else:
+            self.ended = self._next()
+
+    def piece(self, text: str, final: bool) -> None:
+        if not self.open:
+            self._begin()
+        if final:
+            self.text, self.open = text, False
+
+    def send(self) -> None:
+        self.sent = self._next()
+
+    def answer(self) -> None:
+        self.answered = self._next()
+
+    def waits(self) -> bool:
+        """Whole words are in, nothing was sent since they began, and the
+        voice's reply to them is over. A reply that ended while the person
+        was still talking was to something earlier."""
+        if self.open or not self.text.strip() or self.looked == self.n:
+            return False
+        return self.sent < self.began and self.answered > max(self.began, self.ended)
+
+
 SAME_BREATH_S = 2.5  # nobody says a request, hears it done and says it again this fast
 QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
 
@@ -527,6 +593,10 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        # The person's own words and whether anything was sent for them
+        # (`_run_unsent`): one entry per heard utterance, never per text, so
+        # a command said twice on purpose is two utterances.
+        self.heard = Heard()
         self.closed = False
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
@@ -742,6 +812,7 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
+            self.heard.piece(ev.text if ev.final else "", ev.final)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if not self.metrics.speech_events:
                 self.spoke = self.hush = False  # this voice model does not tell when the user speaks
@@ -757,6 +828,8 @@ class LiveAgent:
                 self.worked, self.request = [], ""  # a stopped job is not a way to repeat
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
+            if ev.final:
+                await self._run_unsent()
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
@@ -779,6 +852,7 @@ class LiveAgent:
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             self.user_talking = ev.active
+            self.heard.voice(ev.active)
             if ev.active:
                 self.user_text = ""
                 self.spoke = self.hush = False
@@ -802,6 +876,8 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
+            self.heard.answer()
+            await self._run_unsent()
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
@@ -842,6 +918,8 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        if ev.name in SENDS and (ev.name != "task" or ev.args.get("op") in SENDING_OPS):
+            self.heard.send()
         handler = {
             "act": self.tool_act,
             "find": self.tool_find,
@@ -1155,6 +1233,58 @@ class LiveAgent:
         return {"ok": True}
 
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
+        if op in SENDING_OPS and text.strip() and (ran := self._ran_already()) is not None:
+            return ran
+        return await self._task(op, text)
+
+    def _ran_already(self) -> dict | None:
+        """The voice model sends the request the code ran a moment ago from
+        the person's own words (`_run_unsent`): it is the same request in the
+        model's words, so no text can be compared. It is not started twice.
+        The person speaking again ends this."""
+        h, s = getattr(self, "heard", None), self.s
+        if h is None or not h.ran or h.ran != h.n:
+            return None
+        if not 0 <= s.clock.now() - h.ran_t <= SAME_WORDS_S:
+            return None
+        self.trace.append({"t": round(s.clock.now(), 3), "ran_already": True})
+        return {
+            "ok": True,
+            "task_id": h.ran_task,
+            "state": "active" if h.ran_task is not None and s.current == h.ran_task else "done",
+            "note": "The app already ran this from the user's own words. Do not send it again; "
+            "say only what its note says.",
+        }
+
+    async def _run_unsent(self) -> None:
+        """The person said one command the code knows, and the voice model
+        answered without sending anything for it (0.9.14: "ما فيه أي تسجيل
+        شغال" while the recording ran). The voice goes first: this runs only
+        when its reply to these words has ended and no acting tool was
+        called since they began. Then their own words are sent as the voice
+        would have sent them, once per utterance, and the voice gets the
+        result note to say."""
+        h, s = self.heard, self.s
+        if not h.waits() or self.closed or self.heard_stop:
+            return
+        h.looked = h.n  # looked at once, whatever the answer
+        text = " ".join(h.text.split())
+        knows = getattr(s, "fast_knows", None)
+        if knows is None or is_stop(text) or not knows(text):
+            return
+        h.ran, h.ran_task, h.ran_t = h.n, None, s.clock.now()
+        self.trace.append({"t": round(s.clock.now(), 3), "run_unsent": True})
+        print("Live: the user's own words were run; the voice sent nothing for them", file=sys.stderr, flush=True)
+        result = await self._task("delegate", text)
+        h.ran_task, h.ran_t = result.get("task_id"), s.clock.now()
+        if result.get("ok") and result.get("state") == "active":
+            return  # `_watch` sends the note when the job ends
+        note = result.get("note") or result.get("error") or ""
+        if note:
+            await self._until_quiet()
+            await self.backend.send_text(f"[The app ran the user's own words: {text!r}] {note}")
+
+    async def _task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
         if op in ("delegate", "change"):
             if not text.strip():
@@ -1225,8 +1355,14 @@ class LiveAgent:
             self.last_delegate = None  # the same words after a stop are a new request
             dropped = await s.stop(why="the voice assistant called stop")
             waited = f" {dropped} request(s) that waited were dropped too: say so." if dropped else ""
+            # A job and the screen recording are two things: stop ends the
+            # job. What the device says about the recording goes with it, so
+            # no answer about it comes from the model's own memory.
+            recording = getattr(s, "recording", None)
+            waited += STILL_RECORDING if recording is True else ""
             if not running:
-                return {"ok": True, "note": "Nothing was running. Say only that." + waited}
+                nothing = "No job was running." if recording is True else "Nothing was running. Say only that."
+                return {"ok": True, "note": nothing + waited}
             return {
                 "ok": True,
                 "note": "Stopped. The job was NOT finished, and a step that was waiting for the user's yes did not "
@@ -1237,7 +1373,10 @@ class LiveAgent:
             # that request goes to the planner from now on.
             self.last_delegate = None  # what comes next may be the same words, meant another way
             return {"ok": True, "corrected": s.fast_wrong()}
-        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+        status = {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+        if (recording := getattr(s, "recording", None)) is not None:
+            status["screen_recording"] = "on" if recording else "off"
+        return status
 
     def _watch(self, task_id: int) -> None:
         """Follow a delegated job to its end: the note the model waits for."""

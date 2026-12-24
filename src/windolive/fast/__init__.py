@@ -78,11 +78,13 @@ def plan(
     last: Target | None = None,
     people: mail.People | None = None,
     draft: tuple[str, str] | None = None,
+    recording: bool | None = None,
 ) -> tuple[Plan | None, str]:
     """The fast lines for `text`: one command, a window by name, a follow-up
     about `last`, or several commands in one sentence. (None, why): the
     planner. `people` and `draft`: whom the person writes to, and the message
-    opened a moment ago without a receiver (fast/mail.py)."""
+    opened a moment ago without a receiver (fast/mail.py). `recording`: what
+    the client said about its screen recording (None: it never said)."""
     try:
         if resolve_platform(platform) != "windows":
             return None, "not Windows"
@@ -97,7 +99,12 @@ def plan(
     if phrases is not None and phrases.blocked(key_of(text)):
         return None, "the user corrected this phrase before"
     find = lambda t: match(t, platform="windows", phrases=phrases, front_app=front_app)  # noqa: E731
-    return _plan.plan(text, find, last, people, draft)
+    found, why = _plan.plan(text, find, last, people, draft)
+    if found is None and recording is True and files.ends_recording(clean(text).folded):
+        # The device's state decides, not the wording: a recording runs, and
+        # these words can only mean its end.
+        return Plan(("window record_stop",), "إيقاف تسجيل الشاشة", id="record_stop", key=key_of(text)), "ok"
+    return found, why
 
 
 def attempt(text: str, *, platform: str | None, phrases: Phrases | None = None) -> Plan | None:

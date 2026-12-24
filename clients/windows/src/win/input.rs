@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use windolive_client_core::backend::Input;
 use windolive_client_core::plan::{Held, PlannedEvent};
 use windolive_client_core::privacy::TargetBinding;
-use windolive_client_core::protocol::Mode;
+use windolive_client_core::protocol::{Device, Mode};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -426,6 +426,12 @@ impl Input for WinInput {
 
     fn open(&mut self, target: &str) -> Result<&'static str, String> {
         super::launch::open(target)
+    }
+
+    fn device(&self) -> Option<Device> {
+        Some(Device {
+            recording: Some(super::film::on()),
+        })
     }
 
     fn may_point(&mut self, may: bool) {

@@ -1,0 +1,110 @@
+"""One record per request, owned by the code.
+
+What the user asked for in their own words, every line that was tried for it
+and what the PC answered, what is still owed, and how it ended. The planner
+model, the voice model and the pages read it; none of them decides what it
+says. A request keeps one record through every brain that works on it (the
+direct command, a second try, the planner that takes over).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ..commands import Command
+
+OK = "ok"  # the client ran it and reported no error
+FAILED = "failed"  # the client refused it or could not do it
+DENIED = "denied"  # the safety gate or the user said no
+REFUSED = "refused"  # the code did not send it: not what was asked, or a repeat
+SKIPPED = "skipped"  # never sent: a stop, an interrupt or an earlier refusal
+
+KEPT = 32  # records a session keeps, newest last
+
+
+@dataclass(frozen=True)
+class Step:
+    cmd: Command
+    state: str
+    why: str = ""  # the client's error, the gate's reason, or why the code refused it
+    proof: str = ""  # brain.loop SEEN, UNSEEN, DIFFERS or NOT_COPIED, for a line that ran
+    by: int = 0  # which brain of the request ran it
+
+    @property
+    def action(self) -> str:
+        """`window close "X"` -> "close"; "" for every other verb."""
+        return str(self.cmd.args.get("action") or "") if self.cmd.verb == "window" else ""
+
+    @property
+    def target(self) -> str:
+        """The name the line acts on, as written."""
+        return str(self.cmd.args.get("text") or "")
+
+
+@dataclass
+class Job:
+    id: int = 0  # the task's id; 0 for lines that belong to no task
+    said: str = ""  # the request, in the words it came with
+    steps: list[Step] = field(default_factory=list)
+    # (action, what happened) of a refused step that the request is about.
+    owed: tuple[str, str] | None = None
+    # (verb, name, name, ...): the client asked which one, and the user picks.
+    choices: tuple[str, ...] = ()
+    # The client asked which one and the request names none: the code puts
+    # the question (fast.choices.Choice), never the model.
+    asking: object | None = None
+    just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
+    outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
+    summary: str = ""
+    brains: int = 0  # how many brains have worked on it
+
+    def joined(self) -> int:
+        """A brain starts on this request: its number in the record."""
+        self.brains += 1
+        return self.brains
+
+    def add(self, cmd: Command, state: str, why: str = "", proof: str = "", by: int = 0) -> Step:
+        step = Step(cmd, state, why, proof, by)
+        self.steps.append(step)
+        return step
+
+    def worked(self, by: int | None = None, since: int = 0) -> list[Step]:
+        """The lines that ran, in order: of the whole request or of one
+        brain, from step `since` on."""
+        return [s for s in self.steps[since:] if s.state == OK and by in (None, s.by)]
+
+    def refusals(self, by: int | None = None) -> list[Step]:
+        """The lines the client or the gate turned down."""
+        return [s for s in self.steps if s.state in (FAILED, DENIED) and by in (None, s.by)]
+
+    def last_refusal(self, by: int | None = None) -> Step | None:
+        """The newest line that did not run because the client, the gate or
+        the code's own repeat guard said no."""
+        return next(
+            (s for s in reversed(self.steps) if s.state in (FAILED, DENIED, REFUSED) and by in (None, s.by)), None
+        )
+
+    def done_on(self, action: str) -> list[str]:
+        """The names a `window ACTION "NAME"` line worked on, in order."""
+        return [s.target for s in self.steps if s.state == OK and s.action == action and s.target]
+
+    def end(self, outcome: str, summary: str = "") -> None:
+        self.outcome, self.summary = outcome, summary
+
+
+class Jobs:
+    """The records of a session's latest requests, by task id."""
+
+    def __init__(self) -> None:
+        self._by_id: dict[int, Job] = {}
+
+    def of(self, task_id: int, said: str = "") -> Job:
+        job = self._by_id.get(task_id)
+        if job is None:
+            job = self._by_id[task_id] = Job(task_id, said)
+            while len(self._by_id) > KEPT:
+                self._by_id.pop(next(iter(self._by_id)))
+        return job
+
+    def get(self, task_id: int) -> Job | None:
+        return self._by_id.get(task_id)

@@ -216,6 +216,8 @@ pub(super) fn log(line: &str) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        // The runs before this one stay beside it (`runlog`).
+        crate::runlog::make_room(&path);
         Mutex::new(std::fs::File::create(path).ok())
     });
     if let Ok(mut f) = file.lock()

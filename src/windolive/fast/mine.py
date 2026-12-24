@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 
+from ..app_notes import keep_unread
 from ..audio.utterance import is_stop
 from . import catalog
 from .mail import ADDRESS
@@ -87,6 +88,7 @@ class Mine:
         self._last_to = ""
         self._answers: dict[str, list] = {}  # "what|name" -> [answer, times in a row]
         self._mtime: float | None = None
+        self._unread = False  # the file on disk is one this version could not read
 
     @classmethod
     def in_data_dir(cls, data_dir: str | Path | None) -> Mine:
@@ -100,17 +102,22 @@ class Mine:
             mtime = self.path.stat().st_mtime
         except OSError:
             self._entries, self._mtime, self._last_to, self._answers = [], None, "", {}
+            self._unread = False
             return
         if mtime == self._mtime:
             return
         last_to, answers = "", {}
+        self._unread = False
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            raw = data["entries"] if isinstance(data, dict) and data.get("version") == VERSION else []
+            ours = isinstance(data, dict) and data.get("version") == VERSION
+            self._unread = not ours
+            raw = data["entries"] if ours else []
             last_to = data.get("last_to", "") if raw is not data else ""
             answers = data.get("answers", {}) if raw is not data else {}
         except (OSError, ValueError, KeyError, AttributeError):
             raw = []  # a broken file never stops a command
+            self._unread = True
         self._last_to = last_to if isinstance(last_to, str) and ADDRESS.fullmatch(last_to) else ""
         self._entries = [e for e in (_valid(x) for x in raw if isinstance(x, dict)) if e][:MAX_ENTRIES]
         self._answers = {
@@ -142,6 +149,9 @@ class Mine:
             ),
             encoding="utf-8",
         )
+        if self._unread:
+            keep_unread(self.path)
+            self._unread = False
         os.replace(tmp, self.path)
         try:
             self._mtime = self.path.stat().st_mtime

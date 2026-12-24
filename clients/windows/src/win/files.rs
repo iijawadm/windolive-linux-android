@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
@@ -51,19 +52,50 @@ struct Selected {
     shown: i32,
 }
 
+/// Explorer's "element not found" (HRESULT of ERROR_NOT_FOUND).
+const NOT_FOUND: windows::core::HRESULT = windows::core::HRESULT(0x8007_0490_u32 as i32);
+
+/// How often the selection emptied between its count and its fetch, since
+/// the app started. Read by the Windows end-to-end test that moves a file
+/// and asks again at once, to show that this is what happens there.
+static EMPTIED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn emptied() -> usize {
+    EMPTIED.load(Ordering::Relaxed)
+}
+
+/// `e`, with the question to Explorer that it answered.
+fn at(step: &'static str) -> impl Fn(windows::core::Error) -> windows::core::Error {
+    move |e| windows::core::Error::new(e.code(), format!("{step}: {}", e.message()))
+}
+
 fn selected() -> windows::core::Result<Selected> {
-    let view = shell::front_folder()?;
+    let view = shell::front_folder().map_err(at("the folder's view"))?;
     // SAFETY: a live view; false: nothing selected is not the folder itself.
     let (shown, items) = unsafe {
         // Counted first: with nothing selected, Explorer answers GetSelection
         // with "element not found", which reads like a failure.
-        let any = view.ItemCount(SVGIO_SELECTION)? > 0;
-        (
-            view.ItemCount(SVGIO_ALLVIEW)?,
-            any.then(|| view.GetSelection(false)).transpose()?,
-        )
+        let any = view.ItemCount(SVGIO_SELECTION).map_err(at("the selection's count"))? > 0;
+        let items = match any.then(|| view.GetSelection(false)).transpose() {
+            Ok(items) => items,
+            // The count and the selection are two questions: a file moved
+            // away a moment ago can leave the selection between them
+            // (Windows CI, right after a move). Counted again, and only an
+            // empty selection is taken as empty; anything else stays an error.
+            Err(e) if e.code() == NOT_FOUND && view.ItemCount(SVGIO_SELECTION)? == 0 => {
+                EMPTIED.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            Err(e) => return Err(at("the selection")(e)),
+        };
+        (view.ItemCount(SVGIO_ALLVIEW).map_err(at("the folder's count"))?, items)
     };
-    let paths = items.as_ref().map(paths).transpose()?.unwrap_or_default();
+    let paths = items
+        .as_ref()
+        .map(paths)
+        .transpose()
+        .map_err(at("the selected files' paths"))?
+        .unwrap_or_default();
     Ok(Selected { items, paths, shown })
 }
 

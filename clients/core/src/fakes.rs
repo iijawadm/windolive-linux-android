@@ -10,7 +10,7 @@ use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::marks::Mark;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, Device, DisplayInfo, Mode};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -126,6 +126,9 @@ pub struct FakeInput {
     pub may_point: Rc<RefCell<bool>>,
     /// The marks on the screen now.
     pub shown: Rc<RefCell<Vec<Mark>>>,
+    /// Whether the fake's screen recording runs; None: a backend that
+    /// cannot tell, like every backend before `CommandResult.device`.
+    pub recording: Rc<RefCell<Option<bool>>>,
 }
 
 impl Input for FakeInput {
@@ -148,7 +151,17 @@ impl Input for FakeInput {
     }
     fn window(&mut self, action: &str, name: &str) -> Result<&'static str, String> {
         self.opened.borrow_mut().push(format!("window {action} {name}"));
+        let mut recording = self.recording.borrow_mut();
+        match (action, *recording) {
+            ("record_start", Some(false)) => *recording = Some(true),
+            ("record_stop", Some(true)) => *recording = Some(false),
+            ("record_stop", Some(false)) => return Err("record_not_running".into()),
+            _ => {}
+        }
         Ok("window")
+    }
+    fn device(&self) -> Option<Device> {
+        self.recording.borrow().map(|on| Device { recording: Some(on) })
     }
     fn post(
         &mut self,
@@ -227,6 +240,7 @@ pub struct FakeHandles {
     pub open: Rc<RefCell<Vec<(String, String, bool)>>>,
     pub shown: Rc<RefCell<Vec<Mark>>>,
     pub may_point: Rc<RefCell<bool>>,
+    pub recording: Rc<RefCell<Option<bool>>>,
     pub opened: Rc<RefCell<Vec<String>>>,
 }
 
@@ -261,6 +275,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         opened: input.opened.clone(),
         shown: input.shown.clone(),
         may_point: input.may_point.clone(),
+        recording: input.recording.clone(),
     };
     (
         Backends {

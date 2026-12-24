@@ -139,6 +139,33 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# Shortcuts that are switches: a second press undoes the first, and a
+# screenshot does not always show which way one stands. Each has a `window`
+# line that reads the state first. One table for both ends: the app's prompt
+# names them up front (`_WIN_SWITCH_LINE`), and a press that still comes is
+# refused with the same words (server/dispatch.py). 0.9.11: the prompt said
+# "press win+d shows the desktop" while the dispatcher refused that press, and
+# a weak model pressed it three times.
+SWITCH_KEYS = {
+    frozenset({"cmd", "d"}): (
+        "win+d",
+        "it is a switch: a second press brings every window back. Write window desktop to show the "
+        "desktop (asking twice changes nothing), or window restore_all to bring the windows back",
+    ),
+    frozenset({"cmd", "option", "r"}): (
+        "win+alt+r",
+        "it is a switch: a second press stops the recording. Write window record_start to begin, or "
+        "window record_stop to end; both check what Windows does",
+    ),
+}
+_WIN_D_CLAUSE = (
+    "except press win+d, which shows the desktop (use it to show or reach the desktop instead of clicking the "
+    "screen corner), and press win+printscreen"
+)
+_WIN_SWITCH_LINE = "- These shortcuts are never pressed, and such a press is refused: " + "; ".join(
+    f"{keys}: {why}" for keys, why in SWITCH_KEYS.values()
+)
+
 # The Windows app opens apps, folders and links itself (clients/windows/src/launch.rs).
 _WIN_START_LINE = (
     "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
@@ -358,6 +385,10 @@ def system_prompt(
         prompt = prompt.replace(_WIN_START_LINE, _WIN_OPEN_LINES).replace(
             "wait MS ", WIN_OPEN_COMMAND_LINE + "wait MS ", 1
         )
+        # With the app, the desktop has its own checked line: the prompt no
+        # longer asks for the press that the dispatcher refuses.
+        prompt = prompt.replace(_WIN_D_CLAUSE, "except press win+printscreen")
+        prompt = prompt.replace(_WIN_OPEN_LINES, _WIN_OPEN_LINES + "\n" + _WIN_SWITCH_LINE)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

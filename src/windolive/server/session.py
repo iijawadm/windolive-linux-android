@@ -44,8 +44,9 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore, FrontElements
 from ..fast import speak
 from ..types import Frame
-from .fast_session import FastRun, FastSession, arabic
+from .fast_session import RESUMES, FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .job import Jobs
 from . import routines
 from .queue_session import QueueSession
 
@@ -416,6 +417,10 @@ class Session(QueueSession, FastSession):
         self.unseen: set[int] = set()  # done, and nobody looked at the result (RunResult.unseen)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        # Whether the client's own screen recording runs, as its last command
+        # result said (protocol: CommandResult.device). None: it never said.
+        # The only source: no sentence and no model's memory sets this.
+        self.recording: bool | None = None
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -531,6 +536,9 @@ class Session(QueueSession, FastSession):
         self.live_restarts: list[float] = []
         self.not_done: dict[int, list[str]] = {}  # a job's steps that were refused, in plain words
         self.fast_choice = None  # a question about real choices, waiting for its answer
+        self.answered = ("", "")  # (request, Windolive's question) the newest request may answer
+        self.resumes: dict[int, str] = {}  # task id -> the request its job goes on with (an answer mid-job)
+        self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
@@ -641,6 +649,13 @@ class Session(QueueSession, FastSession):
                 limit.reschedule(end + waited)
             if brain is not None:
                 brain.waited_s += waited
+
+    def note_device(self, device) -> None:
+        """Keep what a command result says the device is doing."""
+        on = device.get("recording") if isinstance(device, dict) else None
+        if isinstance(on, bool) and on is not self.recording:
+            log(f"screen recording is {'on' if on else 'off'} (the client said so)")
+            self.recording = on
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -1083,6 +1098,7 @@ class Session(QueueSession, FastSession):
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
+                    self.note_device(r.get("device") if isinstance(r, dict) else None)
                     # A result without a command id answers nothing this
                     # session sent: skip it, keep the others (public #1226).
                     current = getattr(self, "cmd_id", None)
@@ -1326,6 +1342,7 @@ class Session(QueueSession, FastSession):
         if planning and not guide and (hint := self.question_hint()):
             b.hints.append(hint)
             b.private_hints.append(hint)
+            b.answers = self.answered
         if planning and not guide and (earlier := self.history):
             hint = history_hint(earlier)
             b.hints.append(hint)
@@ -1532,12 +1549,14 @@ class Session(QueueSession, FastSession):
 
     async def plan(self, b, t, routine=None):
         candidate = None
+        code_asked = False
         try:
             await self.publish_tasks()
             await self.label("Thinking")
             async with self.limited(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
+                b.job = self.jobs.of(t.id, t.title)
                 try:
                     if routine is None:
                         if extra := self.task_context.get(t.id, ""):
@@ -1547,19 +1566,23 @@ class Session(QueueSession, FastSession):
                             # made every single step ask (0.9.6).
                             b.hints.append(extra)
                             b.private_hints.append(extra)
-                        if self.fast_windows() and self.has_picture() and fast.sends_picture(t.title):
+                        # An answer in the middle of a job: the job goes on
+                        # in the words it was asked in (fast_session).
+                        request = self.resumes.pop(t.id, None) or t.title
+                        if self.fast_windows() and self.has_picture() and fast.sends_picture(request):
                             b.hints.append(
                                 "The screenshot was taken already and is on the clipboard. Do not take another. Open the "
                                 "app it goes to by name, press its message box, press ctrl+v, and look: the picture has "
                                 "to show in the box. Only then send it, once. Never say it is attached before you see it."
                             )
-                        if self.fast_windows() and (several := fast.jobs(t.title)):
+                        if self.fast_windows() and (several := fast.jobs(request)):
                             listed = "; ".join(f"{i}) {job}" for i, job in enumerate(several, 1))
                             b.hints.append(
                                 f"The task has {len(several)} parts: {listed}. Do each one exactly once, in this "
                                 "order. When one is done go to the next, and write done only after the last."
                             )
-                        result = await b.run(t.title)
+                        result = await b.run(request)
+                        b, result, code_asked = await self.settle_choice(b, t, result)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
@@ -1567,11 +1590,13 @@ class Session(QueueSession, FastSession):
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
+                            b.job = self.jobs.of(t.id, t.title)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            b.job.end(result.status, result.summary or "")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1600,7 +1625,7 @@ class Session(QueueSession, FastSession):
                 self.unseen.add(t.id)
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
-                if result.status == "asked":
+                if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
                     self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
                 if getattr(b, "recording", None) is not None:
@@ -1623,20 +1648,24 @@ class Session(QueueSession, FastSession):
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
+            self.jobs.of(t.id, t.title).end("timeout")
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            self.jobs.of(t.id, t.title).end("stopped")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
+            self.jobs.of(t.id, t.title).end("refused", acting_code(exc))
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             log(f"task {t.id} refused: {acting_code(exc)}")
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
+            self.jobs.of(t.id, t.title).end("error", error_text(exc)[:300])
             await self.task_crashed(t, exc)
         self.fast_learn.pop(t.id, None)
         self.tasks.done(t.id)
@@ -1818,6 +1847,9 @@ class Session(QueueSession, FastSession):
             async with self.limited(limit):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                # An answer belongs to the request it answers: the record
+                # keeps those words, not the two words of the answer.
+                b.job = self.jobs.of(t.id, (run.plan.request if run is not None else "") or t.title)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1847,6 +1879,10 @@ class Session(QueueSession, FastSession):
                     if other == "planner":
                         takeover = why
                     ran = ran or other == "ran"
+                if run is not None and run.plan.resume and ran and other is None and self.planner_ready():
+                    # The answer ran, and the request it belongs to has more
+                    # in it: the planner goes on with that request.
+                    other, takeover = "planner", RESUMES
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
                 # ignores the event): it is done only when the screen shows it.
@@ -1925,6 +1961,10 @@ class Session(QueueSession, FastSession):
             status = "error"
             await self.task_crashed(t, exc)
         finally:
+            # "planner": the direct command gave the request to the planner,
+            # which writes how it ended.
+            if status != "planner":
+                self.jobs.of(t.id, t.title).end(status)
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         if takeover is not None:

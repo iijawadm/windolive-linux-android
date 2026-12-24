@@ -38,6 +38,7 @@ pub mod mine;
 pub mod missed;
 pub mod names;
 pub mod paint;
+pub mod runlog;
 pub mod stop;
 pub mod teach;
 pub mod uia;

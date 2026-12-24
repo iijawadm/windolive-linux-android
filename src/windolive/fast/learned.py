@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from ..app_notes import _while_shared
+from ..app_notes import _while_shared, keep_unread
 from ..commands import Rejected, parse_line
 from ..open_links import link_error
 
@@ -175,6 +175,7 @@ class Phrases:
         self._taught: dict[str, dict] = {}
         self._prefs: dict[str, str] = {}
         self._mtime: float | None = None
+        self._unread = False  # the file on disk is one this version could not read
 
     @classmethod
     def in_data_dir(cls, data_dir: str | Path | None) -> Phrases:
@@ -202,8 +203,11 @@ class Phrases:
         prefs: dict[str, str] = {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+            # Broken, or from a later Windolive: kept before it is written over.
+            self._unread = not isinstance(raw, dict) or _num(raw.get("version")) > VERSION
         except (OSError, ValueError):
             raw = {}
+            self._unread = True
         if isinstance(raw, dict) and _num(raw.get("version")) < VERSION:
             old = ("learned", "blocked") if _num(raw.get("version")) < 2 else ("blocked",)
             raw = {k: v for k, v in raw.items() if k not in old}
@@ -464,6 +468,9 @@ class Phrases:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(data, fh, ensure_ascii=False, indent=1)
+                if self._unread:
+                    keep_unread(self.path)
+                    self._unread = False
                 _while_shared(lambda: os.replace(tmp, self.path))
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)

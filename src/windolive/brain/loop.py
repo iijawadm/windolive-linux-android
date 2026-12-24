@@ -591,6 +591,8 @@ class Brain:
         # Lines that ran and whose result nothing checked (`proof`): the
         # answer never says "done" over one of these without a look.
         self.unproven: list[tuple[Command, str]] = []
+        # (line, the executor's answer, its proof) of the last line that was sent.
+        self.last_result: tuple | None = None
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1648,6 +1650,7 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         how = proof(cmd, res) if res.error is None and not self.cfg.dry_run else SEEN
+        self.last_result = (cmd, res, how)
         if how == SEEN and cmd.verb == "type" and res.error is None:
             # The text was read where the keys before it were to bring the
             # keyboard: they did.
@@ -2515,6 +2518,11 @@ class Brain:
         since: then done is not true, whatever the model says."""
         return None
 
+    def _asks(self) -> str | None:
+        """The question the code itself puts to the user now (the client
+        asked which one): the run ends on it, and no model words it."""
+        return None
+
     def _finished_by(self) -> str | None:
         """What was done, when the lines of this turn did the whole task and
         the client checked the result itself: no model has to look again."""
@@ -2731,6 +2739,11 @@ class Brain:
                 break
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if (question := self._asks()) is not None:
+                self._done_summary = None
+                result.status, result.summary = "asked", question
+                self._log("asked", turn=turn, said=question, by="code")
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.

@@ -133,6 +133,7 @@ fn client_payloads_fit_the_spec() {
             at: 1.0,
             error: Some("stale_target".into()),
             observed: Some(json!({})),
+            device: Some(Device { recording: Some(true) }),
         },
     );
     keys_fit(

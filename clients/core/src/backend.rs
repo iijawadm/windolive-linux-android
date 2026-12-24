@@ -4,7 +4,7 @@
 use crate::marks::Mark;
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, Device, DisplayInfo, Mode};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -110,6 +110,11 @@ pub trait Input {
     /// window in front. Returns the `observed.via` value.
     fn window(&mut self, _action: &str, _name: &str) -> Result<&'static str, String> {
         Err("bad_command: this client cannot change windows yet".into())
+    }
+    /// What the device is doing now, for `CommandResult.device`; None when
+    /// this backend cannot tell.
+    fn device(&self) -> Option<Device> {
+        None
     }
     /// Whether `open` and `window` may move the pointer to show the person
     /// where it happens: only when the agent has the screen (Drive mode).

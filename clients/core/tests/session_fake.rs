@@ -916,6 +916,45 @@ fn window_lines_change_windows_only_with_real_control() {
     assert!(h.opened.borrow().is_empty() && h.posted.borrow().is_empty());
 }
 
+/// Every result carries what the device is doing after the line, worked or
+/// not: the brain knows a recording runs without anyone telling it.
+#[test]
+fn every_result_says_whether_the_screen_is_being_recorded() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    let line = |id: &str, line: &str| json!([{"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"}]);
+    // A backend that cannot tell says nothing: the state is unknown.
+    let r = command(&mut brain, &mut c, line("c0", "window front \"Notepad\""));
+    assert!(r[0].get("device").is_none(), "{}", r[0]);
+    *h.recording.borrow_mut() = Some(false);
+    let r = command(&mut brain, &mut c, line("c1", "window front \"Notepad\""));
+    assert_eq!(r[0]["device"], json!({"recording": false}));
+    let r = command(&mut brain, &mut c, line("c2", "window record_start"));
+    assert_eq!(
+        (&r[0]["ok"], &r[0]["device"]),
+        (&json!(true), &json!({"recording": true}))
+    );
+    // A line about something else, and one that fails, still say it.
+    let r = command(&mut brain, &mut c, line("c3", "window front \"Notepad\""));
+    assert_eq!(r[0]["device"], json!({"recording": true}));
+    let r = command(&mut brain, &mut c, line("c4", "click 1"));
+    assert_eq!(
+        (&r[0]["ok"], &r[0]["device"]),
+        (&json!(false), &json!({"recording": true})),
+        "{}",
+        r[0]
+    );
+    let r = command(&mut brain, &mut c, line("c5", "window record_stop"));
+    assert_eq!(r[0]["device"], json!({"recording": false}));
+    let r = command(&mut brain, &mut c, line("c6", "window record_stop"));
+    assert_eq!(
+        (&r[0]["ok"], &r[0]["device"]),
+        (&json!(false), &json!({"recording": false})),
+        "{}",
+        r[0]
+    );
+}
+
 /// The pointer shows the person where things happen only while it is the
 /// agent's: with a target app, or in Background mode, it stays theirs.
 #[test]

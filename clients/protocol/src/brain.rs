@@ -107,6 +107,8 @@ pub struct CommandResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<crate::Device>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

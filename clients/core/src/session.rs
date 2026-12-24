@@ -549,13 +549,14 @@ impl<T: Transport> Client<T> {
                         // Already received: it ran, or runs, once. A second
                         // click or a second line of text would be a real one.
                         self.log.push(format!("duplicate command {} refused", w.cmd_id));
-                        let at = self.now();
+                        let (at, device) = (self.now(), self.b.input.device());
                         self.finished.push(CommandResult {
                             cmd_id: w.cmd_id.clone(),
                             ok: false,
                             at,
                             error: Some("bad_command: this cmd_id was already received; it never runs twice".into()),
                             observed: None,
+                            device,
                         });
                     }
                 }
@@ -654,13 +655,14 @@ impl<T: Transport> Client<T> {
                 let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
                 self.wake = None;
                 let released = self.release_input();
-                let at = self.now();
+                let (at, device) = (self.now(), self.b.input.device());
                 self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
                     cmd_id: id.clone(),
                     ok: false,
                     at,
                     error: Some(STOPPED_ERROR.into()),
                     observed: None,
+                    device,
                 }));
                 let mut cut = std::mem::take(&mut self.cut);
                 cut.extend(cmd_ids);
@@ -719,7 +721,8 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
-        let at = self.now();
+        // Read after the line ran: a recording it started or ended shows.
+        let (at, device) = (self.now(), self.b.input.device());
         match outcome {
             Ok(observed) => CommandResult {
                 cmd_id: c.cmd_id.clone(),
@@ -727,6 +730,7 @@ impl<T: Transport> Client<T> {
                 at,
                 error: None,
                 observed: Some(observed),
+                device,
             },
             Err(error) => CommandResult {
                 cmd_id: c.cmd_id.clone(),
@@ -734,6 +738,7 @@ impl<T: Transport> Client<T> {
                 at,
                 error: Some(error),
                 observed: None,
+                device,
             },
         }
     }
@@ -1206,13 +1211,14 @@ impl<T: Transport> Client<T> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
-        let at = self.now();
+        let (at, device) = (self.now(), self.b.input.device());
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
             cmd_id: id.clone(),
             ok: false,
             at,
             error: Some("bad_command: interrupted by the user".into()),
             observed: None,
+            device,
         }));
         let nack = InputNack {
             scope,

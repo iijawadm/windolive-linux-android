@@ -674,6 +674,60 @@ fn the_selected_file_is_moved_and_never_replaces_another() {
     let _ = std::fs::remove_dir_all(&from);
 }
 
+/// A file is moved and the same is asked again at once, many times: each
+/// time the answer is "nothing is selected", never "the folder could not be
+/// read". Windows CI once got the second, from an Explorer that was still
+/// taking the moved file out of its list. The count printed at the end says
+/// how often the selection emptied between its count and its fetch here.
+#[test]
+fn asking_again_right_after_a_move_is_answered_every_time() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let from = home.join(format!("windolive-again-{id}"));
+    std::fs::create_dir_all(&from).unwrap();
+    let documents = home.join("Documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let before = win::files::emptied();
+    let mut wrong = Vec::new();
+    for round in 0..25 {
+        let name = format!("a{id}-{round}.txt");
+        let file = from.join(&name);
+        std::fs::write(&file, "x").unwrap();
+        assert!(win::shell::reveal(&file));
+        let start = Instant::now();
+        // The folder's window opens first, its selection comes a moment later.
+        loop {
+            match b.input.window("move_files", "Documents") {
+                Ok(via) => break assert_eq!(via, "files-move"),
+                Err(e) if e.starts_with("files_") && start.elapsed() < Duration::from_secs(30) => {
+                    std::thread::sleep(Duration::from_millis(200))
+                }
+                Err(e) => panic!("round {round}: {e}: {:?}", win::window::list()),
+            }
+        }
+        let e = b.input.window("move_files", "Documents").unwrap_err();
+        if !e.starts_with("files_none") {
+            wrong.push(format!("round {round}: {e}"));
+        }
+        let _ = std::fs::remove_file(documents.join(&name));
+        // A new window each round, as the person's is: a file written into
+        // a folder that is already open was not listed there for 30 s here.
+        let _ = b.input.window("close", from.file_name().unwrap().to_str().unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!(
+        "the selection emptied between count and fetch {} times in 25 rounds",
+        win::files::emptied() - before
+    );
+    let _ = std::fs::remove_dir_all(&from);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// "Delete the folder X": that one by its name, to the Recycle Bin, and it is
 /// gone from the desktop; what is selected or beside it is never touched
 /// (0.9.12: a Delete key on whatever was selected, and "deleted" said of a
@@ -831,18 +885,33 @@ fn the_screen_is_recorded_and_the_video_is_there() {
     }
     win::init().unwrap();
     let mut b = win::backends(None, false).unwrap();
+    // What every command result carries (CommandResult.device): the state
+    // the brain goes by comes from the recorder, at each moment.
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(false));
     let e = b.input.window("record_stop", "").unwrap_err();
     assert!(e.starts_with("recording_none"), "{e}");
+    assert_eq!(
+        b.input.device().and_then(|d| d.recording),
+        Some(false),
+        "a refused stop changes nothing"
+    );
     let start = Instant::now();
     assert_eq!(b.input.window("record_start", "").unwrap(), "record-start");
     eprintln!("record_start: {} ms", start.elapsed().as_millis());
     assert!(win::film::on());
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(true));
     assert_eq!(b.input.window("record_start", "").unwrap(), "record-already");
+    assert_eq!(
+        b.input.device().and_then(|d| d.recording),
+        Some(true),
+        "a second start leaves it running"
+    );
     std::thread::sleep(Duration::from_secs(2));
     let start = Instant::now();
     assert_eq!(b.input.window("record_stop", "").unwrap(), "record-stop");
     eprintln!("record_stop: {} ms", start.elapsed().as_millis());
     assert!(!win::film::on());
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(false));
     let video = win::record::last().unwrap();
     let data = std::fs::read(&video).unwrap();
     eprintln!("{} bytes in {}", data.len(), video.display());

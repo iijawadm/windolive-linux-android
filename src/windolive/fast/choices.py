@@ -37,6 +37,9 @@ class Choice:
     browser: str = ""  # profile: the browser the client named
     text: str = ""  # the request that led here
     t: float = 0.0
+    # Asked in the middle of a model's job: `rest` is not known, so after the
+    # answer ran the request itself says whether anything is left.
+    open_ended: bool = False
 
 
 def parse(error: str, line: str, rest=(), text: str = "", t: float = 0.0) -> Choice | None:
