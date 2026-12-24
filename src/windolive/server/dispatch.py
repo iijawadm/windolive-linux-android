@@ -12,7 +12,7 @@ from contextlib import suppress
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import DIFFERS, SAVES, SEEN, STOPPED_BEFORE_SEND, UNSEEN, Brain
 from ..brain.prompt import SWITCH_KEYS
 from ..clock import ActionTiming
 from ..commands import (
@@ -34,7 +34,8 @@ from ..elements import _clean_text
 from ..fast import buttons, choices, files, mail, named, speak
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
-from ..fast.plan import closes_as_said, finishes, longer_name, named_browser
+from ..fast.plan import closes_as_said, finishes, jobs, longer_name, named_browser
+from ..fast.speak import REPEATED
 from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
 from ..picture import Picture
@@ -44,6 +45,7 @@ from ..safety import plain
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, presses_return, window_closes
 from ..tasks.routines import Recording
 from .job import DENIED, FAILED, OK, REFUSED, SKIPPED, Job
+from .queue_session import log
 
 
 def target(cmd, frame):
@@ -430,8 +432,15 @@ class WireSink(Executor):
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("via") == "open-starting":
             result.opened_starting = True
-        if cmd.verb == "type" and isinstance(observed, dict) and observed.get("typed") in ("seen", "differs", "unread"):
+        if (
+            cmd.verb in ("type", "el_type")
+            and isinstance(observed, dict)
+            and observed.get("typed") in ("seen", "differs", "unread")
+        ):
             result.typed = observed["typed"]
+            # How the text came out, never the text: without it a half-written
+            # line could not be explained from the log (0.9.17).
+            log(f"typed text ({len(cmd.args['text'])} characters) read back: {result.typed}")
         if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
             result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -546,6 +555,10 @@ NOT_POSTED_ERRORS = (
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
+# Words that ask for the same text more than once.
+TWICE = frozenset(
+    fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
+)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -879,6 +892,10 @@ class SessionBrain(Brain):
     def _owes(self):
         return self.job.owed[1] if self.job.owed is not None and self.on_windows() else None
 
+    def _shown_done(self):
+        """From the request's record, never from what the model says."""
+        return self.job.shown_done(parts=len(jobs(self.task)), saves=bool(SAVES.search(self.task)))
+
     def _says_which(self, choice) -> bool:
         """Does the request name exactly one of the choices, whole?"""
         said = set(clean(self.task).folded)
@@ -925,13 +942,22 @@ class SessionBrain(Brain):
             return False
         self._again += 1
         self._skip(cmd, timing, assessment, "it already ran and worked")
-        self.feedback.append(
-            f"{cmd.raw} already ran and worked, so it was not run again. Go on with the next part of the task, "
-            "or write done if nothing is left."
-        )
+        ran = self.job.worked()[-1]
+        if ran.cmd.raw == cmd.raw and ran.proof == UNSEEN and "://" not in cmd.raw:
+            # 0.9.17: Word was still starting behind Notepad, and the model
+            # opened it five times more.
+            self.feedback.append(
+                f"{cmd.raw} already ran: it is still starting, or its window is behind another one. It was not opened "
+                f"again. Write window front {quote(cmd.args['text'])} to bring it forward, or wait 2000 and look."
+            )
+        else:
+            self.feedback.append(
+                f"{cmd.raw} already ran and worked, so it was not run again. Go on with the next part of the task, "
+                "or write done if nothing is left."
+            )
         if self._again > MAX_AGAIN:
-            self.refused = (cmd, "", "")
-            self.killswitch.trigger("the same step over and over")
+            self.refused = (cmd, "", REPEATED)
+            self.killswitch.trigger(REPEATED)
         return True
 
     def _heard_address(self, text: str) -> str | None:
@@ -960,7 +986,10 @@ class SessionBrain(Brain):
            A new request has a new record, so asking again is never stopped.
         2. A delete goes only to a name the user said (or that Windolive
            put before them in its question): never to one the model chose.
+        3. A text that was written is not written a second time beside itself.
         """
+        if cmd.verb in ("type", "el_type"):
+            return self._written_already(cmd)
         if cmd.verb != "window":
             return None
         action, text = cmd.args.get("action"), str(cmd.args.get("text") or "")
@@ -982,6 +1011,32 @@ class SessionBrain(Brain):
                     "to one you picked. If what they mean has another name on this PC, ask them with say, naming "
                     "it, and write nothing else"
                 )
+        return None
+
+    def _written_already(self, cmd) -> str | None:
+        """0.9.17: asked to look at what it had written, a weak model wrote
+        all of it again, twice in one evening. A few words may well go into
+        two boxes, and text that came out wrong or was selected or cleared
+        first is written anew."""
+        text = " ".join(cmd.args["text"].split())
+        if len(text.split()) < 3 or set(clean(self.task).folded) & TWICE:
+            return None
+        for step in reversed(self.job.worked()):
+            line = step.cmd
+            if line.verb in ("type", "el_type") and " ".join(line.args["text"].split()) == text:
+                if step.proof == DIFFERS:
+                    return None
+                return (
+                    "exactly this text was written already in this request"
+                    + (" and read back" if step.proof == SEEN else "")
+                    + ", and a second time puts it there twice. Look at the screenshot: it is there: go on, or write "
+                    "done. It is wrong: press ctrl+a and type the right text in the same reply"
+                )
+            if line.verb == "open" or line.verb == "window" and step.action != "front":
+                return None  # another place since
+            if line.verb == "press" and (keys := set(line.args["keys"])):
+                if keys == {"control", "a"} or keys & {"delete", "forwarddelete"} or keys == {"control", "z"}:
+                    return None
         return None
 
     def _better_way(self, cmd) -> str | None:
@@ -1135,8 +1190,8 @@ class SessionBrain(Brain):
         self.interrupt("command rejected")
         self._again += 1
         if self._again > MAX_AGAIN:
-            self.refused = (cmd, "", "")
-            self.killswitch.trigger("the same step over and over")
+            self.refused = (cmd, "", REPEATED)
+            self.killswitch.trigger(REPEATED)
         return True
 
     def _skip(self, cmd, timing, assessment, why) -> None:

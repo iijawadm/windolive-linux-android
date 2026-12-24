@@ -140,7 +140,7 @@ def proof(cmd: Command, res) -> str:
     checked by the client (a window that came, a level that was read back, a
     file that is there or gone); typed text is, when the client could read it
     afterwards; keys and clicks never are."""
-    if cmd.verb == "type":
+    if cmd.verb in ("type", "el_type"):
         return {"seen": SEEN, "differs": DIFFERS}.get(getattr(res, "typed", None) or "", UNSEEN)
     if cmd.verb == "open":
         return UNSEEN if getattr(res, "opened_starting", False) else SEEN
@@ -1651,10 +1651,13 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         how = proof(cmd, res) if res.error is None and not self.cfg.dry_run else SEEN
         self.last_result = (cmd, res, how)
-        if how == SEEN and cmd.verb == "type" and res.error is None:
+        if how == SEEN and cmd.verb in ("type", "el_type") and res.error is None and not self.cfg.dry_run:
             # The text was read where the keys before it were to bring the
-            # keyboard: they did.
+            # keyboard: they did. Nobody has to look again either: asked to,
+            # a weak model wrote the whole text a second time (0.9.17).
             self.unproven = [(c, h) for c, h in self.unproven if h != UNSEEN]
+            if not self.unproven:
+                self._turn_unseen.clear()
         elif how != SEEN:
             self.unproven.append((cmd, how))
             if how == DIFFERS:
@@ -2528,6 +2531,13 @@ class Brain:
         the client checked the result itself: no model has to look again."""
         return None
 
+    def _shown_done(self) -> bool:
+        """Does anything but the model's word show that the request was done?
+        Asked only when no decider can judge the screen (the offline one has
+        no opinion about it). A brain without a record of the request can only
+        tell what this turn's own lines left open."""
+        return not self._turn_unseen
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2789,12 +2799,8 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                blind = (
-                    self.cfg.verify_done
-                    and not self.cfg.dry_run
-                    and bool(self._turn_unseen)
-                    and getattr(self.decider, "name", "") == "local"
-                )
+                offline = self.cfg.verify_done and not self.cfg.dry_run and getattr(self.decider, "name", "") == "local"
+                blind = offline and bool(self._turn_unseen)
                 if (
                     blind
                     and self._turn_unseen == {"el_press"}
@@ -2806,7 +2812,7 @@ class Brain:
                     # model has to look again (0.9.10: the weaker model used
                     # its extra look to reopen the program it had just closed).
                     self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
-                    blind = False
+                    blind = offline = False
                 if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
@@ -2869,7 +2875,10 @@ class Brain:
                     )
                     break
                 result.status, result.summary = "done", summary
-                result.unseen = blind
+                # The offline decider answers 0.5 to every step_done, which
+                # is no opinion (0.9.17: "saved", with no save line at all).
+                # Then only the record of the request can show that it is done.
+                result.unseen = offline and not self._shown_done()
                 break
             # Let the screen react before the next observation.
             await self._settle()

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..commands import Command
+from ..commands import MUTATING, Command
 
 OK = "ok"  # the client ran it and reported no error
 FAILED = "failed"  # the client refused it or could not do it
@@ -87,6 +87,19 @@ class Job:
     def done_on(self, action: str) -> list[str]:
         """The names a `window ACTION "NAME"` line worked on, in order."""
         return [s.target for s in self.steps if s.state == OK and s.action == action and s.target]
+
+    def shown_done(self, parts: int = 1, saves: bool = False) -> bool:
+        """Does the record itself show that the request was done? `parts`:
+        how many jobs its words hold; `saves`: they ask for a file to be
+        saved. The last thing that was done has to be one the PC checked;
+        keys and clicks are not, and a window brought to the front, a wait or
+        words on the screen show nothing about the request."""
+        did = [s for s in self.worked() if s.cmd.verb in MUTATING - {"copy", "scroll"} and s.action != "front"]
+        if len(did) < max(1, parts) or self.owed is not None:
+            return False
+        if saves and not any(s.action == "save_as" for s in did):
+            return False
+        return did[-1].proof == "seen"  # brain.loop SEEN
 
     def end(self, outcome: str, summary: str = "") -> None:
         self.outcome, self.summary = outcome, summary

@@ -58,6 +58,10 @@ def test_hand_edited_or_broken_file_never_stops_live(tmp_path):
 class _S:
     def __init__(self):
         self.said = []
+        self.proven = True
+
+    def live_worked(self):
+        return self.proven
 
     async def emit(self, kind, **kw):
         self.said.append((kind, kw))
@@ -99,8 +103,20 @@ def test_cli(tmp_path, monkeypatch, capsys):
     assert main(["memory", "learn", "bad"]) == 2
 
 
+def test_auto_learn_keeps_nothing_that_is_not_known_to_have_worked(tmp_path):
+    a = LiveAgent.__new__(LiveAgent)
+    a.s = _S()
+    a.s.proven = False
+    a.memory = Memory.in_data_dir(tmp_path)
+    a.request, a.worked = "ابحث عن قهوة", ['open "https://www.youtube.com"', "press enter"]
+    asyncio.run(a._auto_learn())
+    assert a.memory.load()["ways"] == []
+    assert a.worked == [] and a.request == ""
+
+
 def test_auto_learn_saves_each_request_without_being_asked(tmp_path):
     a = LiveAgent.__new__(LiveAgent)
+    a.s = _S()
     a.memory = Memory.in_data_dir(tmp_path)
     a.request = "ابحث في يوتيوب عن قهوة"
     a.worked = ['open "https://www.youtube.com"', 'open "https://www.youtube.com"', 'type "قهوة"', "press enter"]

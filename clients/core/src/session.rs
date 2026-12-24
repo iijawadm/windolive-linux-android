@@ -1170,20 +1170,46 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
+        let mut typed = None;
         let via = match (self.b.ax.act(target, &current, &action), action) {
             (Err(e), AxAction::Insert(text)) if e == TYPE_KEYS && self.cfg.mode == Mode::Drive => {
-                let events = plan::plan(&Line::Type { text }, &m)?;
+                let before = self.b.input.focused_text();
+                let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
                 match self.b.input.post(&events, self.cfg.mode, self.binding()) {
-                    Ok(via) => via,
+                    Ok(via) => {
+                        typed = Some(self.typed(before.as_deref(), &text));
+                        via
+                    }
                     Err(e) => {
                         self.release_input();
                         return Err(e);
                     }
                 }
             }
+            (done, AxAction::Insert(text)) => {
+                let via = done?;
+                // The text went into the control itself, wherever the keyboard
+                // is: the control is read again.
+                let kept = self.b.ax.tree(target, m.region, m.frame).ok().and_then(|tree| {
+                    let (now, _) = privacy::element_table(&tree, target, m.frame);
+                    let own = now.iter().find(|e| same(e)).cloned();
+                    own.or_else(|| privacy::moved(&now, &el)).and_then(|e| e.value)
+                });
+                // A field may show its text shortened or in its own format, so
+                // other text there is not called wrong.
+                typed = Some(match typed_state(None, kept.as_deref(), &text) {
+                    "seen" => "seen",
+                    _ => "unread",
+                });
+                via
+            }
             (done, _) => done?,
         };
-        Ok(json!({ "via": via, "element": read_back }))
+        let mut observed = json!({ "via": via, "element": read_back });
+        if let Some(typed) = typed {
+            observed["typed"] = json!(typed);
+        }
+        Ok(observed)
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

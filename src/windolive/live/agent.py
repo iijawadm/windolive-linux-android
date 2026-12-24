@@ -629,7 +629,8 @@ class LiveAgent:
     async def _auto_learn(self) -> None:
         """Save the steps that ran for the last request as a way, without
         being asked, so memory fills up as the user works. Two or more
-        distinct steps only; a failure here never stops the session."""
+        distinct steps only, and only when the PC's own answers show that
+        they worked (server/job.py); a failure here never stops the session."""
         steps: list[str] = []
         for line in getattr(self, "worked", []):
             try:
@@ -640,6 +641,9 @@ class LiveAgent:
                 steps.append(line)
         name = getattr(self, "request", "")
         if self.memory is None or not name or len(set(steps)) < 2:
+            return
+        if not self.s.live_worked():
+            self.worked, self.request = [], ""
             return
         try:
             await asyncio.to_thread(self.memory.learn, name, steps)

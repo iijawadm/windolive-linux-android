@@ -102,6 +102,13 @@ impl Accessibility for FakeAccessibility {
         if element.role == "document" && matches!(action, AxAction::Insert(_)) {
             return Err(crate::backend::TYPE_KEYS.into()); // like Word's page
         }
+        if let AxAction::Insert(text) = action
+            && element.role == "field"
+        {
+            for n in self.tree.borrow_mut().iter_mut().filter(|n| n.title == element.title) {
+                n.value = Some(text.clone());
+            }
+        }
         Ok(match action {
             AxAction::Press => "ax-press",
             AxAction::Focus => "ax-focus",
