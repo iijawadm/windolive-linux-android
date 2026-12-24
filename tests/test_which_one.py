@@ -127,3 +127,53 @@ def test_an_answer_given_twice_is_used_in_a_models_job_without_asking(monkeypatc
         decider="local",
     )
     assert seen and "never repeat it" in str(built[-1]) and "Task: افتح التقارير واكتب فيها مرحبا" in str(built[-1])
+
+
+PROFILES = "choose_profile: Google Chrome: سامي (Default) | سامي العمل | Kids"
+
+
+def test_a_search_with_a_profile_is_done_once_the_profile_is_picked(monkeypatch):
+    """0.9.16 on a laptop: the profile was asked, the search opened with the
+    one picked, and the model got one more turn: it opened the same search a
+    second time. "Open the browser and search, with that profile" is one
+    line; after it nothing is left, and no model is asked."""
+    said = "الآن افتح كروم وابحث عن تذكرة طيران من جدة إلى تبوك باستخدام بروفايل كروم الخاص ب سامي"
+    asked = 'open "Chrome profile سامي search تذكرة طيران من جدة إلى تبوك"'
+
+    async def script(pc):
+        assert await pc.ask(said, wait=20) == [asked]
+        assert record(pc).outcome == "asked" and "سامي العمل" in pc.said[-1]
+        picked = 'open "Google Chrome profile سامي (Default) search تذكرة طيران من جدة إلى تبوك"'
+        assert await pc.ask("1", wait=20) == [picked]
+        job = record(pc)
+        assert job.said == said and job.outcome == "done" and [s.state for s in job.steps][-1] == OK
+
+    built = play(
+        monkeypatch,
+        script,
+        {asked: PROFILES},
+        planner=[asked + "\n", asked.replace("سامي search", "سامي (Default) search") + '\ndone "searched"\n'],
+        decider="local",
+    )
+    assert len(built) == 1, "one model turn in all: none after the answer"
+
+
+def test_a_search_with_a_job_on_its_results_goes_on_after_the_profile(monkeypatch):
+    """The other side: when the request has more than the search, the model
+    goes on with what is left."""
+    said = "ابحث عن أرخص رحلة من جدة إلى تبوك باستخدام بروفايل سامي واكتبها في المفكرة"
+    asked = 'open "Chrome profile سامي search أرخص رحلة من جدة إلى تبوك"'
+
+    async def script(pc):
+        assert await pc.ask(said, wait=20) == [asked]
+        ran = await pc.ask("1", wait=20)
+        assert ran[0].startswith('open "Google Chrome profile سامي (Default) search') and 'open "Notepad"' in ran, ran
+
+    built = play(
+        monkeypatch,
+        script,
+        {asked: PROFILES},
+        planner=[asked + "\n", 'open "Notepad"\ndone "written"\n'],
+        decider="local",
+    )
+    assert len(built) == 2

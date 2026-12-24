@@ -82,6 +82,14 @@ pub fn last() -> Option<PathBuf> {
     newest(&places())
 }
 
+/// The folder the last recording is in; with no recording yet, the first
+/// place recordings go to.
+pub fn folder() -> Option<PathBuf> {
+    last()
+        .and_then(|video| video.parent().map(PathBuf::from))
+        .or_else(|| places().into_iter().find(|d| d.is_dir()))
+}
+
 /// Another program than Game Bar writes a recording now.
 fn other() -> bool {
     snipping() || places().iter().any(|d| Some(d) != captures().as_ref() && writing_in(d))

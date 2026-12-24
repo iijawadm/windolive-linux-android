@@ -431,6 +431,7 @@ impl Input for WinInput {
     fn device(&self) -> Option<Device> {
         Some(Device {
             recording: Some(super::film::on()),
+            writing: Some(super::window::writing()),
         })
     }
 

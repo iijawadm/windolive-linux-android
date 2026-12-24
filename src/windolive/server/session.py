@@ -421,6 +421,9 @@ class Session(QueueSession, FastSession):
         # result said (protocol: CommandResult.device). None: it never said.
         # The only source: no sentence and no model's memory sets this.
         self.recording: bool | None = None
+        # Whether a program for writing (Notepad, Word, WordPad) was in front
+        # as the last command ended, by the same report. None: unknown.
+        self.writing: bool | None = None
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -656,6 +659,8 @@ class Session(QueueSession, FastSession):
         if isinstance(on, bool) and on is not self.recording:
             log(f"screen recording is {'on' if on else 'off'} (the client said so)")
             self.recording = on
+        writing = device.get("writing") if isinstance(device, dict) else None
+        self.writing = writing if isinstance(writing, bool) else None
 
     def resolve(self, key, value):
         future = self.pending.get(key)

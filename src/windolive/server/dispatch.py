@@ -752,7 +752,11 @@ class SessionBrain(Brain):
                     # sends nothing. Known only while a browser is in front.
                     bar = self._address == "bar" and keys == {"return"}
                     self.gate.address_line = bar and is_browser(self.frontmost_app())
-                    if bar and self.gate.address_line and assessment is not None:
+                    # Return on the page of a writing program is a new line
+                    # (0.9.16, his choice): the client's last result says
+                    # whether one is in front, and nothing else is trusted.
+                    self.gate.writer_page = "return" in keys and keys <= {"return", "shift"} and s.writing is True
+                    if (bar and self.gate.address_line or self.gate.writer_page) and assessment is not None:
                         assessment.cancel()
                         assessment = plan = None
                     self._address = ""
@@ -786,6 +790,7 @@ class SessionBrain(Brain):
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
             self.gate.address_line = False
+            self.gate.writer_page = False
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client

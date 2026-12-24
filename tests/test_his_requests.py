@@ -69,6 +69,12 @@ DIRECT = [
     # 0.9.13, his own test (invented names).
     ("سوي مجلد فاضي اسمه رحلة", ['open "Desktop new folder رحلة"']),
     ("افتح مفكرة جديدة واكتب مرحبا يا عالم", ['open "Notepad"', "press control+n", 'type "مرحبا يا عالم"']),
+    # 0.9.16: "again" at the end went to the model, which ran it twice.
+    ("أظهر الأيقونات من جديد", ["window show_icons"]),
+    ("اخف الأيقونات مرة ثانية", ["window hide_icons"]),
+    # 0.9.16: the folder of the recordings, not the video.
+    ("افتح المجلد الذي تم حفظ تسجيل الشاشة فيه", ['open "recordings folder"']),
+    ("افتح المجلد الذي يحتوي على تسجيلات الشاشة", ['open "recordings folder"']),
 ]
 
 # Never a direct command: a negation, a question about the screen, a job
@@ -91,6 +97,12 @@ PLANNED = [
     "وريني التبويبات كلها",
     "احذف الملف وفرغ السلة",
     "اكتب ايميل لسامي وقل له كلام حلو من عندك",
+    # 0.9.16: "again" after one word is not that word's command ("start
+    # over" is not the Start menu).
+    "ابدأ من جديد",
+    # 0.9.16: the profile to use is not words to search for, with the browser
+    # named first too.
+    "افتح كروم وابحث عن تذكرة طيران من جدة إلى تبوك باستخدام بروفايل كروم الخاص ب سامي",
 ]
 
 

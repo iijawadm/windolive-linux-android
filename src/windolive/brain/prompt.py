@@ -221,7 +221,8 @@ WIN_OPEN_COMMAND_LINE = (
     'window move_files "Desktop/NAME > Desktop/Trip"; window show_moved shows where they went)\n'
     'window delete_files "Desktop/NAME" (that file or folder, to the Recycle Bin; the user is asked once)\n'
     "window empty_bin          (empty the Recycle Bin; the user is asked once)\n"
-    'window record_start       (record the whole screen; window record_stop ends it; open "last recording" plays it)\n'
+    'window record_start       (record the whole screen; window record_stop ends it; open "last recording" plays it,\n'
+    '                           open "recordings folder" shows the folder it is in)\n'
     "window hide_icons         (hide the desktop icons; window show_icons brings them back)\n"
     'window save_as "Desktop/Report" (save the document in front there under that name)\n'
     "window desktop            (show the desktop; window restore_all brings the windows back)\n"

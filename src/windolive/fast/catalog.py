@@ -36,6 +36,13 @@ def _folded(words) -> frozenset[str]:
 # ----------------------------------------------------------------- words
 
 
+# "Again" at the end of a command of two words or more is the same command
+# ("أظهر الأيقونات من جديد": 0.9.16 on a laptop, it went to the model and ran
+# twice). After one word it is kept: "ابدأ من جديد" is "start over", not
+# the Start menu.
+AGAIN_PHRASES = ("من جديد", "مره ثانيه", "مره اخرى", "كمان مره", "once more")
+
+
 # Politeness, wake words and "can you": dropped before matching. Phrases of
 # several words are dropped first (as a run of words), then single words.
 POLITE_PHRASES = (
@@ -96,6 +103,7 @@ POLITE_WORDS = _folded(
         "ويندولايف",
         "ويندو",
         "الحين",
+        "الان",
         "دحين",
         "دلوقتي",
         "دلوقت",

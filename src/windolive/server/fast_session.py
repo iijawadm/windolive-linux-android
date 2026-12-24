@@ -684,6 +684,9 @@ class FastSession:
         p = parse_line(line)
         if p is not None and getattr(p, "verb", "") == "window":
             return fast.finishes(choice.text, p.args["action"])
+        searched = p is not None and getattr(p, "verb", "") == "open" and " search " in str(p.args["text"])
+        if choice.kind == "profile" and searched and fast.opens_and_searches_only(choice.text, platform=self.platform):
+            return True  # the browser, its profile and the search: all of it is in that one line
         hit = fast.plan(choice.text, platform=self.platform)[0] or fast.attempt(choice.text, platform=self.platform)
         return hit is not None and len(hit.lines) == 1 and hit.lines[0].startswith("open ")
 

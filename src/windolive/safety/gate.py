@@ -1924,6 +1924,9 @@ class SafetyGate:
         # The next Return goes to a browser's address bar (server/dispatch.py):
         # it opens a page or searches, and sends nothing to anybody.
         self.address_line = False
+        # The next Return goes to the page of a program for writing (Notepad,
+        # Word, WordPad), as the client reported: a new line, sent to nobody.
+        self.writer_page = False
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2357,10 +2360,13 @@ class SafetyGate:
             sends_typed = (
                 presses_return(cmd) and (bool(self.typed_line.strip()) or self.typed_overflow) and not self.address_line
             )
-            unknown = self.ask_unknown_focus or sends_typed
+            # What has focus is known when the client says a writing program
+            # is in front: its page, where Return is a new line.
+            page = self.writer_page and presses_return(cmd)
+            unknown = (self.ask_unknown_focus or sends_typed) and not page
             if unknown and not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
+            if not floor and presses_return(cmd) and not page:
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
                 # it run (dev #353). It asks like unknown focus does, unless

@@ -161,7 +161,10 @@ impl Input for FakeInput {
         Ok("window")
     }
     fn device(&self) -> Option<Device> {
-        self.recording.borrow().map(|on| Device { recording: Some(on) })
+        self.recording.borrow().map(|on| Device {
+            recording: Some(on),
+            writing: None,
+        })
     }
     fn post(
         &mut self,

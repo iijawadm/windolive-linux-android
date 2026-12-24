@@ -29,6 +29,7 @@ class PC:
         self.approve = True
         self.observed = {}  # line -> what the client saw after it ran (observed)
         self.recording = None  # the client's screen recording; None: a client that does not tell
+        self.writing = None  # a writing program is in front; None: a client that does not tell
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
 
     async def ask(self, text, wait=5, spoken=False):
@@ -48,7 +49,8 @@ class PC:
                         seen = self.observed.get(c["line"]) if error is None else None
                         if self.recording is not None and error is None and c["line"].startswith("window record_"):
                             self.recording = c["line"] == "window record_start"
-                        device = None if self.recording is None else {"recording": self.recording}
+                        device = {"recording": self.recording, "writing": self.writing}
+                        device = {k: v for k, v in device.items() if v is not None} or None
                         await ack(self.ws, c, ok=error is None, error=error, observed=seen, device=device)
                 elif kind == "ax.query":
                     self.asked_ax.append(d.get("show"))

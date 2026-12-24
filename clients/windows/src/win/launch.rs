@@ -541,6 +541,13 @@ pub fn open(target: &str) -> Result<&'static str, String> {
         let video = super::record::last().ok_or("open_not_found: there is no screen recording on this computer")?;
         return open_item(&video);
     }
+    if target.trim().eq_ignore_ascii_case("recordings folder") {
+        // The folder the last recording is in: the one the person asks for
+        // right after making it. With no recording yet, Windows' own folder.
+        let folder = super::record::folder()
+            .ok_or("open_not_found: there is no folder of screen recordings on this computer")?;
+        return open_item(&folder);
+    }
     if let Some(link) = launch::store_search(target) {
         return shell_open(&HSTRING::from(link), "", "open-app", "");
     }

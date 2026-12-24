@@ -29,6 +29,18 @@ pub fn front() -> isize {
     unsafe { GetForegroundWindow() }.0 as isize
 }
 
+/// The window in front belongs to a program for writing
+/// (`launch::writes`): Return there is a new line, and sends nothing.
+pub fn writing() -> bool {
+    let pid = probe::pid_of(probe::hwnd(front()));
+    pid != 0
+        && probe::image_path(pid).is_some_and(|p| {
+            std::path::Path::new(&p)
+                .file_name()
+                .is_some_and(|n| crate::launch::writes(&n.to_string_lossy()))
+        })
+}
+
 /// Other apps' open windows, the one in front first, minimized ones too.
 /// The desktop, the taskbar, tool windows, hidden Store frames and
 /// Windolive's own windows are left out.
