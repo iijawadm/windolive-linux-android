@@ -896,7 +896,20 @@ fn the_screen_is_recorded_and_the_video_is_there() {
         "a refused stop changes nothing"
     );
     let start = Instant::now();
-    assert_eq!(b.input.window("record_start", "").unwrap(), "record-start");
+    let started = b.input.window("record_start", "");
+    if started.is_err() {
+        // The recorder's own reason is in the app's log, not in the answer
+        // (which is about the fallback that was tried after it).
+        let log = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
+            .join("Windolive")
+            .join("app.log");
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        for line in said.lines().filter(|l| l.contains("recorder")) {
+            eprintln!("app.log: {line}");
+        }
+        eprintln!("record_start failed after {} ms", start.elapsed().as_millis());
+    }
+    assert_eq!(started.unwrap(), "record-start");
     eprintln!("record_start: {} ms", start.elapsed().as_millis());
     assert!(win::film::on());
     assert_eq!(b.input.device().and_then(|d| d.recording), Some(true));
