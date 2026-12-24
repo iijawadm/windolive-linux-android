@@ -1548,6 +1548,10 @@ fn a_document_is_saved_by_name() {
         return;
     }
     win::init().unwrap();
+    // As in the app, which never sends a key without its input hooks: a
+    // second press of the shortcut inside one command is refused without
+    // them ("the input hooks are lost"), which is what this test met once.
+    let _monitor = win::monitor::Monitor::start().unwrap();
     let mut b = win::backends(None, false).unwrap();
     let name = format!("قصيدة {}", std::process::id());
     let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
