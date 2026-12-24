@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_SETTEXT,
+    BM_CLICK, EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_SETTEXT,
 };
 use windows::core::{BOOL, HSTRING};
 
@@ -147,6 +147,43 @@ fn there(dir: &Path, name: &str) -> bool {
     })
 }
 
+/// What is there when the Save as window was not seen: whose window is in
+/// front, and the kinds of windows the program has. Kinds only, never a
+/// title: a title can hold the document's name. It tells a shortcut that
+/// never arrived from a dialog that opened behind something.
+fn seen(pid: u32) -> String {
+    unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+        // SAFETY: `all` is the vector below, alive during the call.
+        unsafe { (*(all.0 as *mut Vec<HWND>)).push(h) };
+        true.into()
+    }
+    let front = probe::hwnd(window::front());
+    let whose = if process(front) == pid {
+        "this program"
+    } else {
+        "another program"
+    };
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only runs during this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
+    let own: Vec<String> = all
+        .into_iter()
+        // SAFETY: a window handle from the enumeration above.
+        .filter(|h| process(*h) == pid && unsafe { IsWindowVisible(*h) }.as_bool())
+        .map(class)
+        .take(8)
+        .collect();
+    format!(
+        "in front: a {} window of {whose}; this program shows: {}",
+        class(front),
+        if own.is_empty() {
+            "nothing".into()
+        } else {
+            own.join(", ")
+        }
+    )
+}
+
 fn dialog_of(pid: u32) -> Option<HWND> {
     let h = probe::hwnd(window::front());
     (process(h) == pid && class(h) == "#32770").then_some(h)
@@ -179,7 +216,10 @@ pub fn save_as(
             break (d, f);
         }
         if Instant::now() > until {
-            return Err("save_unseen: the program did not open its Save as window".into());
+            return Err(format!(
+                "save_unseen: the program did not open its Save as window ({})",
+                seen(pid)
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
