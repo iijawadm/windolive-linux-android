@@ -194,6 +194,23 @@ def records(f: list[str]) -> str | None:
     return "record_start" if f[0] in _BEGIN and rest & _RECORDING else None
 
 
+_ENOUGH = _f("خلاص كفايه كفايه يكفي بس enough done ok okay")
+_KIND = _f("لو سمحت تكفى فضلا please")
+
+
+def ends_recording(f: list[str]) -> bool:
+    """Whether `f` asks to end a screen recording THAT IS RUNNING (the client
+    said so): a word for ending or "enough" before a word for the recording,
+    and nothing else that carries meaning. Only for a recording known to be
+    on, where "كفاية تسجيل" can mean one thing; `records` reads the words
+    alone and stays strict."""
+    if not 2 <= len(f) <= 8 or not set(f) <= _END | _ENOUGH | _RECORDING | _SCREEN | _VIDEO | _EXTRA | _KIND:
+        return False
+    ends = [i for i, w in enumerate(f) if w in _END | _ENOUGH]
+    names = [i for i, w in enumerate(f) if w in _RECORDING]
+    return bool(ends and names) and ends[0] < names[0]
+
+
 _SEND = re.compile(
     r"(?:^|\s)[وف]?(?:ا?رسل|ترسل|ابعث|ابعت|تبعث|تبعت|دز|شارك|ارفق|حط|ضع|الصق|send|share|attach|paste)(?:ها|ه|لي)?(?=\s|$)"
 )

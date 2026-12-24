@@ -75,6 +75,10 @@ PLAYBACK_SLACK_S = 1.0
 NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
+STILL_RECORDING = (
+    " The screen recording is still ON (Windows says so): this did not end it. Never say that no recording is "
+    "running. If the user asked to end the recording, call task with op delegate and their exact words now."
+)
 
 TOOLS = [
     ToolSpec(
@@ -1225,8 +1229,14 @@ class LiveAgent:
             self.last_delegate = None  # the same words after a stop are a new request
             dropped = await s.stop(why="the voice assistant called stop")
             waited = f" {dropped} request(s) that waited were dropped too: say so." if dropped else ""
+            # A job and the screen recording are two things: stop ends the
+            # job. What the device says about the recording goes with it, so
+            # no answer about it comes from the model's own memory.
+            recording = getattr(s, "recording", None)
+            waited += STILL_RECORDING if recording is True else ""
             if not running:
-                return {"ok": True, "note": "Nothing was running. Say only that." + waited}
+                nothing = "No job was running." if recording is True else "Nothing was running. Say only that."
+                return {"ok": True, "note": nothing + waited}
             return {
                 "ok": True,
                 "note": "Stopped. The job was NOT finished, and a step that was waiting for the user's yes did not "
@@ -1237,7 +1247,10 @@ class LiveAgent:
             # that request goes to the planner from now on.
             self.last_delegate = None  # what comes next may be the same words, meant another way
             return {"ok": True, "corrected": s.fast_wrong()}
-        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+        status = {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+        if (recording := getattr(s, "recording", None)) is not None:
+            status["screen_recording"] = "on" if recording else "off"
+        return status
 
     def _watch(self, task_id: int) -> None:
         """Follow a delegated job to its end: the note the model waits for."""

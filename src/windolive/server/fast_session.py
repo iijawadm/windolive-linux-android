@@ -454,6 +454,7 @@ class FastSession:
             last=self.fast_last(),
             people=self.mail_people(),
             draft=self.mail_draft_now(),
+            recording=self.recording,
         )
         done = self.fast_done
         if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):

@@ -238,6 +238,19 @@ pub struct CommandResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<Value>,
+    /// What the device is doing as this result is written, whether the line
+    /// worked or not. Absent: this client does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
+}
+
+/// State of the device that no screenshot and no sentence can tell the brain.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    /// The client's own screen recording is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -417,6 +417,10 @@ class Session(QueueSession, FastSession):
         self.unseen: set[int] = set()  # done, and nobody looked at the result (RunResult.unseen)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        # Whether the client's own screen recording runs, as its last command
+        # result said (protocol: CommandResult.device). None: it never said.
+        # The only source: no sentence and no model's memory sets this.
+        self.recording: bool | None = None
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -643,6 +647,13 @@ class Session(QueueSession, FastSession):
                 limit.reschedule(end + waited)
             if brain is not None:
                 brain.waited_s += waited
+
+    def note_device(self, device) -> None:
+        """Keep what a command result says the device is doing."""
+        on = device.get("recording") if isinstance(device, dict) else None
+        if isinstance(on, bool) and on is not self.recording:
+            log(f"screen recording is {'on' if on else 'off'} (the client said so)")
+            self.recording = on
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -1085,6 +1096,7 @@ class Session(QueueSession, FastSession):
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
+                    self.note_device(r.get("device") if isinstance(r, dict) else None)
                     # A result without a command id answers nothing this
                     # session sent: skip it, keep the others (public #1226).
                     current = getattr(self, "cmd_id", None)

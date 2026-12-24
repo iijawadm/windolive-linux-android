@@ -831,18 +831,33 @@ fn the_screen_is_recorded_and_the_video_is_there() {
     }
     win::init().unwrap();
     let mut b = win::backends(None, false).unwrap();
+    // What every command result carries (CommandResult.device): the state
+    // the brain goes by comes from the recorder, at each moment.
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(false));
     let e = b.input.window("record_stop", "").unwrap_err();
     assert!(e.starts_with("recording_none"), "{e}");
+    assert_eq!(
+        b.input.device().and_then(|d| d.recording),
+        Some(false),
+        "a refused stop changes nothing"
+    );
     let start = Instant::now();
     assert_eq!(b.input.window("record_start", "").unwrap(), "record-start");
     eprintln!("record_start: {} ms", start.elapsed().as_millis());
     assert!(win::film::on());
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(true));
     assert_eq!(b.input.window("record_start", "").unwrap(), "record-already");
+    assert_eq!(
+        b.input.device().and_then(|d| d.recording),
+        Some(true),
+        "a second start leaves it running"
+    );
     std::thread::sleep(Duration::from_secs(2));
     let start = Instant::now();
     assert_eq!(b.input.window("record_stop", "").unwrap(), "record-stop");
     eprintln!("record_stop: {} ms", start.elapsed().as_millis());
     assert!(!win::film::on());
+    assert_eq!(b.input.device().and_then(|d| d.recording), Some(false));
     let video = win::record::last().unwrap();
     let data = std::fs::read(&video).unwrap();
     eprintln!("{} bytes in {}", data.len(), video.display());

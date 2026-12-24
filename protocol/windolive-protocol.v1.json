@@ -257,7 +257,10 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object"},
+        "device": {"type": "object", "additionalProperties": false,
+                   "description": "What the device is doing as this result is written, whether the line worked or not: state that no screenshot and no sentence can tell the brain. Absent: the client does not tell, and the brain treats the state as unknown.",
+                   "properties": {"recording": {"type": "boolean", "description": "The client's own screen recording is running."}}}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
     },
