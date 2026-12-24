@@ -387,6 +387,11 @@ impl WinInput {
             if !typing || events.is_empty() {
                 return run(events, &mut self.held);
             }
+            // Keys and text are for the window in front: one that was just
+            // started has to be there first (`launch::came`).
+            if target.is_none() && self.held.is_empty() {
+                super::launch::came()?;
+            }
             let mut from = 0;
             for (i, e) in events.iter().enumerate() {
                 let PlannedEvent::Unicode { text } = e else {
@@ -526,6 +531,10 @@ impl Input for WinInput {
             recording: Some(super::film::on()),
             writing: Some(super::window::writing()),
         })
+    }
+
+    fn batch_done(&mut self) {
+        super::launch::forget();
     }
 
     fn may_point(&mut self, may: bool) {

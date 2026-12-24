@@ -19,6 +19,9 @@ DIRECT = [
     ("نقصي السطوع إلى 10%", ['window brightness "10"']),
     ("افتح تطبيق ويندو لايف", ["window settings"]),
     ("افتح لوحة التحكم", ['open "Control Panel"']),
+    ("افتح البحث", ["press cmd+s"]),
+    ("بحث ويندوز", ["press cmd+s"]),
+    ("خانة البحث", ["press cmd+s"]),
     ("شغل البلوتوث", ["window bluetooth_on"]),
     ("قفل تطبيق ChatGPT", ['window close "ChatGPT"']),
     ("افتح المفكرة المفتوحة حالياً", ['window front "Notepad"']),
@@ -100,6 +103,11 @@ PLANNED = [
     # 0.9.16: "again" after one word is not that word's command ("start
     # over" is not the Start menu).
     "ابدأ من جديد",
+    # His choice on the card: "do a search" with nothing named looks at the
+    # screen first; only "open the search" opens the search of Windows.
+    "سو بحث",
+    "سوي بحث",
+    "اعمل بحث",
     # 0.9.16: the profile to use is not words to search for, with the browser
     # named first too.
     "افتح كروم وابحث عن تذكرة طيران من جدة إلى تبوك باستخدام بروفايل كروم الخاص ب سامي",

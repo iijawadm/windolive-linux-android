@@ -456,6 +456,32 @@ pub fn writes(exe: &str) -> bool {
     matches!(exe.trim_end_matches(".exe"), "winword" | "wordpad" | "notepad")
 }
 
+/// What became of a program that was started before its window showed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Came {
+    /// Its window is there: this one.
+    Window(isize),
+    /// No window of its own yet, and the person put another one in front.
+    Other,
+    NotYet,
+}
+
+/// `before`: the windows there were when it was started, `front`: the one
+/// in front then, `now`: the one in front now, `open`: every window now with
+/// whether it is minimized.
+/// `retitled`: the window in front is one of `before` under another title
+/// (the program opened as a tab of its own window, as Windows 11 Notepad
+/// does).
+pub fn came(before: &[isize], front: isize, now: isize, open: &[(isize, bool)], retitled: bool) -> Came {
+    if let Some((h, _)) = open.iter().find(|(h, min)| !min && !before.contains(h)) {
+        return Came::Window(*h);
+    }
+    if retitled || (now != front && open.iter().any(|(h, _)| *h == now)) {
+        return Came::Other;
+    }
+    Came::NotYet
+}
+
 /// `Microsoft Store search WhatsApp`: what to look for in the Store.
 pub fn store_search(target: &str) -> Option<String> {
     let (place, words) = target.split_once(" search ")?;
@@ -1218,6 +1244,34 @@ pub fn may_front(w: &OpenWindow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_wait_for_the_window_of_the_program_that_was_started() {
+        // Started with windows 1 and 2 open and 1 in front.
+        let before = [1, 2];
+        // Nothing new yet, the same window in front: wait.
+        assert_eq!(came(&before, 1, 1, &[(1, false), (2, false)], false), Came::NotYet);
+        // Its window is there, behind the others or in front: that one.
+        assert_eq!(
+            came(&before, 1, 1, &[(1, false), (2, false), (7, false)], false),
+            Came::Window(7)
+        );
+        assert_eq!(
+            came(&before, 1, 7, &[(7, false), (1, false), (2, false)], false),
+            Came::Window(7)
+        );
+        // A new window that is minimized is not one to type into.
+        assert_eq!(
+            came(&before, 1, 1, &[(1, false), (2, false), (7, true)], false),
+            Came::NotYet
+        );
+        // The person put another of their windows in front meanwhile.
+        assert_eq!(came(&before, 1, 2, &[(2, false), (1, false)], false), Came::Other);
+        // The front is something that is no window of an app (the desktop).
+        assert_eq!(came(&before, 1, 99, &[(1, false), (2, false)], false), Came::NotYet);
+        // It opened as a tab of its own window, which was in front already.
+        assert_eq!(came(&before, 1, 1, &[(1, false), (2, false)], true), Came::Other);
+    }
 
     fn run(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()

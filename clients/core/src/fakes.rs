@@ -129,11 +129,17 @@ pub struct FakeInput {
     /// Whether the fake's screen recording runs; None: a backend that
     /// cannot tell, like every backend before `CommandResult.device`.
     pub recording: Rc<RefCell<Option<bool>>>,
+    /// What had been opened each time a batch of commands was over.
+    pub batches: Rc<RefCell<Vec<usize>>>,
 }
 
 impl Input for FakeInput {
     fn may_point(&mut self, may: bool) {
         *self.may_point.borrow_mut() = may;
+    }
+    fn batch_done(&mut self) {
+        let opened = self.opened.borrow().len();
+        self.batches.borrow_mut().push(opened);
     }
     fn show(&mut self, marks: &[Mark]) {
         let mut shown = self.shown.borrow_mut();
@@ -245,6 +251,7 @@ pub struct FakeHandles {
     pub may_point: Rc<RefCell<bool>>,
     pub recording: Rc<RefCell<Option<bool>>>,
     pub opened: Rc<RefCell<Vec<String>>>,
+    pub batches: Rc<RefCell<Vec<usize>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -279,6 +286,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         shown: input.shown.clone(),
         may_point: input.may_point.clone(),
         recording: input.recording.clone(),
+        batches: input.batches.clone(),
     };
     (
         Backends {

@@ -1042,7 +1042,7 @@ pub const PROBLEM_OTHER: &str =
     "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
 
 /// The client's own refusals, by the code they begin with.
-pub const REFUSALS: [(&str, &str); 31] = [
+pub const REFUSALS: [(&str, &str); 32] = [
     (
         "bad_command: interrupted by the user",
         "You moved the mouse or pressed a key, so I stopped.",
@@ -1108,6 +1108,10 @@ pub const REFUSALS: [(&str, &str); 31] = [
     ("recording_failed", "The recording did not work, and there is no video."),
     ("recording_", "Look for the recording box on the screen."),
     ("taskbar_click", "I do not click taskbar icons by guessing."),
+    (
+        "open_not_front",
+        "The program I opened has not shown its window yet, so I typed nothing. Try again in a moment.",
+    ),
     ("folder_exists", "Something with that name is there already."),
     ("teach", "Teach mode did not start. Try it from the icon by the clock."),
 ];

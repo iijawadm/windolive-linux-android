@@ -1138,6 +1138,9 @@ ACTIONS: tuple[Action, ...] = (
             "open search",
             "open windows search",
         ),
+        # "سو بحث" is "do the search" on the page in front, not "open the
+        # search of Windows": only the phrases above press Win+S.
+        verbs_matter=True,
     ),
     Action(
         "voice_typing",

@@ -533,6 +533,7 @@ impl<T: Transport> Client<T> {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
+                    self.b.input.batch_done();
                     self.wake = None;
                     self.release_input();
                 }
@@ -653,6 +654,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::Stop(s) => {
                 // Nothing of the stopped job runs after this answer.
                 let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+                self.b.input.batch_done();
                 self.wake = None;
                 let released = self.release_input();
                 let (at, device) = (self.now(), self.b.input.device());
@@ -706,6 +708,9 @@ impl<T: Transport> Client<T> {
             let result = self.execute(&c);
             self.finished.push(result);
             self.queue.pop_front();
+            if self.queue.is_empty() {
+                self.b.input.batch_done();
+            }
         }
         self.send_results()
     }
@@ -1211,6 +1216,7 @@ impl<T: Transport> Client<T> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+        self.b.input.batch_done();
         let (at, device) = (self.now(), self.b.input.device());
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
             cmd_id: id.clone(),

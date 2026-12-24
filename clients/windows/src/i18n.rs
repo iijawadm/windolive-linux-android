@@ -594,6 +594,10 @@ const TABLE: &[(&str, &str)] = &[
         "ما أضغط أيقونات الشريط بالتخمين.",
     ),
     (
+        "The program I opened has not shown its window yet, so I typed nothing. Try again in a moment.",
+        "البرنامج اللي فتحته ما ظهرت نافذته لسه، فما كتبت شي. جرب بعد لحظة.",
+    ),
+    (
         "Something with that name is there already.",
         "فيه شي بنفس الاسم هناك من قبل.",
     ),

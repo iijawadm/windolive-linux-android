@@ -493,6 +493,9 @@ RECOVERY_HINTS |= {
     "volume": "Windows found no sound output it can set, or the output did not take the level. Tell the user so.",
     "taskbar_click": 'taskbar icons are never clicked: they look alike. Write open "Name" for an app, '
     'window volume "50" for the sound, press win+a for quick settings, win+n for notifications.',
+    "open_not_front": "the program that was opened has not shown its window, so the keys were not sent to "
+    "another window. Look at the screenshot: when its window is there, write the line again; if it is not, "
+    "tell the user with say.",
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
     "files_missing": "nothing in that folder has that name, and nothing was moved. Look at the folder for its exact "
@@ -538,7 +541,7 @@ RECOVERY_HINTS |= {
 }
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
-    "taskbar_click", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
+    "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
     "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
