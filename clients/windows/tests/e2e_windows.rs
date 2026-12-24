@@ -1636,7 +1636,10 @@ fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
     };
     let inside = named(&dir, &name);
     let strays = named(&desktop, &first);
-    eprintln!("window save_as: {saved:?}; in the folder {inside:?}; on the Desktop {strays:?}");
+    eprintln!(
+        "window save_as: {saved:?}; in the folder {inside:?}; on the Desktop {strays:?}; windows {:?}",
+        win::window::list()
+    );
     let _ = b.input.window("close", "Notepad");
     let _ = app.kill();
     let _ = app.wait();
