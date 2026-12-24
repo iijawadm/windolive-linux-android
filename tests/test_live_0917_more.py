@@ -172,6 +172,8 @@ def test_a_page_with_no_text_is_worked_from_the_screen_and_said_once(monkeypatch
         b, table = brain_on(pc, "احجز لي رحلة", screen=[dict(role="button", title="Back", x=0, y=0, w=9, h=9)])
         monkeypatch.setattr(pc.s, "emit", emit)
         await b._looked(table)
+        assert told == [], "it may still be loading"
+        await b._looked(table)
         await b._looked(table)
         assert [k for k, _ in told] == ["say"] and "الشاشة" in told[0][1]
         assert sum("screenshot" in f for f in b.feedback) == 1

@@ -689,6 +689,7 @@ class SessionBrain(Brain):
         self._told_language = False
         self._told_type_into = False
         self._told_calculator = False
+        self._blank_looks = 0  # turns in a row on a page that gives no text
         self._told_numbers = False
         self._planned = False  # a model writes the lines
         # (earlier request, Windolive's question) this request may be the
@@ -743,12 +744,19 @@ class SessionBrain(Brain):
                 if isinstance(text, str):
                     self.job.read |= figures.numbers(text)
         if inside or self.job.page_unread or not table.elements:
+            self._blank_looks = 0
+            return
+        self._blank_looks += 1
+        if self._blank_looks < 2:
+            self.feedback.append(
+                "The page in front gives no text yet: it may still be loading. Wait and look once more."
+            )
             return
         # Neither the extension nor Windows gives the page's text.
         self.job.page_unread = True
         self.feedback.append(
-            "The page in front gives no text and no controls: it may still be loading, so wait and look once more. If it "
-            "stays so, work from the screenshot: press with coordinates, and use inspect before you repeat a number."
+            "The page in front gives no text and no controls. Work from the screenshot: press with coordinates, and use "
+            "inspect before you repeat a number."
         )
         log("page: no text could be read; working from the screen")
         if any(is_arabic(w) for w in self.task.split()):
