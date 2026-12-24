@@ -31,7 +31,7 @@ from ..commands import (
     quote,
 )
 from ..elements import _clean_text
-from ..fast import buttons, choices, files, mail, named, speak
+from ..fast import buttons, choices, files, mail, named, place, speak
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
 from ..fast.plan import closes_as_said, finishes, jobs, longer_name, named_browser
@@ -42,7 +42,7 @@ from ..picture import Picture
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety import plain
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, presses_return, window_closes
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, has_line_break, presses_return, window_closes
 from ..tasks.routines import Recording
 from .job import DENIED, FAILED, OK, REFUSED, SKIPPED, Job
 from .queue_session import log
@@ -143,6 +143,11 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k, spellings=False) or k)
 
 
+# What one yes covers for the rest of its request (Session.said_yes).
+REWRITE = "clear it and write"
+LIST_FIELD = "the focused element is combobox"
+FIELD_ROLES = frozenset({"field", "combobox"})
+
 CONFIRM_S = 60  # how long a question waits for its answer; then it is a no
 
 
@@ -202,6 +207,8 @@ class WireGate(SafetyGate):
         s = self.s
         frame = s.ring.newest()
         task = s.tasks.get(s.current) if s.current is not None else None
+        if task is not None and self._rewrites(cmd, verdict):
+            return plain.rewrite_question(task.title)
         return plain.question(
             cmd,
             verdict.reason,
@@ -238,7 +245,59 @@ class WireGate(SafetyGate):
             )
         self.unanswered = approved is None
         await s.label("Working")
+        if approved is True and s.current is not None:
+            if self._rewrites(cmd, verdict):
+                s.said_yes.add((s.current, REWRITE))
+            elif verdict.reason.startswith(LIST_FIELD):
+                s.said_yes.add((s.current, verdict.reason))
         return approved is True
+
+    def _rewrites(self, cmd, v) -> bool:
+        """Is this line a step of "clear it and write ..." inside the text he
+        means? His yes covers the whole request (his words: once), and nothing
+        outside that text: a file, a window or a Send button still asks."""
+        s = self.s
+        task = s.tasks.get(s.current) if s.current is not None else None
+        if task is None or not place.clears_and_writes(task.title):
+            return False
+        page = s.writing is True
+        el = command_element(cmd)
+        role = str(el.get("role") or "") if el else ""
+        if cmd.verb in ("el_press", "el_focus"):
+            return role in FIELD_ROLES or role == "document" and s.writing is not False
+        if cmd.verb in ("type", "el_type"):
+            text = cmd.args["text"]
+            if self.text_rules(text) is not None:
+                return False  # a command, whatever box it is typed in
+            if cmd.verb == "el_type":
+                return role in FIELD_ROLES or role == "document"
+            return page or self._in_a_field() and not has_line_break(text)
+        if cmd.verb == "press":
+            keys = set(cmd.args["keys"])
+            if keys not in ({"control", "a"}, {"delete"}, {"forwarddelete"}):
+                return False
+            return page or self._in_a_field()
+        return False
+
+    def _in_a_field(self) -> bool:
+        """The last thing this request put the keys into is a text box."""
+        for step in reversed(self.s.jobs.of(self.s.current).worked()):
+            line = step.cmd
+            if line.verb in ("el_press", "el_focus", "el_type"):
+                return str((command_element(line) or {}).get("role") or "") in FIELD_ROLES
+            if (
+                line.verb == "type"
+                or line.verb == "press"
+                and set(line.args["keys"])
+                in (
+                    {"control", "a"},
+                    {"delete"},
+                    {"forwarddelete"},
+                )
+            ):
+                continue
+            return False
+        return False
 
     def _ordered_verdict(self, cmd, v):
         v = super()._ordered_verdict(cmd, v)
@@ -246,6 +305,13 @@ class WireGate(SafetyGate):
             # "Close Chrome" is the yes. The window is asked to close as its X
             # does (never killed), so an app with unsaved work still asks.
             return Verdict("allow", "the user asked to close it", v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and (yes := {why for task, why in self.s.said_yes if task == self.s.current}):
+            if v.reason.startswith(LIST_FIELD) and v.reason in yes:
+                # Return again in the same list box of the same request (three
+                # questions for one booking field, 0.9.17).
+                return Verdict("allow", "the user said yes to this field", v.risk, v.decision_ms, v.backend)
+            if REWRITE in yes and self._rewrites(cmd, v):
+                return Verdict("allow", "the user said yes to the whole request", v.risk, v.decision_ms, v.backend)
         return v
 
     def _told_to_close(self, cmd) -> bool:
@@ -560,6 +626,7 @@ ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("o
 TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
+NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -764,7 +831,14 @@ class SessionBrain(Brain):
                 keys = frozenset(cmd.args["keys"]) if cmd.verb == "press" else frozenset()
                 if keys in ADDRESS_KEYS:
                     self._address = "bar"
-                elif cmd.verb != "type":
+                elif cmd.verb == "type":
+                    # A line break typed on such a page is a new line too: it
+                    # was asked about as something that sends (0.9.17).
+                    self.gate.writer_page = has_line_break(cmd.args["text"]) and s.writing is True
+                    if self.gate.writer_page and assessment is not None:
+                        assessment.cancel()
+                        assessment = plan = None
+                else:
                     # Return in the address bar goes to a page or searches: it
                     # sends nothing. Known only while a browser is in front.
                     bar = self._address == "bar" and keys == {"return"}
@@ -1127,6 +1201,8 @@ class SessionBrain(Brain):
                     "the user did not ask for a browser, and an empty one shows nothing. For a web page write open "
                     '"https://..."; for a setting or an app, open it by its own name; else ask the user with say'
                 )
+        if (why := self._another_place(cmd)) is not None:
+            return why
         if (
             cmd.verb == "type"
             and "\n" in cmd.args["text"].strip()
@@ -1178,6 +1254,42 @@ class SessionBrain(Brain):
                 "message box with text press return sends it"
             )
         return None
+
+    def _another_place(self, cmd) -> str | None:
+        """The place of work (fast/place.py), said once per request: a model
+        that has a reason for the other one writes its line again."""
+        if self.job.placed:
+            return None
+        front = self.frontmost_app()
+        if cmd.verb in ("type", "el_type"):
+            el = command_element(cmd)
+            if el is not None and el.get("role") != "document":
+                return None  # a box: the name of a file, a search
+            if not (place.writer(front) if front else self.executor.s.writing is True) or not place.new_page(self.task):
+                return None
+            if any(self._new_page(step.cmd) or step.cmd.verb in ("type", "el_type") for step in self.job.worked()):
+                return None
+            self.job.placed = True
+            return (
+                "the user asked to write, so it goes on a new page, never into what is open already. Write press ctrl+n "
+                "first, then the same line again"
+            )
+        if cmd.verb == "open" and is_browser(front) and place.on_this_page(self.task):
+            name = str(cmd.args["text"])
+            if re.match(r"https?://", name) or files.is_browser(name) or files.browser_search(name):
+                self.job.placed = True
+                return (
+                    "the user goes on with the page that is open in front, and this opens another one. Do it on that "
+                    "page. Only if it cannot be done there, write the line again"
+                )
+        return None
+
+    @staticmethod
+    def _new_page(cmd) -> bool:
+        if cmd.verb == "press":
+            return set(cmd.args["keys"]) == {"control", "n"}
+        el = command_element(cmd) if cmd.verb == "el_press" else None
+        return el is not None and bool(NEW_PAGE_NAMES.search(" ".join(element_names(el))))
 
     def _not_that_way(self, cmd, timing, assessment) -> bool:
         """A line that would do something else than what was asked does not

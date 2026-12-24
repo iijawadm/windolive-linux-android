@@ -446,6 +446,8 @@ class Session(QueueSession, FastSession):
         # Whether a program for writing (Notepad, Word, WordPad) was in front
         # as the last command ended, by the same report. None: unknown.
         self.writing: bool | None = None
+        # (task, what for): one yes that counts for the rest of its request.
+        self.said_yes: set[tuple[int, str]] = set()
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0

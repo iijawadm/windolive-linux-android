@@ -53,6 +53,7 @@ class Job:
     # The client asked which one and the request names none: the code puts
     # the question (fast.choices.Choice), never the model.
     asking: object | None = None
+    placed: bool = False  # the model was told once where this request works (fast/place.py)
     just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
     outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
     summary: str = ""
