@@ -18,11 +18,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from ..app_notes import AppNotes, AppNotesError, _while_shared
+from ..app_notes import AppNotes, AppNotesError, _while_shared, keep_unread
 from ..commands import Rejected, parse_line
 from ..fast import teach
 
 FILE_NAME = "memory.json"
+VERSION = 1
 MAX_FACTS = 40
 MAX_FACT_CHARS = 200
 MAX_WAYS = 20  # that Live kept on its own
@@ -74,6 +75,8 @@ def check_step(line: object) -> str:
 class Memory(AppNotes):
     """facts: [{"text", "t"}]; ways: [{"name", "steps", "t", "uses"}]."""
 
+    _unread = False  # the file on disk is one this version could not read
+
     @classmethod
     def in_data_dir(cls, data_dir: str | Path) -> Memory:
         return cls(Path(data_dir).expanduser() / FILE_NAME)
@@ -82,12 +85,19 @@ class Memory(AppNotes):
     def load(self) -> dict:
         """Facts and ways, newest last. Never raises: a broken file is empty."""
         empty: dict = {"facts": [], "ways": []}
+        self._unread = False
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return empty
         except (OSError, ValueError):
+            self._unread = True
             return empty
         if not isinstance(raw, dict):
+            self._unread = True
             return empty
+        # A file from a later Windolive may hold what this one would drop.
+        self._unread = type(raw.get("version")) is int and raw["version"] > VERSION
         facts, ways = [], []
         for f in raw.get("facts", []) if isinstance(raw.get("facts"), list) else []:
             text = f.get("text") if isinstance(f, dict) else f
@@ -121,7 +131,10 @@ class Memory(AppNotes):
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"version": 1, **data}, fh, ensure_ascii=False, indent=2)
+                json.dump({"version": VERSION, **data}, fh, ensure_ascii=False, indent=2)
+            if self._unread:
+                keep_unread(self.path)
+                self._unread = False
             _while_shared(lambda: os.replace(tmp, self.path))
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
