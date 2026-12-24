@@ -455,16 +455,7 @@ class FastSession:
                 "تمام، بسألك عن البروفايل كل مرة." if arabic(text) else "OK, I will ask which profile every time.",
                 user=user,
             )
-        plan, why = fast.plan(
-            text,
-            platform=self.platform,
-            phrases=phrases,
-            front_app=app,
-            last=self.fast_last(),
-            people=self.mail_people(),
-            draft=self.mail_draft_now(),
-            recording=self.recording,
-        )
+        plan, why = self._fast_plan(text, app, phrases)
         done = self.fast_done
         if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):
             plan = fast.again(text, fast.levels.about(done[1]), done[1]) or plan
@@ -496,6 +487,41 @@ class FastSession:
         if any(line.startswith("numbers ") for line in plan.lines) and not self.can_number():
             return None
         return self._run_plan(said, plan, mode, decider, user, learn)
+
+    def _fast_plan(self, text, app, phrases):
+        """`fast.plan` with what this session knows: one place, so the voice's
+        question "is this a known command?" (`fast_knows`) and the run itself
+        read the request the same way."""
+        return fast.plan(
+            text,
+            platform=self.platform,
+            phrases=phrases,
+            front_app=app,
+            last=self.fast_last(),
+            people=self.mail_people(),
+            draft=self.mail_draft_now(),
+            recording=self.recording,
+        )
+
+    def fast_knows(self, text) -> bool:
+        """`text` is one direct command the code reads without a model, right
+        now. For the voice path (live/agent.py): the person's own words are
+        run when the voice model answered them without sending anything.
+        Only the catalogue, their own taught words and the client's state:
+        never an answer to a question that is open, a correction, or what
+        would be tried and handed to the model."""
+        if not self.fast_windows() or not isinstance(text, str) or not text.strip():
+            return False
+        if self.fast_choice is not None or self.open_question is not None:
+            return False
+        if self.fast_correction(text) is not None:
+            return False
+        phrases = self.fast_phrases()
+        text = phrases.meaning(fast.key_of(text)) or text
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        plan, _ = self._fast_plan(text, app, phrases)
+        return plan is not None and not any(line.startswith("numbers ") for line in plan.lines)
 
     def _timed(self, timed, app):
         """(what runs now or None, what runs later) for a request with a time
