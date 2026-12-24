@@ -49,6 +49,7 @@ def test_the_code_asks_and_the_answer_ends_a_job_of_one_step(monkeypatch):
 
 def test_an_answer_in_the_middle_of_a_job_goes_on_with_the_request_itself(monkeypatch):
     async def script(pc):
+        pc.observed['type "مرحبا"'] = {"typed": "seen"}
         assert await pc.ask("افتح التقارير واكتب فيها مرحبا", wait=20) == ['open "التقارير"']
         assert "التقارير 2025" in pc.said[-1] and record(pc).outcome == "asked"
         ran = await pc.ask("الثاني", wait=20)
@@ -72,6 +73,7 @@ def test_an_answer_in_the_middle_of_a_job_goes_on_with_the_request_itself(monkey
 
 def test_a_request_that_names_one_of_them_is_not_asked_about(monkeypatch):
     async def script(pc):
+        pc.observed['type "مرحبا"'] = {"typed": "seen"}
         ran = await pc.ask("افتح التقارير 2026 واكتب فيها مرحبا", wait=20)
         assert ran[:2] == ['open "التقارير"', 'open "التقارير 2026"'], ran
         assert pc.s.fast_choice is None and record(pc).outcome == "done"
@@ -113,6 +115,7 @@ def test_an_answer_given_twice_is_used_in_a_models_job_without_asking(monkeypatc
         for _ in range(2):
             store.answered("app", "التقارير", "التقارير 2026")
         assert store.pick_for("app", "التقارير") is not None
+        pc.observed['type "مرحبا"'] = {"typed": "seen"}
         ran = await pc.ask("افتح التقارير واكتب فيها مرحبا", wait=20)
         assert ran == ['open "التقارير"', 'open "التقارير 2026"', 'type "مرحبا"'], ran
         assert pc.s.fast_choice is None and record(pc).outcome == "done"

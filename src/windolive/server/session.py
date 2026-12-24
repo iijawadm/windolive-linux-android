@@ -26,11 +26,11 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
-from ..commands import PIXELS
+from ..commands import MUTATING, PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
-from ..clock import SessionClock
+from ..clock import SessionClock, local_now
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..picture import Picture, jpeg_size
@@ -46,7 +46,8 @@ from ..fast import speak
 from ..types import Frame
 from .fast_session import RESUMES, FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from .job import Jobs
+from .broker import CONSENT, MCP, SPOKEN, UNCHECKED, Broker
+from .job import Job, Jobs
 from . import routines
 from .queue_session import QueueSession
 
@@ -105,6 +106,26 @@ UNPROVEN_NOTE = {
         "«سويت الخطوات وما قدرت أتأكد»، never just done.]"
     ),
 }
+
+
+CUT_NOTE = (
+    "[Windolive note] The connection dropped and is back. Tell the user exactly this, briefly, and start nothing "
+    "by yourself: {}"
+)
+
+
+def unchecked(b, result, ar: bool) -> str:
+    """The note of a planner task whose end only the model vouches for. The
+    code says what is known; the model's sentence is kept as a report, because
+    it can hold what the user asked for (a price, a name), never as a result."""
+    report = " ".join((result.summary or " ".join(b.said[-2:])).replace("[", "(").replace("]", ")").split())[:200]
+    if not any(s.cmd.verb in MUTATING - {"note"} for s in b.job.worked()):
+        return (
+            f"{report or result.status} [NOTHING was done on the PC for this request: this is only what the operator "
+            "read on the screen. Never say that anything was opened, written, saved or changed.]"
+        )
+    known = speak.UNPROVEN["unseen"][0 if ar else 1]
+    return known + (f" [The operator's own words, which nobody checked: {report}]" if report else "")
 
 
 def worked(b) -> list[str]:
@@ -414,6 +435,7 @@ class Session(QueueSession, FastSession):
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.live_job = Job()  # what the live voice did itself (`act`) since the user's last request
         self.unseen: set[int] = set()  # done, and nobody looked at the result (RunResult.unseen)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
@@ -424,6 +446,8 @@ class Session(QueueSession, FastSession):
         # Whether a program for writing (Notepad, Word, WordPad) was in front
         # as the last command ended, by the same report. None: unknown.
         self.writing: bool | None = None
+        # (task, what for): one yes that counts for the rest of its request.
+        self.said_yes: set[tuple[int, str]] = set()
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -541,11 +565,14 @@ class Session(QueueSession, FastSession):
         self.fast_choice = None  # a question about real choices, waiting for its answer
         self.answered = ("", "")  # (request, Windolive's question) the newest request may answer
         self.resumes: dict[int, str] = {}  # task id -> the request its job goes on with (an answer mid-job)
+        self.broker = Broker()  # the one door; the app's sessions share the hub's
+        self._cut = ""  # what ended the conversation a job belonged to
         self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
         self.open_question = None  # (brain clock, request, question): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
         self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
+        self.near_offer = None  # (brain clock, request, action id | ""): a "do you mean ...?" that waits
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
@@ -652,6 +679,22 @@ class Session(QueueSession, FastSession):
                 limit.reschedule(end + waited)
             if brain is not None:
                 brain.waited_s += waited
+
+    @contextmanager
+    def consent_open(self, question):
+        """A yes/no window is on the user's screen: the door knows, and the
+        voice is told, so a spoken "yes" is never taken for a new request."""
+        r = self.broker.of_task(self.current)
+        before = r.state if r is not None else ""
+        if r is not None:
+            r.state = CONSENT
+        if self.live is not None:
+            self.live.consent_opened(str(question or ""))
+        try:
+            yield
+        finally:
+            if r is not None and r.state == CONSENT:
+                r.state = before
 
     def note_device(self, device) -> None:
         """Keep what a command result says the device is doing."""
@@ -764,6 +807,8 @@ class Session(QueueSession, FastSession):
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if self.owner and (left := self.say_unsaid()):
+            await self.emit("say", text=left)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
@@ -928,7 +973,7 @@ class Session(QueueSession, FastSession):
                 await self.stop(why="the user said stop")
                 return
             if not self.guard_tripped():
-                await self.ask(text, user=True)  # spoken by the user
+                await self.ask(text, user=True, source=SPOKEN)
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1221,7 +1266,9 @@ class Session(QueueSession, FastSession):
         if d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
-            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
+            r = self.broker.of_task(t.id)
+            unchecked = t.id in self.unseen or (r is not None and r.state == UNCHECKED)
+            d["outcome"] = "needs_input" if t.id in self.asked else "unchecked" if unchecked else "completed"
         else:
             d["outcome"] = None
         return d
@@ -1341,6 +1388,9 @@ class Session(QueueSession, FastSession):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide:
+            # "today", "in an hour": the brain runs on the user's own PC.
+            b.hints.append(f"The user's clock now: {local_now()}")
         if planning and not guide and (hint := self.mine_hint_once()):
             b.hints.append(hint)
             b.private_hints.append(hint)
@@ -1546,11 +1596,37 @@ class Session(QueueSession, FastSession):
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
         self.stopped.add(t.id)
+        cut = self._cut_short(t)
+        self.tasks.note(cut, t.id)
         self.tasks.done(t.id)
         self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
+            await self.emit("error", code="cut", message=cut)
+            if self._cut != "voice":  # shown; a voice that comes back says it too (`_live_again`)
+                self.broker.unsaid = None
             await self.label("Listening")
             await self.publish_tasks()
+
+    def _cut_short(self, t) -> str:
+        """The connection a job belonged to ended in the middle of it: what
+        was done, what was not, and that nothing goes on by itself."""
+        ar, job = arabic(t.title), self.jobs.get(t.id)
+        done = [s.cmd.raw for s in job.worked()] if job is not None else []
+        why = {
+            "voice": ("انقطع الصوت", "The voice connection dropped"),
+            "app": ("انقطع الاتصال بالبرنامج", "The connection to the app dropped"),
+        }.get(self._cut, ("انتهت المحادثة", "The conversation ended"))[0 if ar else 1]
+        title = " ".join(t.title.split())[:80]
+        text = f"{why}، ووقف «{title}»." if ar else f"{why}, and “{title}” stopped."
+        text += speak.so_far(done, (), ar, rest_unknown=True)
+        self.broker.unsaid = text = text[:300] + (" ما أعيده من نفسي." if ar else " I will not repeat it by myself.")
+        log(f"task {t.id} cut short ({self._cut or 'conversation ended'}), {len(done)} step(s) had run")
+        return text
+
+    def say_unsaid(self) -> str:
+        """What a dropped connection left untold, once."""
+        text, self.broker.unsaid = self.broker.unsaid or "", None
+        return text
 
     async def plan(self, b, t, routine=None):
         candidate = None
@@ -1601,7 +1677,7 @@ class Session(QueueSession, FastSession):
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
-            b.job.end(result.status, result.summary or "")
+            b.job.end("unchecked" if result.unseen else result.status, result.summary or "")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1615,6 +1691,8 @@ class Session(QueueSession, FastSession):
                         if outcome != result.status
                         else f"not finished ({result.status})"
                     )
+                elif result.unseen:
+                    outcome = f"not checked; {outcome}"
                 self.remember(t, outcome)
                 self.note_not_done(t, b)
                 self.fast_done = None  # only a fast command is taken back
@@ -1629,7 +1707,8 @@ class Session(QueueSession, FastSession):
             if result.unseen:
                 self.unseen.add(t.id)
             if result.status in ("done", "asked"):
-                self.tasks.note(result.summary or result.status, t.id)
+                told = result.summary or result.status
+                self.tasks.note(unchecked(b, result, arabic(t.title)) if result.unseen else told, t.id)
                 if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
                     self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
@@ -1791,10 +1870,13 @@ class Session(QueueSession, FastSession):
         return self.start_instant(text, intent, mode, decider, user=user, run=FastRun(hit, text, learn))
 
     async def fast_learned(self, t, b, result):
-        """After a planner task: keep its request as a fast phrase when it
-        worked in real control and took only steady lines (learned.py)."""
+        """After a planner task: keep its request as a fast phrase when it is
+        known to have worked, in real control, and took only steady lines
+        (learned.py). The model's word that it worked teaches nothing."""
         text = self.fast_learn.pop(t.id, None)
-        if text is None or result.status != "done" or b.cfg.dry_run or b.cfg.guide or self.mode != "drive":
+        if text is None or result.status != "done" or result.unseen:
+            return
+        if b.cfg.dry_run or b.cfg.guide or self.mode != "drive":
             return
         if resolve_platform(self.platform) != "windows" or self.target_app:
             return
@@ -1898,6 +1980,7 @@ class Session(QueueSession, FastSession):
             if other is None or other == "ran":
                 # 0.9.12: "تم تسجيل الشاشة" four seconds into ten.
                 rest = LATER_NOTE if run is not None and run.plan.more else ""
+                how = None
                 if run is not None and ran and not shown and intent.kind == "fast" and (how := await self.unproven(b)):
                     # "Done" needs proof from Windows itself (a file that is
                     # there, a window that came, text read back). 0.9.13: a
@@ -1931,7 +2014,7 @@ class Session(QueueSession, FastSession):
                     self.tasks.note(message, t.id)
                 await self.emit("error", code="instant", message=message)
             else:
-                status = "done"
+                status = "unchecked" if other is None and how else "done"
                 if run is not None:
                     if run.plan.target is not None or run.plan.clears_target:
                         self.note_target(run.plan.target)
@@ -1942,6 +2025,11 @@ class Session(QueueSession, FastSession):
                         self.fast_done = None
                     else:
                         self.undo_push(t.title, run.plan.lines)
+                    if run.plan.means and status == "done" and not b.cfg.dry_run:
+                        # Confirmed by the person and proven to work: from now
+                        # on their words do it without a question.
+                        phrase, meaning = run.plan.means
+                        self._save_lesson(fast.key_of(phrase), phrase, meaning)
                     if not b.cfg.dry_run and t.id not in self.unseen and not rest:
                         self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))
@@ -2134,6 +2222,7 @@ class Session(QueueSession, FastSession):
         if agent is None:
             return
         starts = self.live_starts
+        self._cut = "voice" if disconnected else ""
         try:
             await agent.close()
         finally:
@@ -2144,6 +2233,7 @@ class Session(QueueSession, FastSession):
                 if not (disconnected and await self._live_again(agent)):
                     detail = {"error": self._live_end(agent)} if disconnected else {}
                     await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                    self.say_unsaid()  # it is on the screen; there is no voice to say it
 
     @staticmethod
     def _live_end(agent) -> str:
@@ -2166,6 +2256,11 @@ class Session(QueueSession, FastSession):
             await self.live_start(provider, speak=speak)
         except (LiveStartError, ValueError):
             pass  # live_start told the client why
+        if self.job is not None and not self.job.done():
+            await asyncio.wait({self.job}, timeout=LIVE_TOOL_STOP_WAIT_S)  # the job the drop cut is letting go
+        if self.live is not None and (left := self.say_unsaid()):
+            with suppress(Exception):
+                await self.live.backend.send_text(CUT_NOTE.format(left))
         return True
 
     async def ax_reply(self, timeout=2.0, show=None):
@@ -2249,9 +2344,17 @@ class Session(QueueSession, FastSession):
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                b = self.brain()
+                b.job = self.live_job
+                return await b.raw(lines)
             finally:
                 await self.label("Listening")
+
+    def live_worked(self) -> bool:
+        """Do the PC's own answers show that what the live voice did itself
+        worked? Asked once per way it wants to keep: the record starts anew."""
+        job, self.live_job = self.live_job, Job()
+        return job.shown_done()
 
     async def insert_answer(self, text):
         """Type an answer Windolive gave into the focused field: one `type`
@@ -2358,6 +2461,9 @@ class Session(QueueSession, FastSession):
         return dropped
 
     async def close(self):
+        if self.job is not None and not self.job.done() and (t := self.tasks.get(self.current)) is not None:
+            self._cut = "app"
+            self._cut_short(t)  # told when the app is back (`say_unsaid`)
         self.clear_queue("the session closed")
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
@@ -2439,9 +2545,15 @@ class Session(QueueSession, FastSession):
                         except ValueError as exc:
                             log(f"refused run_task: {exc}")
                             raise
-                return await self.start(**args, user=False)  # an MCP client, not the user
+                # An MCP client, not the user: the same door as everyone else.
+                out = await self.ask(args.pop("text"), user=False, source=MCP, **args)
+                if "task_id" not in out:
+                    raise ValueError(out.get("say") or "not started")
+                return out
             case "act":
                 self.idle()
+                if self.waiting:
+                    raise ValueError("busy: the user's own requests are waiting")
                 self.validate_mode(self.mode)
 
                 async def act():

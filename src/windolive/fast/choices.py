@@ -169,10 +169,10 @@ def answer(c: Choice, text: str) -> str | None:
         return c.options[fits[0]]
     if fits or len(core) > 3:
         return None
-    from .plan import _JOB_VERBS, NOT_APPS
+    from .plan import JOB_VERBS, NOT_APPS
 
     first = w.folded[0]
-    if first in _JOB_VERBS and first not in _FILLER or any(f in catalog.SEARCH_VERBS for f in core):
+    if first in JOB_VERBS and first not in _FILLER or any(f in catalog.SEARCH_VERBS for f in core):
         return None  # a new request
     if any(stem(f) in NOT_APPS or f in catalog.NEGATIONS or f in catalog.QUESTIONS for f in core):
         return None

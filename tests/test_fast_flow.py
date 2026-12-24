@@ -32,6 +32,11 @@ class PC:
         self.writing = None  # a writing program is in front; None: a client that does not tell
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
 
+    def later(self):
+        """A minute passes for the door: the same command is a new wish."""
+        for r in self.s.broker.requests:
+            r.ended_t = r.ended_t and r.ended_t - 60
+
     async def ask(self, text, wait=5, spoken=False):
         """One request, until its task ended: the lines it ran. `spoken`: it
         was heard (the app's own transcript), not typed."""

@@ -114,6 +114,7 @@ def test_emptying_the_bin_is_one_question_and_a_no_is_final(monkeypatch):
         assert len(pc.confirms) == 1
         assert "سلة المحذوفات" in pc.confirms[0]["question"] and "ما يرجع" in pc.confirms[0]["question"]
         pc.approve = False
+        pc.later()
         assert await pc.ask("فرغ السلة") == []
         assert "ما وافقت عليه" in pc.problems[-1]
 

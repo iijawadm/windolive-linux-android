@@ -50,10 +50,13 @@ def test_what_nobody_sees_unless_they_look(line, unseen):
     assert nobody_saw(parse_line(line, width=100, height=100)) is unseen
 
 
-def test_a_shortcut_is_looked_at_before_it_is_called_done(monkeypatch):
+def test_a_shortcut_is_looked_at_and_still_not_called_done_on_the_models_word(monkeypatch):
+    """Until 0.9.17 the second look of the model was enough. The approved rule
+    since 0.9.18: no proof, so the person hears that it could not be checked."""
+
     async def script(pc):
         assert await pc.ask("سوي الشي الغريب في البرنامج", wait=20) == ["press ctrl+r", "press f9"]
-        assert pc.s.unseen == set()
+        assert pc.s.unseen == {pc.s.tasks.recent(1)[0].id}
 
     built = play(
         monkeypatch,

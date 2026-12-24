@@ -544,6 +544,10 @@ class Action:
     # not): only the examples as written count, never another verb.
     verbs_matter: bool = False
 
+    def said(self, arabic: bool) -> str:
+        """The command as a person says it: an example, which always runs it."""
+        return next((e for e in self.examples if e.isascii() != arabic), self.examples[0])
+
 
 def _press(*chords: str) -> tuple[str, ...]:
     return tuple(f"press {c}" for c in chords)
@@ -862,6 +866,8 @@ ACTIONS: tuple[Action, ...] = (
         ("window maximize",),
         (
             "كبر الشاشه",
+            "تكبير الشاشه",
+            "تكبير النافذه",
             "كبر هالنافذه",
             "كبرها",
             "كبره",

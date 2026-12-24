@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from . import catalog
-from .plan import _JOB_VERBS, _pronoun
+from .plan import JOB_VERBS, _pronoun
 from .text import fold
 
 MAX_PHRASE_WORDS = 6
@@ -34,7 +34,7 @@ _MEANS = re.compile(
 _DROP = re.compile(
     r"^(?:يعني|معناها|معناه|قصدي|اقصد|أقصد|ابغاك|أبغاك|ابيك|أبيك|then|means|it\s+means|i\s+mean|you\s+should)\s+", re.I
 )
-_VERB = _JOB_VERBS | frozenset(fold(w) for w in catalog.ACTION_STEMS)
+_VERB = JOB_VERBS | frozenset(fold(w) for w in catalog.ACTION_STEMS)
 
 
 def _is_verb(word: str) -> bool:

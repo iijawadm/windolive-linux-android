@@ -18,7 +18,8 @@ The rules, in the order `ask` applies them while a job runs:
   an id of its own so the job's own commands and acknowledgements are not
   disturbed.
 - The same words as the running request, or as one that waits, are not
-  added twice.
+  added twice; nor is the same exact command in other words.
+- "cancel the search" takes that one waiting request back.
 - Anything else waits.
 
 A job that ends with a question to the user holds the queue for a while:
@@ -37,6 +38,8 @@ from dataclasses import dataclass, replace
 from .. import fast
 from ..audio.utterance import is_stop
 from ..commands import Command, parse_line, quote
+from ..fast.text import stem
+from . import broker
 from .fast_session import arabic
 
 CAPABILITY = "queue"
@@ -118,6 +121,27 @@ class Waiting:
     # Told the task it became (`Session.describe`), or why it never started.
     started: Callable[[dict], None] | None = None
     dropped: Callable[[str], None] | None = None
+    request: broker.Request | None = None  # its record at the door
+
+
+# "لا تفتح المفكرة", "الغي طلب المفكرة", "cancel the search": one request is taken back.
+_TAKES_BACK = frozenset(
+    fast.key_of(w) for w in "الغي الغ كنسل بطلت بلاش انسى انس شيل cancel forget skip drop".split()
+) - {""}
+_ABOUT = frozenset(stem(w) for w in fast.words("طلب الطلب امر الامر حق عن من في the request one about"))
+
+
+def takes_back(text: str) -> tuple[str, ...]:
+    """The words that name the request `text` takes back; () when it does not."""
+    w = fast.words(text)
+    if len(w) < 2 or len(w) > 10 or w[0] not in _TAKES_BACK:
+        return ()
+    return tuple(s for s in map(stem, w[1:]) if s not in _ABOUT)
+
+
+def shared(text: str, other: str) -> int:
+    """How many words two requests have in common."""
+    return len({stem(w) for w in fast.words(text)} & {stem(w) for w in fast.words(other)})
 
 
 class QueueSession:
@@ -147,7 +171,8 @@ class QueueSession:
     def job(self, task) -> None:
         self._job = task
         if task is not None:
-            self._job_task = getattr(self, "current", None)
+            self._job_task = key = getattr(self, "current", None)
+            task.add_done_callback(lambda done, key=key: self._request_ended(key, done))
             task.add_done_callback(self._turn_freed)
 
     def queues(self) -> bool:
@@ -163,6 +188,51 @@ class QueueSession:
             self._hold(ANSWER_S)
             return
         self._advance()
+
+    # ------------------------------------------------- the record at the door
+    def _command(self, text: str) -> tuple[tuple[str, ...], bool]:
+        """(the exact command `text` comes down to, is it a direct one)."""
+        if not self.fast_windows() or self.fast_choice is not None:
+            return (), False
+        front = self.state.get("frontmost_app")
+        plan, _ = self._fast_plan(text, front if isinstance(front, str) else None, self.fast_phrases())
+        return (broker.fingerprint(plan.lines), True) if plan is not None else ((), False)
+
+    async def _begin(self, r, start):
+        """Start a request and tie its record to the task it became."""
+        try:
+            t = start()
+            if asyncio.iscoroutine(t):
+                t = await t
+        except BaseException as exc:
+            self.broker.end(r, broker.FAILED, str(exc))
+            raise
+        self.broker.run(r, t["task_id"])
+        return t
+
+    def _request_ended(self, key, task) -> None:
+        """A job is over: its request gets its end from what the code
+        recorded, never from what a model said."""
+        r = self.broker.of_task(key)
+        if r is None:
+            return
+        job = self.jobs.get(key)
+        notes = self.tasks.notes(key)
+        note = notes[-1] if notes else ""
+        outcome = job.outcome if job is not None else ""
+        if task.cancelled():
+            state = broker.STOPPED
+        elif key in self.asked:
+            state = broker.ASKED
+        elif key in self.unseen or outcome == "unchecked":
+            state = broker.UNCHECKED
+        elif key in self.stopped:
+            state = broker.FAILED
+        elif self.mode != "drive" and outcome != "said":
+            state = broker.PREVIEW
+        else:
+            state = broker.DONE
+        self.broker.end(r, state, note, job, says=note if outcome == "said" else "")
 
     def _hold(self, seconds: float) -> None:
         loop = asyncio.get_running_loop()
@@ -201,10 +271,14 @@ class QueueSession:
                     continue
                 self.request_pointer = item.pointer
                 try:
-                    if item.plan is not None:
-                        t = self._run_plan(item.text, item.plan, None, None, False, False)
-                    else:
-                        t = await self.start(item.text, user=item.user, context=item.context, learn=item.learn)
+                    r = item.request or self.broker.add(item.text, broker.TIMER, known=True)
+
+                    def begin(item=item):
+                        if item.plan is not None:
+                            return self._run_plan(item.text, item.plan, None, None, False, False)
+                        return self.start(item.text, user=item.user, context=item.context, learn=item.learn)
+
+                    t = await self._begin(r, begin)
                 except Exception as exc:  # noqa: BLE001 - one request that cannot start never blocks the rest
                     log(f"queue: a waiting request did not start ({type(exc).__name__})")
                     self._drop(item, str(exc))
@@ -223,8 +297,9 @@ class QueueSession:
             return f"ما قدرت أبدأ «{said}»، فكمّلت باللي بعده."[:300]
         return f"Could not start “{said}” ({str(exc)[:120]}); went on with the next one."[:300]
 
-    @staticmethod
-    def _drop(item: Waiting, why: str) -> None:
+    def _drop(self, item: Waiting, why: str) -> None:
+        if item.request is not None:
+            self.broker.end(item.request, broker.WITHDRAWN, why)
         if item.dropped is not None:
             item.dropped(why)
 
@@ -282,9 +357,18 @@ class QueueSession:
             log(f"queue: {len(dropped)} waiting request(s) dropped ({why})")
         return len(dropped) + later
 
-    def _same(self, text: str) -> int | None:
+    def _same(self, text: str, command=()) -> int | None:
         """0 when `text` is the running request, its place when it waits
-        already, None when it is new."""
+        already, None when it is new. The same exact command counts, in
+        whatever words ("افتح سطح المكتب", "أظهر سطح المكتب"); a step that is
+        meant to repeat ("ارفع الصوت") has none (`broker.fingerprint`)."""
+        if command:
+            now = self.broker.of_task(self.current)
+            if now is not None and now.print == command:
+                return 0
+            for i, item in enumerate(self.waiting, 1):
+                if item.request is not None and item.request.print == command:
+                    return i
         key = fast.key_of(text)
         if not key:
             return None
@@ -296,23 +380,112 @@ class QueueSession:
                 return i
         return None
 
-    async def ask(self, text, *, user=False, context="", learn=None, started=None, dropped=None, wait=True) -> dict:
+    def _take_back(self, words) -> Waiting | None:
+        """The one waiting request these words name, taken out of the line."""
+        fits = [i for i in self.waiting if set(words) <= {stem(w) for w in fast.words(i.text)}]
+        if len(fits) != 1:
+            return None
+        self.waiting.remove(fits[0])
+        self._drop(fits[0], "the user took it back")
+        return fits[0]
+
+    async def replace_request(self, text: str) -> None:
+        """`text` replaces a request made before: the one it has most words in
+        common with, the newest among equals. One that waits only leaves the
+        line; the running one is stopped."""
+        title = self._running_title() if self.current is not None else ""
+        best = max(self.waiting, key=lambda i: shared(text, i.text), default=None)
+        for item in self.waiting:
+            if best is not None and shared(text, item.text) == shared(text, best.text):
+                best = item
+        if best is not None and shared(text, best.text) >= max(1, shared(text, title)):
+            self.waiting.remove(best)
+            self._drop(best, "replaced by a changed request")
+            await self._tell_queue()
+        elif self.current is not None:
+            await self.stop(notify=False, why="the voice assistant replaced it with a changed request", keep_queue=True)
+
+    def _source(self, text: str, user: bool) -> str:
+        return broker.LESSON if self._names_a_way(text) else broker.TYPED if user else broker.VOICE
+
+    async def _told(self, say: str, **out) -> dict:
+        await self.emit("say", text=say)
+        return {**out, "say": say}
+
+    async def _at_the_door(self, text: str, command, source: str) -> dict | None:
+        """What is settled before anything runs or waits: a "yes" said to a
+        question that only a click answers, a command that was done a moment
+        ago, and one that failed as often as it may be tried."""
+        ar = arabic(text)
+        if self.broker.consent is not None and fast.is_yes_or_no(text):
+            return await self._told(
+                "الموافقة بالزر فقط: اضغط نعم أو لا في النافذة اللي على الشاشة."
+                if ar
+                else "Only a click counts here: press Yes or No in the window on the screen.",
+                consent=True,
+            )
+        if self.fast_choice is not None or self.open_question is not None:
+            return None  # an answer may be any words
+        if (r := self.broker.twin(text, command, source)) is not None:
+            log(f"request {r.n}: said again right after it was done; not run again")
+            return await self._told("تم قبل لحظات." if ar else "That was done a moment ago.", again=True)
+        if (r := self.broker.worn_out(text, command)) is not None:
+            log(f"request {r.n}: failed {broker.MAX_TRIES} times; not tried again")
+            why = r.why.partition(" [")[0]
+            return await self._told(
+                f"جربته {broker.MAX_TRIES} مرات وما ضبط، فوقفت. السبب: {why}"[:400]
+                if ar
+                else f"I tried it {broker.MAX_TRIES} times and it did not work, so I stopped. Why: {why}"[:400],
+                worn_out=True,
+            )
+        return None
+
+    async def ask(
+        self,
+        text,
+        *,
+        user=False,
+        context="",
+        learn=None,
+        started=None,
+        dropped=None,
+        wait=True,
+        source=None,
+        **run,
+    ) -> dict:
         """Start `text`, or let it wait its turn. The task as `start` gives
         it, or a dict that says what happened instead: `queued` (its place),
         `beside` (a level set at once), `stopped`, `cleared`.
 
         wait=False is for the connection's own reader: it cannot wait for
         the app's answer to a level set beside the job, because that answer
-        arrives through it. The level is then set in the background."""
-        if not self.queues():
-            return await self.start(text, user=user, context=context, learn=learn)
+        arrives through it. The level is then set in the background.
+
+        Every request comes through here, whoever made it (server/broker.py).
+        `run`: what an MCP client names besides the words (mode, models)."""
         if not text.strip():
             raise ValueError("empty task")
+        source = source or self._source(text, user)
+        command, known = self._command(text)
+        words_only = is_stop(text) or clears_rest(text) or fast.undo.bare(text)
+        if not words_only and (settled := await self._at_the_door(text, command, source)) is not None:
+            return settled
+
+        def go():
+            r = self.broker.add(text, source, command, known)
+            return self._begin(r, lambda: self.start(text, user=user, context=context, learn=learn, **run))
+
+        if not self.queues() or source == broker.MCP:
+            # Another program needs its task at once, so it never waits in the
+            # line: while anything of the user's runs or waits it is refused.
+            if source == broker.MCP and self.waiting:
+                raise ValueError("busy: the user's own requests are waiting")
+            return await go()
         busy = self.turn_busy()
         if not busy and (not self.waiting or self._hold_until is not None):
             # The turn is free: nothing waits, or we asked and this is the answer.
             self._unhold()
-            return await self.start(text, user=user, context=context, learn=learn)
+            return await go()
         ar = arabic(text)
         if is_stop(text):
             # Typed, or passed on by the voice: the stop word beats everything.
@@ -348,12 +521,17 @@ class QueueSession:
             self._beside_tasks.add(task)
             task.add_done_callback(self._beside_tasks.discard)
             return {"beside": None}
-        if (place := self._same(text)) is not None:
+        if (words := takes_back(text)) and (gone := self._take_back(words)) is not None:
+            await self._tell_queue()
+            said = " ".join(gone.text.split())[:TITLE_CHARS]
+            return await self._told(f"شلت «{said}» من الانتظار." if ar else f"Dropped “{said}”.", cleared=1)
+        if (place := self._same(text, command)) is not None:
             return {"queued": place, "count": len(self.waiting), "same": True}
         if len(self.waiting) >= MAX_WAITING:
             raise ValueError(f"busy: {MAX_WAITING} requests are waiting already")
         item = Waiting(text, user, context, learn, self.request_pointer, started, dropped)
         item.plan = self._meant_now(text)
+        item.request = self.broker.add(text, source, command, known)
         self.waiting.append(item)
         log(f"queue: a request waits ({len(self.waiting)} waiting)")
         await self._tell_queue()

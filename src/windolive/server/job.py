@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..commands import Command
+from ..commands import MUTATING, Command
 
 OK = "ok"  # the client ran it and reported no error
 FAILED = "failed"  # the client refused it or could not do it
@@ -53,6 +53,9 @@ class Job:
     # The client asked which one and the request names none: the code puts
     # the question (fast.choices.Choice), never the model.
     asking: object | None = None
+    placed: bool = False  # the model was told once where this request works (fast/place.py)
+    read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
+    page_unread: bool = False  # the person was told that a page could only be seen, not read
     just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
     outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
     summary: str = ""
@@ -87,6 +90,19 @@ class Job:
     def done_on(self, action: str) -> list[str]:
         """The names a `window ACTION "NAME"` line worked on, in order."""
         return [s.target for s in self.steps if s.state == OK and s.action == action and s.target]
+
+    def shown_done(self, parts: int = 1, saves: bool = False) -> bool:
+        """Does the record itself show that the request was done? `parts`:
+        how many jobs its words hold; `saves`: they ask for a file to be
+        saved. The last thing that was done has to be one the PC checked;
+        keys and clicks are not, and a window brought to the front, a wait or
+        words on the screen show nothing about the request."""
+        did = [s for s in self.worked() if s.cmd.verb in MUTATING - {"copy", "scroll"} and s.action != "front"]
+        if len(did) < max(1, parts) or self.owed is not None:
+            return False
+        if saves and not any(s.action == "save_as" for s in did):
+            return False
+        return did[-1].proof == "seen"  # brain.loop SEEN
 
     def end(self, outcome: str, summary: str = "") -> None:
         self.outcome, self.summary = outcome, summary

@@ -325,6 +325,9 @@ fn background_refuses_focus_stealing_element_lines_and_says_why() {
     // Pressing a button and typing into a field still run in Background.
     assert_eq!(r[3]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[4]["observed"]["via"], json!("ax-insert"));
+    // The field is read again, so the brain knows that the text is there.
+    assert_eq!(r[4]["observed"]["typed"], json!("seen"));
+    assert!(r[3]["observed"].get("typed").is_none());
     let acted = h.acted.borrow();
     assert_eq!(acted.len(), 2, "the refused lines never reached the backend: {acted:?}");
     assert!(acted.iter().all(|(_, a)| *a != AxAction::Focus));
@@ -353,6 +356,10 @@ fn text_for_a_word_processors_page_is_typed() {
         );
         assert_eq!(r[0]["ok"], json!(typed), "{r:?}");
         assert_eq!(!h.posted.borrow().is_empty(), typed);
+        if typed {
+            // The fake cannot read the page: nobody knows how the text came out.
+            assert_eq!(r[0]["observed"]["typed"], json!("unread"));
+        }
     }
 }
 

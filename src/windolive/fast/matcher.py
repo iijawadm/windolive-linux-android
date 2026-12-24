@@ -30,6 +30,7 @@ from functools import lru_cache
 from urllib.parse import quote, quote_plus
 
 from . import catalog
+from .buttons import PRESS
 from .text import fold, is_arabic, near, stem
 
 MIN_SCORE = 0.6
@@ -432,6 +433,37 @@ def match_action(words: tuple[str, ...], app_is_browser: bool) -> tuple[Match | 
     if action.browser_only and not app_is_browser:
         return None, f"{action.id} needs a browser in front"
     return Match("action", action.id, action.label, action.lines, action.scroll, round(best, 3)), "ok"
+
+
+# Said on top of a command without changing it: "أظهر سطح المكتب كامل".
+_WHOLE = frozenset(fold(w) for w in "كامل كامله كله كلها بالكامل تماما completely whole entire".split())
+NEAR_WORDS = 5  # a longer request says more than one short command
+
+
+def nearest(text: str, app_is_browser: bool) -> catalog.Action | None:
+    """The one built-in command a short request may mean although it is not
+    said clearly enough to run: for a question ("do you mean ...?"), never to
+    be run without a yes. Every word but one has to belong to the command,
+    with at least two of its own; None when two commands are as near."""
+    words = tuple(w for w in _example_words(text) if w not in _WHOLE)
+    if PRESS & set(clean(text).folded[:1]):
+        return None  # a button on the screen, by its name
+    if guarded(text, clean(text)) or not 2 <= len(words) <= NEAR_WORDS:
+        return None
+    prepared, known = _prepared()
+    scored = []
+    for p in prepared:
+        if p.action.browser_only and not app_is_browser:
+            continue
+        mine = [w for w in words if _in_vocab(w, p, known)]
+        own = {w for w in mine if w in p.keys}
+        if len(mine) < len(words) - 1 or len(own) < 2 or words[0] not in mine:
+            continue  # a first word it does not know is another job ("رتب سطح المكتب")
+        scored.append((max(_score(words, e, known) for e in p.examples), len(own), p.action))
+    scored.sort(key=lambda s: (-s[0], -s[1]))
+    if not scored or scored[0][0] < 0.5 or len(scored) > 1 and scored[1][:2] == scored[0][:2]:
+        return None
+    return scored[0][2]
 
 
 # ------------------------------------------------------------------- open

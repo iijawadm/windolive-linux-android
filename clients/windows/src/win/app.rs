@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
+use windolive_client_core::door::{self, Entry};
 use windolive_client_core::runner::Typed;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -928,6 +929,20 @@ static MISSED_DONE: AtomicUsize = AtomicUsize::new(NONE_MISSED);
 const NONE_MISSED: usize = usize::MAX;
 const MISSED_AFTER_MS: u32 = 2500;
 
+/// Tell the brain's door what the app did by itself. Never waited for by the
+/// window: a brain that is not running yet has nothing to be told.
+fn tell_door(entry: Entry) {
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return;
+    };
+    let Some(port) = door::port_of(app::brain_url()) else {
+        return;
+    };
+    if let Err(e) = door::tell(&door::control_file(&home, port), entry) {
+        log(&format!("door: {} not told ({e})", entry.name()));
+    }
+}
+
 /// Write the marked request down now (its timer, a new mark, or quitting).
 fn keep_missed() {
     let at = MISSED_AT.swap(NONE_MISSED, Ordering::SeqCst);
@@ -939,7 +954,10 @@ fn keep_missed() {
     };
     MISSED_DONE.store(at, Ordering::SeqCst);
     match crate::missed::save(&missed_path(), &super::cmdlog::today(), &one) {
-        Ok(n) => log(&format!("got me wrong: {n} kept on this PC")),
+        Ok(n) => {
+            log(&format!("got me wrong: {n} kept on this PC"));
+            std::thread::spawn(|| tell_door(Entry::Missed));
+        }
         Err(e) => log(&e),
     }
 }
@@ -1846,7 +1864,10 @@ fn worker(rx: Receiver<Job>) {
                 }
                 brain = None; // dropping our brain stops it
                 match ensure_brain(&exe, &mut brain) {
-                    Ok(b) => log(&format!("brain: ready at {}", b.url)),
+                    Ok(b) => {
+                        log(&format!("brain: ready at {}", b.url));
+                        tell_door(Entry::Settings);
+                    }
                     Err(e) => log(&format!("brain: {e}")),
                 }
                 continue;
@@ -3431,8 +3452,10 @@ fn start_teach(name: String) {
     super::bar::state(|s| (s.teaching, s.paused, s.steps) = (true, false, false));
     show(WATCHING, Phase::Teaching);
     std::thread::spawn(move || {
+        tell_door(Entry::TeachStart); // no other program acts while they show the job
         let result = super::teach::record(teach_shows);
         let (text, phase, ms) = taught(&name, result);
+        tell_door(Entry::TeachEnd);
         super::bar::state(|s| (s.teaching, s.paused, s.steps) = (false, false, false));
         BUSY.store(false, Ordering::SeqCst);
         show(&text, phase);
@@ -3499,11 +3522,14 @@ fn taught(name: &str, result: Result<Vec<crate::teach::Ev>, String>) -> (String,
         return ("Not saved.".into(), Phase::Done, 3000);
     }
     match save_way(name, &steps) {
-        Ok(()) => (
-            format!("Learned: \"{name}\". Ask for it by name and I will do it."),
-            Phase::Done,
-            9000,
-        ),
+        Ok(()) => {
+            tell_door(Entry::LessonSaved);
+            (
+                format!("Learned: \"{name}\". Ask for it by name and I will do it."),
+                Phase::Done,
+                9000,
+            )
+        }
         Err(e) => {
             log(&format!("teach: not saved: {e}"));
             (

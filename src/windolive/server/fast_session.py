@@ -135,6 +135,7 @@ class FastSession:
                 "last_picture",
                 "teach_pending",
                 "way_left",
+                "near_offer",
             )
         }
         phrases = self._fast_phrases
@@ -275,6 +276,10 @@ class FastSession:
                     self.teach_pending = (self.clock.now(), was, rest)
                 return started
             return None
+        if (reply := self._near_answer(text)) is not None:
+            if isinstance(reply, str):
+                return self.start_reply(text, reply, user=user)
+            return self._run_plan(said, reply, mode, decider, user, False)
         if (reply := self._fast_answer(text, app)) is not None:
             if isinstance(reply, str):
                 return self.start_reply(text, reply, user=user)
@@ -479,6 +484,8 @@ class FastSession:
                     target=fast.Target(intent.text, line),
                     tries=True,
                 )
+        if plan is None and (question := self._near_question(text, said, app, phrases)) is not None:
+            return self.start_reply(said, question, user=user)
         if plan is None:
             log(f"fast command: none ({why})")
             if (hint := freehand_hint(text)) and not self.mine_hint:
@@ -577,6 +584,74 @@ class FastSession:
             id="undo",
             key=fast.key_of(text),
             clears_target=False,
+        )
+
+    # ------------------------------------------------ "do you mean ...?"
+    def _near_question(self, text, said, app, phrases):
+        """One short question instead of a guess: a short request that is
+        nearly a built-in command ("do you mean ...?"), or one word that
+        does not say what to open or write. None: the planner's job."""
+        if self.open_question is not None:
+            return None  # these words may answer that question
+        ar = arabic(said)
+        if (verb := fast.lacks_object(text)) is not None:
+            if verb == "open":
+                q = "وش أفتح لك؟" if ar else "What shall I open?"
+            else:
+                q = "وش أكتب لك؟" if ar else "What shall I write?"
+            self.near_offer = (self.clock.now(), said, "")
+        else:
+            key = fast.key_of(text)
+            if phrases.blocked(key):
+                return None
+            near = fast.nearest(text, fast.files.is_browser(app or ""))
+            if near is None:
+                return None
+            q = f"تقصد «{near.label}»؟" if ar else f"Do you mean “{near.said(False)}”?"
+            self.near_offer = (self.clock.now(), said, near.id)
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.note_question(said, q)
+        log("fast command: not clear enough; the user is asked")
+        return q
+
+    def _near_answer(self, text):
+        """What an answer to `_near_question` does: a Plan, a reply, or None
+        when `text` is a new request (the planner still hears the question)."""
+        up, self.near_offer = self.near_offer, None
+        if up is None or not 0 <= self.clock.now() - up[0] <= QUESTION_S:
+            return None
+        _, said, about = up
+        ar = arabic(said) or arabic(text)
+        if fast.choices.is_cancel(text):
+            self.open_question = None
+            if about:
+                self._fast_write(self.fast_phrases().block, fast.key_of(said))  # not asked again right away
+            return "تمام، ما سويت شي." if ar else "OK, nothing was done."
+        if not about:
+            # "افتح" ... "كروم": both together are the request.
+            verb = fast.clean(said).written[0]
+            front = self.state.get("frontmost_app")
+            app = self.target_app or (front if isinstance(front, str) else None)
+            whole = f"{verb} {text}"
+            if fast.lacks_object(said) != "open" or self._fast_plan(text, app, self.fast_phrases())[0] is not None:
+                return None
+            plan, _ = self._fast_plan(whole, app, self.fast_phrases())
+            if plan is not None:
+                self.open_question = None
+                return replace(plan, request=whole)
+            return None
+        if not fast.is_yes(text):
+            return None
+        self.open_question = None
+        action = next(a for a in fast.catalog.ACTIONS if a.id == about)
+        return fast.Plan(
+            action.lines,
+            action.label,
+            kind="action",
+            id=action.id,
+            scroll=action.scroll,
+            request=said,
+            means=(said, action.said(arabic(said))),
         )
 
     # ----------------------------------------------------------- the choice
@@ -1022,6 +1097,7 @@ class FastSession:
             reply = await reply
         await self.emit("say", text=reply)
         self.tasks.note(reply, t.id)
+        self.jobs.of(t.id, t.title).end("said")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

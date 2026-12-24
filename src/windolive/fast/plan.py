@@ -84,6 +84,9 @@ class Plan:
     mail: mail.New | None = None  # the new message the line opens
     request: str = ""  # an answer: the request whose question it answers, in its own words
     resume: bool = False  # an answer in the middle of a job: the planner goes on with `request`
+    # ("do you mean ...?" was confirmed): these words, and the command they
+    # mean. Kept as a lesson once it has worked.
+    means: tuple[str, str] | None = None
 
 
 # ------------------------------------------------------------------ words
@@ -1223,7 +1226,7 @@ _JOIN = re.compile(
     re.I,
 )
 _GLUED = re.compile(r"(?:^|\s+)و(?=[^\W\d_]{2,})")
-_JOB_VERBS = (
+JOB_VERBS = (
     frozenset(_VERBS)
     | catalog.OPEN_VERBS
     | _PUT
@@ -1248,8 +1251,8 @@ def parts(text: str) -> list[str]:
             if not word.startswith("ال") and stem("و" + word) in _APPS:
                 continue  # "وورد", "واتساب": the و is the name's own
             if (
-                word in _JOB_VERBS
-                or _pronoun(word) in _JOB_VERBS
+                word in JOB_VERBS
+                or _pronoun(word) in JOB_VERBS
                 or any(word.startswith(s) for s in catalog.ACTION_STEMS)
             ):
                 out.append(piece[start : m.start()])
@@ -1325,7 +1328,7 @@ def jobs(text: str) -> list[str]:
 
     def starts(piece: str) -> bool:
         first = (clean(piece).folded or [""])[0]
-        verbs = _JOB_VERBS
+        verbs = JOB_VERBS
         return first in verbs or _pronoun(first) in verbs or any(first.startswith(s) for s in catalog.ACTION_STEMS)
 
     return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
@@ -1363,7 +1366,7 @@ def plan(
             and first
             and not (
                 _pronoun(first[0])
-                or first[0] in _JOB_VERBS
+                or first[0] in JOB_VERBS
                 or first[0] in files.SAVE_VERBS  # "واحفظي ..." is a job of its own
                 or named.written_next(clean(piece))
             )

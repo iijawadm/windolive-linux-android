@@ -142,6 +142,15 @@ def _where(cmd: Command, size: tuple[int, int] | None, ar: bool) -> str:
     return f"{'in' if at == 'middle' else 'at'} the {at} of the screen"
 
 
+def rewrite_question(request: str) -> str:
+    """One question for "clear it and write ...": the whole wish in the
+    user's own words, and what it costs."""
+    said = clean(request, 160)
+    if arabic(request):
+        return f"أسوي طلبك كله: «{said}»؟ اللي مكتوب الحين بينمسح."
+    return f"Do all of it: “{said}”? What is written there now is cleared."
+
+
 def question(
     cmd: Command,
     reason: str = "",

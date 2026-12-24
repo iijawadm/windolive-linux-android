@@ -2089,7 +2089,7 @@ class SafetyGate:
             v = self.text_rules(text)
             if v is not None:
                 return v
-            if has_line_break(text) and not self._sets_text(cmd):
+            if has_line_break(text) and not self._sets_text(cmd) and not self.writer_page:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS
@@ -2362,7 +2362,10 @@ class SafetyGate:
             )
             # What has focus is known when the client says a writing program
             # is in front: its page, where Return is a new line.
-            page = self.writer_page and presses_return(cmd)
+            breaks = (
+                cmd.verb in TEXT_VERBS and has_line_break(cmd.args["text"]) and not _tab_then_press(cmd.args["text"])
+            )
+            page = self.writer_page and (presses_return(cmd) or breaks)
             unknown = (self.ask_unknown_focus or sends_typed) and not page
             if unknown and not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"

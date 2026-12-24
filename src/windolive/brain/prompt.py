@@ -195,6 +195,10 @@ _WIN_OPEN_LINES = """- Do exactly what was asked, all of it and nothing more. "O
 - Open a browser only for a web page or when the user names it.
 - "Send the screenshot": it is on the clipboard since it was taken. Never take another. Open the app, press its message box, press ctrl+v, look that the picture is in the box, then send it once.
 - Press the button that was asked for, by its name in the list. "Send" is never "Talk", "Voice" or a microphone; when no Send is listed and the text is written, press return sends it.
+- Calculator: write the whole sum in one line, type "25*4=", never one key after another: in press #N the N is a place in the list, not the digit.
+- Numbers, prices, dates and times: copy them exactly from the list's text, never from the picture. Say which date a price is for, and whether it is one way or return, as the page says it.
+- After you choose something in a list box (a city, a date, a size), look at its value: it must be what the user named. If it is not, choose again before you go on.
+- The user named a site and another page is in front: open that site first, and work there.
 - A new empty note: open "Notepad", then press ctrl+n; type only after that. Minimize all but one: window desktop, then window front "Name".
 - A new folder: open "Desktop new folder NAME" (Downloads, Documents, Pictures, Music and Videos too, and inside a folder: open "Desktop/Trip new folder NAME"). It makes it and shows it; type nothing.
 - Look something up in the browser the user named: open "Edge search weather in Riyadh", open "Chrome search ..." (or "Chrome profile Work search ..."). A page in it: open "Edge link https://...". One line opens that browser on it; a plain link goes to the default browser instead. Never type into the page for it.
