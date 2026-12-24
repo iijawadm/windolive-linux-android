@@ -232,18 +232,29 @@ pub fn save_as(
     }
     let pid = process(probe::hwnd(front));
     press(keys)?;
-    let until = Instant::now() + OPENS;
+    let began = Instant::now();
+    let mut again = false;
     let (dialog, field) = loop {
         if let Some(d) = dialog_of(pid)
             && let Some(f) = control(d, NAME, "Edit")
         {
             break (d, f);
         }
-        if Instant::now() > until {
+        if began.elapsed() > OPENS {
             return Err(format!(
-                "save_unseen: the program did not open its Save as window ({})",
+                "save_unseen: the program did not open its Save as window, asked {} ({})",
+                if again { "twice" } else { "once" },
                 seen(pid)
             ));
+        }
+        // A key Windows accepted is not always one the program read (seen
+        // twice on the test machine, cause not known). The shortcut is
+        // pressed once more only while the very same window is still in
+        // front and no window of the program has opened: a Save as window
+        // that is on its way takes no second one, so this cannot save twice.
+        if !again && began.elapsed() > OPENS / 2 && window::front() == front {
+            again = true;
+            press(keys)?;
         }
         std::thread::sleep(Duration::from_millis(50));
     };

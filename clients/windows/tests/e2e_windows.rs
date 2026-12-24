@@ -1693,10 +1693,15 @@ fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
         "جملة جميلة في مستند جديد، رقم {} وكلمات مثل: مرحباً بالعالم!",
         std::process::id()
     );
+    // 0.9.17: the text goes over in one paste. What the person had copied
+    // is on the clipboard again afterwards.
+    let had = format!("copied before, {}", std::process::id());
+    assert!(win::paste::put(&had), "the clipboard could not be set");
     let before = b.input.focused_text();
     let typed = b
         .input
         .post(&[PlannedEvent::Unicode { text: text.clone() }], Mode::Drive, None);
+    let holds = win::paste::keep().and_then(|kept| kept.text());
     let mut after = None;
     let mut state = "unread";
     let until = Instant::now() + Duration::from_secs(5);
@@ -1748,8 +1753,14 @@ fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
         before.as_deref().map(str::len),
         after.as_deref().map_or(0, |t| t.chars().count())
     );
-    assert_eq!(typed.unwrap(), "hid-events");
+    assert_eq!(typed.unwrap(), "paste");
     assert_eq!(state, "seen", "typed {text:?}, read {after:?}");
+    assert_eq!(
+        after.as_deref().map(str::trim_end),
+        Some(text.as_str()),
+        "letter for letter"
+    );
+    assert_eq!(holds.as_deref(), Some(had.as_str()), "the clipboard holds what it held");
     assert!(
         count.is_some() && copied.is_some() && count != copied,
         "{count:?} -> {copied:?}"

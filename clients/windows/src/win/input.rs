@@ -352,24 +352,117 @@ impl WinInput {
                 None => Ok(()),
             }
         };
-        let driven = keys::drive_checked(
-            events,
-            screen,
-            &layout_fn(layout),
-            &mut self.held,
-            &mut send,
-            &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
-            &mut |ms, held| {
-                caught_up()?;
-                std::thread::sleep(Duration::from_millis(ms));
-                watch.check(held)
-            },
-            &mut check,
-        );
+        let mut run = |events: &[PlannedEvent], held: &mut keys::Hands| {
+            keys::drive_checked(
+                events,
+                screen,
+                &layout_fn(layout),
+                held,
+                &mut send,
+                &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+                &mut |ms, held| {
+                    caught_up()?;
+                    std::thread::sleep(Duration::from_millis(ms));
+                    watch.check(held)
+                },
+                &mut check,
+            )
+        };
+        // A `type` line's text goes over whole, in one paste
+        // (`win/paste.rs`); its keys, and text the clipboard cannot be
+        // borrowed for, go as keys, in the order planned. Events that move
+        // or press the pointer are one command with one path of their own,
+        // checked point by point, and are sent as they always were.
+        let typing = events.iter().all(|e| {
+            matches!(
+                e,
+                PlannedEvent::Unicode { .. }
+                    | PlannedEvent::KeyDown { .. }
+                    | PlannedEvent::KeyUp { .. }
+                    | PlannedEvent::Sleep { .. }
+            )
+        });
+        let mut pasted: Option<bool> = None;
+        let driven = (|| {
+            if !typing || events.is_empty() {
+                return run(events, &mut self.held);
+            }
+            let mut from = 0;
+            for (i, e) in events.iter().enumerate() {
+                let PlannedEvent::Unicode { text } = e else {
+                    continue;
+                };
+                if from < i {
+                    run(&events[from..i], &mut self.held)?;
+                }
+                from = i + 1;
+                for piece in keys::pieces(text) {
+                    let keys = match piece {
+                        keys::Piece::Paste(words) if self.held.is_empty() => {
+                            match paste(&words, &mut run, &mut self.held)? {
+                                Some(back) => {
+                                    pasted = Some(pasted.unwrap_or(true) && back);
+                                    continue;
+                                }
+                                None => words,
+                            }
+                        }
+                        keys::Piece::Paste(words) | keys::Piece::Keys(words) => words,
+                    };
+                    run(&[PlannedEvent::Unicode { text: keys }], &mut self.held)?;
+                }
+            }
+            match &events[from..] {
+                [] => Ok(()),
+                rest => run(rest, &mut self.held),
+            }
+        })();
         self.held_layout.after_batch(&self.held, layout);
         driven?;
-        Ok("hid-events")
+        Ok(match pasted {
+            None => "hid-events",
+            Some(true) => "paste",
+            Some(false) => "paste-clipboard-not-restored",
+        })
     }
+}
+
+/// Sends events as Drive mode does, with every check before each call.
+type Run<'a> = dyn FnMut(&[PlannedEvent], &mut keys::Hands) -> Result<(), String> + 'a;
+
+/// `words` handed to the app in front in one paste: the clipboard is
+/// borrowed, Ctrl+V is pressed through `run` (with every check a key press
+/// gets), and what the clipboard held is put back once the app has taken the
+/// text. Ok(None): the clipboard could not be borrowed and nothing was sent;
+/// the caller types the words with keys. Ok(Some(false)): pasted, and what
+/// the clipboard held could not be put back (said in the result, not hidden).
+fn paste(words: &str, run: &mut Run<'_>, held: &mut keys::Hands) -> Result<Option<bool>, String> {
+    let before = super::ax::focused_text();
+    let Some(kept) = super::paste::keep() else {
+        return Ok(None);
+    };
+    if !super::paste::put(words) {
+        super::paste::restore(&kept);
+        return Ok(None);
+    }
+    let key = |key: &str, down: bool| match down {
+        true => PlannedEvent::KeyDown { key: key.into() },
+        false => PlannedEvent::KeyUp { key: key.into() },
+    };
+    let sent = run(
+        &[
+            key("control", true),
+            key("v", true),
+            key("v", false),
+            key("control", false),
+        ],
+        held,
+    );
+    if sent.is_ok() {
+        super::paste::taken(before.as_deref());
+    }
+    let back = super::paste::restore(&kept);
+    sent.map(|()| Some(back))
 }
 
 /// How long one answer of the app in front is waited for, how many answers
