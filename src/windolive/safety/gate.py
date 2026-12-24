@@ -1659,6 +1659,10 @@ class TypedLine:
 
     text: str = ""
     overflow: bool = False
+    # What the latest typing line wrote, for the question before a Return:
+    # `text` is everything since the last Return, across requests, and read
+    # as one glued sentence (0.9.16 on a laptop).
+    last: str = ""
     power_menu: bool = False  # Win+X is open: a letter picks from it
 
 
@@ -2449,11 +2453,13 @@ class SafetyGate:
         if cmd.verb in TEXT_VERBS and not self.chords():
             line = self.typed_line + cmd.args["text"]
             rest = line_after(line)
+            self.line.last = cmd.args["text"] if rest is None else rest
             if rest is not None:
                 line, self.typed_overflow = rest, False
         elif self.enters_line(cmd):
             if not self.typed_line.endswith("\\"):
                 self.typed_line, self.typed_overflow = "", False
+                self.line.last = ""
                 return
             line = self.typed_line + "\n"  # a backslash continues the line
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:

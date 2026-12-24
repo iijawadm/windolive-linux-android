@@ -224,3 +224,16 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
     out, line = asyncio.run(go())
     assert [v.action for v in out] == ["allow", "allow", "deny"], [(v.action, v.reason) for v in out]
     assert out[-1].reason.endswith(TYPED_LINE_NOTE) and line.text == "sudo ls", "a denied Return leaves the line"
+
+
+def test_the_question_before_a_return_gets_the_latest_text_not_every_text_glued(monkeypatch):
+    """0.9.16 on a laptop: three requests typed into a note, then a Return
+    asked "Press Enter after «...»" with all three texts as one sentence."""
+    as_brain_host(monkeypatch, "windows")
+    g, _ = run(['type "first note"', 'type "second note"', 'type "326"'], platform="windows", live=False)
+    assert g.typed_line == "first notesecond note326", "the checks still read the whole line"
+    assert g.line.last == "326"
+    g, _ = run(['type "one\\ntwo"'], platform="windows", live=False)
+    assert g.line.last == "two", "a text with its own Return: what follows it"
+    g, _ = run(['type "abc"', "press return"], platform="windows", live=False)
+    assert g.line.last == "" and g.typed_line == ""

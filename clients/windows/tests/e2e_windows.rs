@@ -1590,6 +1590,7 @@ fn a_document_is_saved_by_name() {
 /// showed the whole path in its name field and closed, and the note was on
 /// the Desktop under the name Notepad suggests (its first line), not in the
 /// folder. The test above saves an empty note, which has no suggested name.
+/// (The runners have the older Notepad; see the first save below.)
 #[test]
 fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
     if !enabled() {
@@ -1622,6 +1623,12 @@ fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
         .input
         .post(&[PlannedEvent::Unicode { text: first.clone() }], Mode::Drive, None);
     std::thread::sleep(Duration::from_secs(1));
+    // The Notepad of Windows 11 opens its Save as window with a name of its
+    // own in the field (the note's first line). The Notepad here does that
+    // only for a note that has a file already, so the note is saved once
+    // first: the second Save as then opens with that file's name filled in.
+    let once = b.input.window("save_as", &format!("Desktop/{first}"));
+    std::thread::sleep(Duration::from_secs(1));
     let saved = b.input.window("save_as", &format!("Desktop/{folder}/{name}"));
     std::thread::sleep(Duration::from_secs(1));
     let named = |d: &std::path::Path, stem: &str| -> Vec<String> {
@@ -1647,7 +1654,8 @@ fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
         let _ = std::fs::remove_file(desktop.join(f));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(strays.is_empty(), "saved under the suggested name: {strays:?}");
+    assert_eq!(once.unwrap(), "save-as");
+    assert_eq!(strays.len(), 1, "the first save, and nothing else: {strays:?}");
     assert_eq!(saved.unwrap(), "save-as");
     assert_eq!(inside.len(), 1, "{inside:?}");
 }

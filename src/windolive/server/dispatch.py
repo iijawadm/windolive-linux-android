@@ -206,7 +206,7 @@ class WireGate(SafetyGate):
             verdict.target,
             app=s.target_app or "",
             request=task.title if task is not None else "",
-            typed=self.typed_line if presses_return(cmd) else "",
+            typed=(self.line.last or self.typed_line) if presses_return(cmd) else "",
             size=(frame.width, frame.height) if frame is not None else None,
         )
 

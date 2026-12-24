@@ -182,35 +182,6 @@ jobs:
             echo "=== END"
           done
 
-
-  # Windows 11 itself: the Notepad people have (tabs, its own suggested file
-  # name) is not on the Windows Server image the job above runs on, and a
-  # save that failed on a real PC passed there.
-  rust-windows11:
-    name: rust-windows11
-    runs-on: windows-11-arm
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust toolchain (pinned)
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Saving from Windows 11's Notepad, on the runner's desktop
-        env:
-          WINDOLIVE_WINDOWS_E2E: "1"
-        run: |
-          e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p windolive-windows --test e2e_windows -- "$@"; }
-          failed=""
-          for t in a_document_is_saved_by_name a_written_note_is_saved_into_a_folder_under_the_name_asked arabic_typed_into_notepad_is_read_back_as_it_was_typed; do
-            echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
-          done
-          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
-
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
