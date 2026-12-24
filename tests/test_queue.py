@@ -400,6 +400,9 @@ def voice(answer):
             asked.append(("stop", kw))
             return 2
 
+        async def replace_request(self, text):
+            asked.append(("replace", text))
+
     a = LiveAgent.__new__(LiveAgent)
     a.s, a.smart, a.memory, a.tasks, a.last_delegate = S(), True, None, set(), None
     a._watch = watched.append
@@ -411,7 +414,7 @@ def test_the_voice_is_told_that_a_request_waits():
     out = asyncio.run(a.tool_task("delegate", "افتح الوورد"))
     assert out["ok"] and out["state"] == "queued" and out["position"] == 2
     assert "NOT started" in out["note"] and "1 more" in out["note"]
-    assert not watched and a.last_delegate is None  # nothing runs yet
+    assert not watched and a.last_delegate[2] is None  # nothing runs yet
     # When its turn comes it is followed to its end like any delegated job.
     asked[0][1]["started"]({"task_id": 9, "state": "active"})
     assert watched == [9] and a.last_delegate[2] == 9
@@ -443,7 +446,8 @@ def test_undo_by_voice_is_told_as_a_stop_not_as_done():
 def test_a_changed_request_keeps_what_waits_and_stop_says_what_was_dropped():
     a, asked, _ = voice({"queued": 1, "count": 1})
     asyncio.run(a.tool_task("change", "افتح الوورد وكبره"))
-    assert asked[0] == ("stop", {"notify": False, "why": asked[0][1]["why"], "keep_queue": True})
+    # Which one it replaces, the running or a waiting one, is the session's to find.
+    assert asked[0] == ("replace", "افتح الوورد وكبره") and asked[1][0] == "افتح الوورد وكبره"
     a, asked, _ = voice({})
     out = asyncio.run(a.tool_task("stop"))
     assert "2 request(s) that waited were dropped" in out["note"]

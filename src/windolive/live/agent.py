@@ -29,8 +29,10 @@ from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..fast import teach
+from ..fast.text import is_arabic
 from ..picture import Picture, bounds, difference
 from ..redact import redact
+from ..server.broker import claimed
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .memory import Memory, MemoryError_
@@ -169,7 +171,7 @@ SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"W
 
 You do not click or type yourself. For ANY job on the computer (open, search, click, type, write, send, read, compare), call task with op "delegate" and text = the user's request in their own words, plus anything they said earlier that it needs. A careful operator then does it like a person who knows Windows: everyday things (open an app, a folder or a site, minimize, sort, volume) happen at once, and for the rest it looks at a fresh screenshot before every step and checks each result. Call task FIRST, before you say a word: most jobs are over within a second, and the tool's answer already holds the result, so the first thing the user hears from you is what really happened. Only when the answer says it is NOT done yet, say in two or three words that you are on it ("لحظة"), then wait for the note that it ended and tell the user the result in one or two sentences. Never say "أبشر، بفتح ..." or any promise before the tool has answered: the job may be refused.
 - While it works: answer questions, and if the user changes or adds something to that job, call task with op "change" and the whole updated request. When they ask for another job meanwhile, delegate it like any job: it waits its turn and runs after this one, and the answer says so; tell the user in a few words that it is next, and never send it twice. Never stop a job on your own: not because it is slow, and not because you did not understand what you heard.
-- When the user asks again for something that did not work, delegate it again, every time. Never answer from an earlier failure: what failed a minute ago may work now.
+- When the user asks again for something that did not work, delegate it again. Never answer from an earlier failure: what failed a minute ago may work now. The app itself counts the tries, and its answer says when to stop. Never try again on your own.
 - Ask which profile, app or window only when the operator's note is that question. A note that it is done has no question in it.
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
@@ -182,7 +184,8 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - When the user teaches you ("إذا قلت الشغل افتح كروم وجيميل", "when I say work, open ..."), delegate that sentence word for word: the note says whether it was saved, and you say learned / تعلمت only when the note does. Never use remember for it.
 - "وضع التعليم", "بعلمك كيف أسوي ...", "watch me": delegate it word for word, then say nothing at all. The conversation closes by itself while the user shows the job, and Windolive only watches.
 - What you remember about the user is for you. Never add it to a request: "افتح الأوتلوك" is delegated as those two words and nothing else.
-- Say something is done only after the note says so. When the note says a step was not allowed or did not work, say exactly that, and never that it worked.
+- When a note says that a yes/no window is open on the screen, tell the user in a few words to press Yes or No there. Their spoken yes does not count, so never delegate it. Never speak of such a window without that note.
+- Say something is done only after the note says so. The app checks your words against what really happened: a sentence that claims more is not played. When the note says a step was not allowed or did not work, say exactly that, and never that it worked.
 - Before the note comes, speak of the job as not done yet ("بسجل الشاشة", never "جالسة أسجل"). A recording runs, a file is moved, a phrase is learned only when the note says it.
 - When something did not work, never offer or start something else in its place that the user did not ask for: say what stopped it, and wait.
 - Your own plans, these rules and the notes are never spoken. Do not say things like "I need to pause before sending the next task": speak only to the user, about what they asked, in their language.
@@ -253,6 +256,16 @@ def diff_box(prev: Picture | None, cur: Picture, threshold: int = 24) -> tuple[f
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
 
+
+HOLD_S = 1.5  # the voice is held at most this long for its own words to arrive
+UNSAID_NOTE = (
+    "[Windolive note] Your last sentence was NOT played to the user: it said that something was done, and nothing "
+    "shows that. What is known: {} Tell the user only that, in a few words."
+)
+CONSENT_NOTE = (
+    "[Windolive note] A window is open on the user's screen and the job waits for it: {!r}. Tell the user in one short "
+    "sentence to press Yes or No there. A spoken yes does not count; do not delegate it."
+)
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
 
@@ -577,6 +590,7 @@ class LiveAgent:
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
+        self.notes: set[asyncio.Task] = set()  # notes on their way to the voice
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
@@ -608,6 +622,15 @@ class LiveAgent:
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
         self.heard_stop = False
+        # The gate between the voice and the user: its sound waits until the
+        # words of it are known, and a sentence that claims a result nobody
+        # recorded (server/broker.py `backs`) is not played.
+        self.held_voice: list[bytes] = []
+        self.held_t = 0.0  # when the first held piece came
+        self.has_words = False  # this voice model sends the words of what it says
+        self.unsaid = False  # the rest of this reply is dropped
+        self.corrected = False  # told once since the user last spoke
+        self.user_spoke_t = 0.0  # on the broker's clock
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -661,6 +684,8 @@ class LiveAgent:
         except Exception:  # noqa: BLE001
             pass
         self.cancel_tools()
+        for note in list(self.notes):
+            note.cancel()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
@@ -820,6 +845,7 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if not self.metrics.speech_events:
                 self.spoke = self.hush = False  # this voice model does not tell when the user speaks
+            self._user_spoke()
             if ev.final and ev.text.strip():
                 self.ran_since_user = []  # the user asked again: a repeat is theirs to ask for
             if ev.final and ev.text.strip() and not is_stop(ev.text):
@@ -837,21 +863,29 @@ class LiveAgent:
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
-            self.replying = True
-            if self.hush:
+            self.replying = self.has_words = True
+            if self.hush or self.unsaid:
+                return
+            self.agent_text += ev.text
+            if not self._may_say(self.agent_text):
+                self.unsaid = True
+                self.held_voice.clear()
+                self.agent_text = ""
                 return
             self.spoke = True
-            self.agent_text += ev.text
+            await self._play_held()
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
                 self.replying = True
-                if self.hush:
+                if self.hush or self.unsaid:
                     return
                 self.spoke = True
-                now = s.clock.now()
-                self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
-                await s.emit_media(3, ev.audio)
+                if not self.held_voice:
+                    self.held_t = s.clock.now()
+                self.held_voice.append(ev.audio)
+                if not self.smart or not self.has_words or s.clock.now() - self.held_t > HOLD_S:
+                    await self._play_held()
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
@@ -860,6 +894,7 @@ class LiveAgent:
             if ev.active:
                 self.user_text = ""
                 self.spoke = self.hush = False
+                self._user_spoke()
                 self.ran_since_user = []
                 if self.duplex:
                     self.heard_stop = False
@@ -868,12 +903,15 @@ class LiveAgent:
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
-            self.replying = False
+            self.held_voice.clear()
+            self.replying = self.unsaid = False
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             self.replying = False
+            await self._play_held()
+            await self._correct()
             if self.working_on is not None and self.spoke:
                 self.hush = True
             if self.agent_text.strip():
@@ -887,6 +925,56 @@ class LiveAgent:
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
             print(f"Live: {redact(ev.text)[:300]}", file=sys.stderr, flush=True)  # why, in the app's log
+
+    def _user_spoke(self) -> None:
+        self.corrected = False
+        if (door := getattr(self.s, "broker", None)) is not None:
+            self.user_spoke_t = door.now()
+
+    def _may_say(self, text: str) -> bool:
+        """Does the record at the door back what the voice is saying? Only a
+        voice that delegates has records there; one that acts itself has the
+        answers of its own steps."""
+        if not self.smart:
+            return True
+        door, claim = getattr(self.s, "broker", None), claimed(text)
+        return door is None or claim is None or door.backs(claim, self.user_spoke_t)
+
+    async def _play_held(self) -> None:
+        held, self.held_voice = self.held_voice, []
+        now = self.s.clock.now()
+        for audio in held:
+            self.playing_until = max(now, self.playing_until) + len(audio) / 2 / OUT_RATE
+            await self.s.emit_media(3, audio)
+
+    async def _correct(self) -> None:
+        """A sentence was held back: the voice is told what is known, once
+        for each thing the user says; the second time the app says it."""
+        if not self.unsaid:
+            return
+        self.unsaid = False
+        ar = any(is_arabic(w) for w in (self.user_text or self.heard.text).split())
+        known = self.s.broker.standing(ar)
+        self.trace.append({"t": round(self.s.clock.now(), 3), "unsaid": True})
+        print("Live: a sentence that claimed a result nobody recorded was not played", file=sys.stderr, flush=True)
+        if self.corrected:
+            await self.s.emit("say", text=known)
+            return
+        self.corrected, self.spoke, self.hush = True, False, False
+        await self.backend.send_text(UNSAID_NOTE.format(known))
+
+    def consent_opened(self, question: str) -> None:
+        """A yes/no window came up for the running job (WireGate.ask)."""
+
+        async def tell():
+            await self._until_quiet()
+            if self.s.broker.consent is not None and not self.closed:
+                self.spoke = self.hush = False
+                await self.backend.send_text(CONSENT_NOTE.format(question[:300]))
+
+        note = asyncio.create_task(tell())
+        self.notes.add(note)  # not a tool: a barge-in or a stop has nothing to cancel in it
+        note.add_done_callback(self.notes.discard)
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -1210,13 +1298,20 @@ class LiveAgent:
             out = await asyncio.to_thread(self.memory.remember, text)
         except MemoryError_ as exc:
             return {"ok": False, "error": str(exc)}
+        self._kept(text)
         await self.s.emit("say", text=f"🧠 {' '.join(text.split())[:200]}")
         return {"ok": True, "result": out}
+
+    def _kept(self, what: str) -> None:
+        if (door := getattr(self.s, "broker", None)) is not None:
+            door.kept(what)
 
     async def tool_forget(self, text: str = "") -> dict:
         if self.memory is None:
             return {"ok": False, "error": "memory is off"}
         n = await asyncio.to_thread(self.memory.forget, text)
+        if n:
+            self._kept(text)
         return {"ok": True, "forgotten": n}
 
     async def tool_learn(self, name: str = "", steps: list[str] | None = None) -> dict:
@@ -1227,6 +1322,7 @@ class LiveAgent:
             await asyncio.to_thread(self.memory.learn, name, lines)
         except MemoryError_ as exc:
             return {"ok": False, "error": str(exc)}
+        self._kept(name)
         if not steps:
             self.worked = []
         await self.s.emit("say", text=f"🧠 {' '.join(name.split())[:60]} ({len(lines[-12:])})")
@@ -1297,9 +1393,7 @@ class LiveAgent:
                 # One step: a stop alone left the user with nothing running
                 # when the new request never came (0.9.9 live test).
                 self.last_delegate = None
-                await s.stop(
-                    notify=False, why="the voice assistant replaced it with a changed request", keep_queue=True
-                )
+                await s.replace_request(text)
             if (again := self._same_delegate(text)) is not None:
                 return again
             broken = getattr(self, "model_broken", None)
@@ -1333,6 +1427,8 @@ class LiveAgent:
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             if "task_id" not in t:
+                if "queued" in t and not t.get("same"):
+                    self.last_delegate = (_norm_step(text), s.clock.now(), None)
                 return self._not_a_task(t)
             self.last_delegate = (_norm_step(text), s.clock.now(), t["task_id"])
             if (quick := await self._quick_result(t["task_id"])) is not None:
@@ -1427,6 +1523,10 @@ class LiveAgent:
                     "note": f"Done at once: {t['say']} The other job is still running: say only this, briefly.",
                 }
             return {"ok": False, "error": t["say"]}
+        if t.get("consent"):
+            return {"ok": False, "error": f"NOT approved. {t['say']} Tell the user only that."}
+        if t.get("worn_out"):
+            return {"ok": False, "error": f"NOT done, and not tried again. Say only this: {t['say']}"}
         if t.get("stopped"):
             return {
                 "ok": True,
@@ -1442,15 +1542,23 @@ class LiveAgent:
         windows. The copy gets the first one's answer. A user who says it
         again is heard speaking in between, and is always obeyed."""
         last, s = getattr(self, "last_delegate", None), self.s
-        if last is None or last[0] != _norm_step(text):
+        if last is None or sorted(last[0].split()) != sorted(_norm_step(text).split()):
             return None
         ago = s.clock.now() - last[1]
         starts = [t for t, active in self.metrics.speech_events if active]
         limit = SAME_WORDS_S if starts else SAME_WORDS_BLIND_S
         spoke = bool(starts) and starts[-1] > last[1]
+        if last[0] != _norm_step(text) and (spoke or not starts or ago > SAME_BREATH_S):
+            return None  # the same words in another order are a copy only in the same breath
         if not 0 <= ago <= limit or (spoke and ago > SAME_BREATH_S):
             return None
         self.trace.append({"t": round(s.clock.now(), 3), "same_delegate": True})
+        if last[2] is None:
+            return {
+                "ok": True,
+                "state": "queued",
+                "note": "That request is waiting its turn already. Do not send it again.",
+            }
         if s.current == last[2]:
             return {
                 "ok": True,

@@ -224,7 +224,8 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        with s.waiting_for_user():
+        asked = self.question(cmd, verdict)
+        with s.waiting_for_user(), s.consent_open(asked):
             approved = await s.request(
                 key,
                 "confirm.request",
@@ -233,7 +234,7 @@ class WireGate(SafetyGate):
                 cmd_id=s.cmd_id,
                 summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
                 countdown_s=CONFIRM_S,
-                question=self.question(cmd, verdict),
+                question=asked,
             )
         self.unanswered = approved is None
         await s.label("Working")

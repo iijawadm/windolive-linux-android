@@ -9,6 +9,7 @@
 pub mod backend;
 pub mod consent;
 pub mod disclosure;
+pub mod door;
 pub mod fakes;
 pub mod lane;
 pub mod lines;

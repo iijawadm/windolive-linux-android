@@ -65,7 +65,7 @@ def _web_search_here(app: str | None) -> bool:
 
 
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "numbers", "plan",
+    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 
@@ -231,6 +231,19 @@ def meant(text: str) -> str | None:
     they meant by the request before; None for any other sentence."""
     m = _MEANT.match(text[:300]) if isinstance(text, str) else None
     return m.group(1).strip(" .،!") or None if m else None
+
+
+_YES_NO = frozenset(
+    fold(w)
+    for w in "نعم ايوه ايوا اي أجل اجل موافق اوكي اوك تمام اكيد لا لأ yes yeah yep ok okay sure approve no nope".split()
+)
+_WITH_IT = frozenset(fold(w) for w in "اضغط اضغطي سوي سويها يلا على زر press click it go ahead please".split())
+
+
+def is_yes_or_no(text: str) -> bool:
+    """Is `text` nothing but a yes or a no ("نعم", "ايوه موافق", "اضغط نعم")?"""
+    w = words(text[:80]) if isinstance(text, str) else []
+    return 0 < len(w) <= 4 and any(x in _YES_NO for x in w) and all(x in _YES_NO or x in _WITH_IT for x in w)
 
 
 def is_correction(text: str) -> bool:

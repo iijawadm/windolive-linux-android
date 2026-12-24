@@ -25,6 +25,7 @@ def test_01_open_chrome_runs_without_any_model(monkeypatch):
 
     async def script(pc):
         assert await pc.ask("افتح كروم") == ['open "Chrome profile ?"']
+        pc.later()
         assert await pc.ask("open Chrome") == ['open "Chrome profile ?"']
         assert pc.problems == []
 

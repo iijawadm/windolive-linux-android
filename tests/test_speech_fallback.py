@@ -40,6 +40,7 @@ def _started(monkeypatch, cfg):
 
     async def start(text, user=False, **_):
         said.append(text)
+        return {"task_id": 1}
 
     async def run():
         s = Session(cfg)
@@ -171,6 +172,7 @@ def _receive(data, pointer_before=None):
 
         async def start(text, user=False, **_):
             started.append((text, user))
+            return {"task_id": 1}
 
         async def stop(*args, **_k):
             if not args:  # a stop word; close() calls stop(False) on the way out

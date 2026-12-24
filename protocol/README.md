@@ -110,11 +110,30 @@ and the words of the next one, after every change.
   once. Its `computer.commands` line carries a `cmd_id` that starts with
   `q_`, beside the running job's own commands, and is acknowledged like any
   other.
-- The same words as the running request or a waiting one are not added again.
+- The same command as the running request or a waiting one is not added
+  again, in whatever words it is said. Steps that are meant to repeat
+  (louder, brighter, the next tab, undo) are always added.
+- "cancel" with the name of one waiting request takes that one back; it
+  never runs.
+- While `confirm.request` is open, "yes" or "no" in words is neither an
+  answer nor a new request: only `confirm.reply` answers it.
 - After a job that ended with a question to the user, the next request is
   taken as the answer and runs before what waits.
 
 Without the capability a request made while a job runs is refused, as before.
+
+When the connection a job belongs to drops in the middle of it, the job
+ends. The brain sends `error` with code `cut`, or a `say` in the app's next
+session, that names what was done and what was not. Nothing is repeated on
+its own after a reconnect.
+
+### What the app does by itself
+
+The app tells the brain's control endpoint (`~/.windolive/control-<port>`)
+that something happened, with `{"op": "entry", "kind": ...}`: `settings`,
+`teach_start`, `teach_end`, `lesson_saved` or `missed`. Only the kind is
+sent, never a setting, a key or the person's words. Between `teach_start`
+and `teach_end` other programs' `run_task` and `act` are refused as busy.
 
 ### A stop the client confirms (capability `stop`)
 

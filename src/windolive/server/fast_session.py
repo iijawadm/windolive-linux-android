@@ -1022,6 +1022,7 @@ class FastSession:
             reply = await reply
         await self.emit("say", text=reply)
         self.tasks.note(reply, t.id)
+        self.jobs.of(t.id, t.title).end("said")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

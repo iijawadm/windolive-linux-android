@@ -65,6 +65,7 @@ def test_the_twenty_most_common_jobs_run_exactly_and_at_once(monkeypatch):
         for job, (lines, phrases) in TOP_TWENTY.items():
             for text in phrases:
                 pc.s.fast_done = pc.s.fast_target = pc.s.fast_choice = None  # each on its own
+                pc.later()
                 confirms, problems, t0 = len(pc.confirms), len(pc.problems), time.perf_counter()
                 try:
                     ran = await pc.ask(text)
