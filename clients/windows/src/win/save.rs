@@ -158,10 +158,11 @@ fn seen(pid: u32) -> String {
         true.into()
     }
     let front = probe::hwnd(window::front());
+    // Another program's window is not described at all.
     let whose = if process(front) == pid {
-        "this program"
+        format!("a {} window of this program", class(front))
     } else {
-        "another program"
+        "a window of another program".to_string()
     };
     let mut all: Vec<HWND> = Vec::new();
     // SAFETY: the callback only runs during this call.
@@ -174,8 +175,7 @@ fn seen(pid: u32) -> String {
         .take(8)
         .collect();
     format!(
-        "in front: a {} window of {whose}; this program shows: {}",
-        class(front),
+        "in front: {whose}; this program shows: {}",
         if own.is_empty() {
             "nothing".into()
         } else {
