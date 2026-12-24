@@ -973,6 +973,22 @@ fn only_full_screen_with_real_control_may_move_the_pointer_to_show_a_step() {
     assert!(*h.may_point.borrow());
 }
 
+/// What a backend keeps for the lines that come with an `open` (a window
+/// still to come, on Windows) ends with those lines: it is told once, after
+/// the last of them, and not between them.
+#[test]
+fn the_backend_is_told_when_the_commands_sent_together_are_over() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    let batch = json!([
+        {"cmd_id": "c1", "line": "open \"fixtureapp\"", "frame_seq": 1, "mode": "drive"},
+        {"cmd_id": "c2", "line": "press control+n", "frame_seq": 1, "mode": "drive"},
+    ]);
+    let r = command(&mut brain, &mut c, batch);
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!(*h.batches.borrow(), [1]);
+}
+
 #[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let open = |name: &str, mode: &str| {

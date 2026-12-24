@@ -896,7 +896,20 @@ fn the_screen_is_recorded_and_the_video_is_there() {
         "a refused stop changes nothing"
     );
     let start = Instant::now();
-    assert_eq!(b.input.window("record_start", "").unwrap(), "record-start");
+    let started = b.input.window("record_start", "");
+    if started.is_err() {
+        // The recorder's own reason is in the app's log, not in the answer
+        // (which is about the fallback that was tried after it).
+        let log = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
+            .join("Windolive")
+            .join("app.log");
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        for line in said.lines().filter(|l| l.contains("recorder")) {
+            eprintln!("app.log: {line}");
+        }
+        eprintln!("record_start failed after {} ms", start.elapsed().as_millis());
+    }
+    assert_eq!(started.unwrap(), "record-start");
     eprintln!("record_start: {} ms", start.elapsed().as_millis());
     assert!(win::film::on());
     assert_eq!(b.input.device().and_then(|d| d.recording), Some(true));
@@ -1548,6 +1561,10 @@ fn a_document_is_saved_by_name() {
         return;
     }
     win::init().unwrap();
+    // As in the app, which never sends a key without its input hooks: a
+    // second press of the shortcut inside one command is refused without
+    // them ("the input hooks are lost"), which is what this test met once.
+    let _monitor = win::monitor::Monitor::start().unwrap();
     let mut b = win::backends(None, false).unwrap();
     let name = format!("قصيدة {}", std::process::id());
     let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
@@ -1585,6 +1602,81 @@ fn a_document_is_saved_by_name() {
     assert!(again.unwrap_err().starts_with("save_exists"));
 }
 
+/// 0.9.16 on a real PC, seen in a screen recording: a note with a line of
+/// text in it was saved "into a folder under a name". The Save as window
+/// showed the whole path in its name field and closed, and the note was on
+/// the Desktop under the name Notepad suggests (its first line), not in the
+/// folder. The test above saves an empty note, which has no suggested name.
+/// (The runners have the older Notepad; see the first save below.)
+#[test]
+fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+
+    win::init().unwrap();
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let first = format!("سطر {id}");
+    let folder = format!("رحلة {id}");
+    let name = format!("الأسعار {id}");
+    let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
+    let dir = desktop.join(&folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = Command::new("notepad.exe").spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while b.input.window("front", "Notepad").is_err() {
+        assert!(
+            Instant::now() < until,
+            "Notepad did not open: {:?}",
+            win::window::list()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3)); // listed before it takes keys
+    let _ = b
+        .input
+        .post(&[PlannedEvent::Unicode { text: first.clone() }], Mode::Drive, None);
+    std::thread::sleep(Duration::from_secs(1));
+    // The Notepad of Windows 11 opens its Save as window with a name of its
+    // own in the field (the note's first line). The Notepad here does that
+    // only for a note that has a file already, so the note is saved once
+    // first: the second Save as then opens with that file's name filled in.
+    let once = b.input.window("save_as", &format!("Desktop/{first}"));
+    std::thread::sleep(Duration::from_secs(1));
+    let saved = b.input.window("save_as", &format!("Desktop/{folder}/{name}"));
+    std::thread::sleep(Duration::from_secs(1));
+    let named = |d: &std::path::Path, stem: &str| -> Vec<String> {
+        std::fs::read_dir(d)
+            .map(|all| {
+                all.flatten()
+                    .map(|f| f.file_name().to_string_lossy().into_owned())
+                    .filter(|f| f.starts_with(stem))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let inside = named(&dir, &name);
+    let strays = named(&desktop, &first);
+    eprintln!(
+        "window save_as: {saved:?}; in the folder {inside:?}; on the Desktop {strays:?}; windows {:?}",
+        win::window::list()
+    );
+    let _ = b.input.window("close", "Notepad");
+    let _ = app.kill();
+    let _ = app.wait();
+    for f in &strays {
+        let _ = std::fs::remove_file(desktop.join(f));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(once.unwrap(), "save-as");
+    assert_eq!(strays.len(), 1, "the first save, and nothing else: {strays:?}");
+    assert_eq!(saved.unwrap(), "save-as");
+    assert_eq!(inside.len(), 1, "{inside:?}");
+}
+
 /// 0.9.13 on a real PC: an Arabic sentence came out of Notepad with letters
 /// repeated and others missing, and was reported as written. The text is
 /// typed as the client types it and read back from the box that has the
@@ -1618,10 +1710,15 @@ fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
         "جملة جميلة في مستند جديد، رقم {} وكلمات مثل: مرحباً بالعالم!",
         std::process::id()
     );
+    // 0.9.17: the text goes over in one paste. What the person had copied
+    // is on the clipboard again afterwards.
+    let had = format!("copied before, {}", std::process::id());
+    assert!(win::paste::put(&had), "the clipboard could not be set");
     let before = b.input.focused_text();
     let typed = b
         .input
         .post(&[PlannedEvent::Unicode { text: text.clone() }], Mode::Drive, None);
+    let holds = win::paste::keep().and_then(|kept| kept.text());
     let mut after = None;
     let mut state = "unread";
     let until = Instant::now() + Duration::from_secs(5);
@@ -1673,8 +1770,14 @@ fn arabic_typed_into_notepad_is_read_back_as_it_was_typed() {
         before.as_deref().map(str::len),
         after.as_deref().map_or(0, |t| t.chars().count())
     );
-    assert_eq!(typed.unwrap(), "hid-events");
+    assert_eq!(typed.unwrap(), "paste");
     assert_eq!(state, "seen", "typed {text:?}, read {after:?}");
+    assert_eq!(
+        after.as_deref().map(str::trim_end),
+        Some(text.as_str()),
+        "letter for letter"
+    );
+    assert_eq!(holds.as_deref(), Some(had.as_str()), "the clipboard holds what it held");
     assert!(
         count.is_some() && copied.is_some() && count != copied,
         "{count:?} -> {copied:?}"

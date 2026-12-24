@@ -124,6 +124,11 @@ def _polite_phrases() -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(phrases, key=len, reverse=True))
 
 
+@lru_cache(maxsize=1)
+def _again_phrases() -> tuple[tuple[str, ...], ...]:
+    return tuple(tuple(split(p).folded) for p in catalog.AGAIN_PHRASES)
+
+
 def _drop_phrases(w: Words, phrases) -> Words:
     out = Words(text=w.text)
     i = 0
@@ -194,7 +199,12 @@ def _plain_verbs(w: Words) -> Words:
 def clean(text: str) -> Words:
     """The request without politeness and wake words."""
     w = _plain_verbs(_drop_phrases(split(text), _polite_phrases()))
-    return w.drop(lambda f: f not in catalog.POLITE_WORDS)
+    w = w.drop(lambda f: f not in catalog.POLITE_WORDS)
+    for again in _again_phrases():
+        n = len(w) - len(again)
+        if n >= 2 and tuple(w.folded[n:]) == again:
+            return Words(w.folded[:n], w.written[:n], w.spans[:n], w.text)
+    return w
 
 
 def _second_job(word: str) -> bool:
@@ -561,6 +571,7 @@ def _site_at(folded: list[str], i: int) -> tuple[catalog.Site | None, int]:
     return None, 0
 
 
+NAMES_PROFILE = "a search that names the browser profile or tool to use"
 _SEARCH_WITH = frozenset(fold(x) for x in "بروفايل البروفايل profile باستخدام using حساب بحساب account".split())
 _SEARCH_THEN = frozenset(
     fold(x)
@@ -570,6 +581,11 @@ _SEARCH_THEN = frozenset(
         " see check compare pick choose tell give book buy summarize open click read find send"
     ).split()
 )
+
+
+def names_profile(said) -> bool:
+    """Do the words to search for name the profile or tool to search with?"""
+    return any(x.removeprefix("ال") in _SEARCH_WITH or x in _SEARCH_WITH for x in said)
 
 
 def match_search(w: Words) -> tuple[Match | None, str]:
@@ -605,8 +621,8 @@ def match_search(w: Words) -> tuple[Match | None, str]:
     said = folded[i:end]
     # "... باستخدام بروفايل كروم الخاص بسامي": where to search is part of the
     # request, and a search engine is not told it as words to look for.
-    if any(x.removeprefix("ال") in _SEARCH_WITH or x in _SEARCH_WITH for x in said):
-        return None, "a search that names the browser profile or tool to use"
+    if names_profile(said):
+        return None, NAMES_PROFILE
     # "... وشوف أرخص تذكرة": the second half needs the page read (0.9.11
     # searched for the whole sentence and called it done).
     for k, x in enumerate(said[1:], 1):

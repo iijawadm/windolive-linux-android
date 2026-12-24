@@ -255,10 +255,72 @@ const LINK_SEEN_WAIT: Duration = Duration::from_millis(1200);
 /// Between two looks.
 const LOOK_EVERY: Duration = Duration::from_millis(15);
 
+/// A program that was started and had shown no window when `open` answered
+/// ("open-starting"): when, what was in front, and the windows there were.
+struct Awaited {
+    since: Instant,
+    front: isize,
+    before: Vec<(isize, String)>,
+}
+
+static AWAITED: Mutex<Option<Awaited>> = Mutex::new(None);
+
+fn awaited() -> MutexGuard<'static, Option<Awaited>> {
+    AWAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How long after it was started a program's window is still waited for.
+const COMES: Duration = Duration::from_secs(12);
+
+/// The commands that came with the `open` are over: a later request is not
+/// held back for a program that never showed a window (one that lives in
+/// the tray).
+pub fn forget() {
+    *awaited() = None;
+}
+
+/// Before keys or text go out: the window of the program that was started
+/// by an `open` sent together with them is in front, or they do not go out.
+///
+/// 0.9.16 on a laptop: "open Notepad and write ..." started Notepad, which
+/// took longer than `SEEN_WAIT` to show; Ctrl+N and the text went to File
+/// Explorer, which was still in front. A pause of a fixed length between the
+/// lines cannot know how slow a PC is; the window itself can be seen.
+pub fn came() -> Result<(), String> {
+    let Some(a) = awaited().take() else {
+        return Ok(());
+    };
+    let was: Vec<isize> = a.before.iter().map(|(h, _)| *h).collect();
+    loop {
+        let now = window::front();
+        let open: Vec<(isize, bool)> = window::list().iter().map(|(h, w)| (*h, w.minimized)).collect();
+        let retitled = a.before.iter().any(|(h, t)| *h == now && *t != probe::title(now));
+        match launch::came(&was, a.front, now, &open, retitled) {
+            launch::Came::Window(h) => {
+                if now != h && !window::seen(|| window::front() == h, Duration::from_millis(150)) {
+                    let _ = window::switch_to(probe::hwnd(h));
+                }
+                cue::arrived(probe::hwnd(h));
+                return Ok(());
+            }
+            // The person brought another window forward: theirs to say.
+            launch::Came::Other => return Ok(()),
+            launch::Came::NotYet => {}
+        }
+        if a.since.elapsed() > COMES {
+            return Err(
+                "open_not_front: the program that was opened has not shown its window, so nothing was typed".into(),
+            );
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+}
+
 /// Open it and see it open: `via` as soon as its window is there and in
 /// front, "open-starting" when Windows took the request but no window came
 /// yet. `app`: its name, to show it on the taskbar meanwhile.
 fn shell_open(target: &HSTRING, args: &str, via: &'static str, app: &str) -> Result<&'static str, String> {
+    *awaited() = None;
     let before: Vec<(isize, String)> = window::list().into_iter().map(|(h, w)| (h, w.title)).collect();
     let front = window::front();
     let since = Instant::now();
@@ -308,6 +370,14 @@ fn shell_open(target: &HSTRING, args: &str, via: &'static str, app: &str) -> Res
             _ => SEEN_WAIT,
         };
         if since.elapsed() >= wait {
+            if via == "open-app" {
+                // Its window is still to come: keys are held back for it.
+                *awaited() = Some(Awaited {
+                    since,
+                    front,
+                    before: before.clone(),
+                });
+            }
             return Ok("open-starting");
         }
         std::thread::sleep(LOOK_EVERY);
@@ -540,6 +610,13 @@ pub fn open(target: &str) -> Result<&'static str, String> {
     if target.trim().eq_ignore_ascii_case("last recording") {
         let video = super::record::last().ok_or("open_not_found: there is no screen recording on this computer")?;
         return open_item(&video);
+    }
+    if target.trim().eq_ignore_ascii_case("recordings folder") {
+        // The folder the last recording is in: the one the person asks for
+        // right after making it. With no recording yet, Windows' own folder.
+        let folder = super::record::folder()
+            .ok_or("open_not_found: there is no folder of screen recordings on this computer")?;
+        return open_item(&folder);
     }
     if let Some(link) = launch::store_search(target) {
         return shell_open(&HSTRING::from(link), "", "open-app", "");

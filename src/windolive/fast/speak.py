@@ -172,6 +172,10 @@ _WHY = {
         "I do not open command windows such as CMD or PowerShell; that keeps your PC safe",
     ),
     "taskbar_click": ("ما أضغط على أيقونات الشريط بالتخمين", "taskbar icons are never clicked by a guess"),
+    "open_not_front": (
+        "البرنامج اللي فتحته ما ظهرت نافذته لسه، فما كتبت شي",
+        "the program that was opened has not shown its window yet, so nothing was typed",
+    ),
     "off_target_app": ("هذه الجلسة تشتغل في برنامج واحد بس", "this session only acts in its target app"),
     "stale_target": ("الشاشة تغيّرت، جرّب مرة ثانية", "the screen changed; try again"),
     "mode_unavailable": ("هذا الوضع غير متوفر", "that mode is not available"),

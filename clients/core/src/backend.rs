@@ -119,6 +119,10 @@ pub trait Input {
     /// Whether `open` and `window` may move the pointer to show the person
     /// where it happens: only when the agent has the screen (Drive mode).
     fn may_point(&mut self, _may: bool) {}
+
+    /// Every command that was sent together has been run: what a backend
+    /// kept for the lines after an `open` (a window still to come) is over.
+    fn batch_done(&mut self) {}
     /// Draw `marks` over the screen, added to what is drawn already; empty
     /// takes every mark away. A picture for the person: it never takes a
     /// click or the focus, and it is not in the frames the brain gets.

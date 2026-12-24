@@ -251,6 +251,11 @@ pub struct Device {
     /// The client's own screen recording is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<bool>,
+    /// The window in front belongs to a program for writing (Notepad, Word,
+    /// WordPad), where Return is a new line and sends nothing. Only this
+    /// yes or no leaves the client, never the program's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writing: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -182,7 +182,6 @@ jobs:
             echo "=== END"
           done
 
-
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest

@@ -147,6 +147,25 @@ def last_recording(f: list[str], last_lines=()) -> bool:
     return bool(rest & _VIDEO_ITSELF and rest & _LATEST) or bool(rest & _MADE)
 
 
+_FOLDER_SAID = _f("مجلد المجلد ملف الملف مكان المكان folder place location")
+_RECORDINGS = _f("تسجيل التسجيل تسجيلي تسجيلات التسجيلات تسجيلاتي recording recordings")
+_SAVED_IN = _f(
+    "الذي التي اللي الي تم حفظ انحفظ ينحفظ تنحفظ محفوظ المحفوظ فيه فيها يحتوي يحتوى على حق حقت حقه "
+    "شاشه الشاشه للشاشه the my of where was were is are saved in with that holds screen"
+)
+
+
+def recordings_folder(f: list[str]) -> bool:
+    """ "افتح مجلد تسجيلات الشاشة", "افتح المجلد الذي تم حفظ تسجيل الشاشة
+    فيه": the folder the screen recordings are in, not the video (0.9.16 on a
+    laptop: the words after "المجلد" were looked up as a folder's name, then
+    the model played the video twice)."""
+    if not f or len(f) > 10 or f[0] not in _PLAYS:
+        return False
+    rest = set(f[1:])
+    return bool(rest & _FOLDER_SAID) and bool(rest & _RECORDINGS) and rest <= _FOLDER_SAID | _RECORDINGS | _SAVED_IN
+
+
 _EMPTY = _f("فرغ فرغي فرغلي افرغ تفرغ افراغ تفريغ فضي فض تفضي نظف نظفي تنظيف امسح empty clear")
 _BIN = _f("سله السله الزباله المهملات المحذوفات القمامه بن recycle bin trash the my لي هذي هذه")
 _BIN_NAMES = _f("سله السله المهملات المحذوفات القمامه bin trash")

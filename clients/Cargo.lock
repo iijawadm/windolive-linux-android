@@ -367,7 +367,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "windolive-client-core"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "getrandom",
  "serde",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "windolive-gate"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "windolive-lines"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "serde_json",
  "windolive-pycompat",
@@ -398,11 +398,11 @@ dependencies = [
 
 [[package]]
 name = "windolive-page-bridge"
-version = "0.9.16"
+version = "0.9.17"
 
 [[package]]
 name = "windolive-protocol"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "serde",
  "serde_json",
@@ -410,14 +410,14 @@ dependencies = [
 
 [[package]]
 name = "windolive-pycompat"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "fancy-regex",
 ]
 
 [[package]]
 name = "windolive-windows"
-version = "0.9.16"
+version = "0.9.17"
 dependencies = [
  "serde",
  "serde_json",

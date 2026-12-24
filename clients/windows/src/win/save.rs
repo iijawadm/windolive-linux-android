@@ -2,19 +2,20 @@
 //! name in one of the user's folders. A person says it in one breath; by
 //! mouse it is five steps through a program's own pages, and typing the name
 //! twice or a Return too many ends in the wrong place. Here the program's
-//! "Save as" shortcut opens Windows' own dialog, the whole path goes into
-//! its name field, and the file is looked for on the disk afterwards.
+//! "Save as" shortcut opens Windows' own dialog, the whole path is typed
+//! into its name field, and the file is looked for on the disk afterwards.
 //! A file that is there already is never replaced.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_SETTEXT,
+    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CHAR, WM_GETTEXT,
 };
-use windows::core::{BOOL, HSTRING};
+use windows::core::BOOL;
 
 use super::{probe, window};
 use crate::launch;
@@ -24,6 +25,7 @@ const WRITES: Duration = Duration::from_secs(8);
 /// The name field and the Save button of Windows' "Save as" dialog.
 const NAME: i32 = 1001;
 const SAVE: i32 = 1;
+const CANCEL: i32 = 2;
 
 fn class(h: HWND) -> String {
     let mut name = [0u16; 64];
@@ -55,34 +57,56 @@ fn control(dialog: HWND, id: i32, kind: &str) -> Option<HWND> {
     }
 }
 
-/// Put `text` into a field of another program and read it back.
+/// Write `text` into the name field the way a person's keys do, one
+/// character at a time, each one taken before the next is sent, and read
+/// the field back.
+///
+/// Setting the field's text in one message looked right and was not used:
+/// a Save as window that opens with a name of its own in the field (the
+/// Notepad of Windows 11 puts the note's first line there) saved under that
+/// name, on a real PC in 0.9.16 and in the test that repeats it. Typed
+/// characters are what the window is made to read.
 fn fill(field: HWND, text: &str) -> bool {
-    let text = HSTRING::from(text);
-    let mut back = vec![0u16; text.len() + 2];
-    // SAFETY: Windows copies both texts between the programs; the buffers
-    // outlive the calls, which give up on a program that hangs.
-    unsafe {
-        SendMessageTimeoutW(
-            field,
-            WM_SETTEXT,
-            WPARAM(0),
-            LPARAM(text.as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            1500,
-            None,
-        );
-        let mut n = 0usize;
-        SendMessageTimeoutW(
-            field,
-            WM_GETTEXT,
-            WPARAM(back.len()),
-            LPARAM(back.as_mut_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            1500,
-            Some(&mut n),
-        );
-        back.get(..n).is_some_and(|b| b == &text[..])
+    let send = |message: u32, w: usize, l: isize| {
+        // SAFETY: a message to a field of another program; the call gives up
+        // on a program that hangs.
+        unsafe {
+            SendMessageTimeoutW(field, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1500, None);
+        }
+    };
+    // Everything in the field is selected, so the first character replaces it.
+    send(EM_SETSEL, 0, -1);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    for unit in &units {
+        send(WM_CHAR, *unit as usize, 1);
     }
+    let read = |field: HWND| {
+        let mut back = vec![0u16; units.len() + 64];
+        let mut n = 0usize;
+        // SAFETY: Windows copies the text between the programs; the buffer
+        // outlives the call.
+        unsafe {
+            SendMessageTimeoutW(
+                field,
+                WM_GETTEXT,
+                WPARAM(back.len()),
+                LPARAM(back.as_mut_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                1500,
+                Some(&mut n),
+            );
+        }
+        back.truncate(n.min(back.len()));
+        back
+    };
+    let mut back = read(field);
+    if back.len() > units.len() && back.starts_with(&units) {
+        // The field completed the name with one it knows and left its
+        // addition selected: Backspace takes exactly that away.
+        send(WM_CHAR, 0x08, 1);
+        back = read(field);
+    }
+    back == units
 }
 
 /// What a small window of the program says, when one is in front after the
@@ -208,18 +232,29 @@ pub fn save_as(
     }
     let pid = process(probe::hwnd(front));
     press(keys)?;
-    let until = Instant::now() + OPENS;
+    let began = Instant::now();
+    let mut again = false;
     let (dialog, field) = loop {
         if let Some(d) = dialog_of(pid)
             && let Some(f) = control(d, NAME, "Edit")
         {
             break (d, f);
         }
-        if Instant::now() > until {
+        if began.elapsed() > OPENS {
             return Err(format!(
-                "save_unseen: the program did not open its Save as window ({})",
+                "save_unseen: the program did not open its Save as window, asked {} ({})",
+                if again { "twice" } else { "once" },
                 seen(pid)
             ));
+        }
+        // A key Windows accepted is not always one the program read (seen
+        // twice on the test machine, cause not known). The shortcut is
+        // pressed once more only while the very same window is still in
+        // front and no window of the program has opened: a Save as window
+        // that is on its way takes no second one, so this cannot save twice.
+        if !again && began.elapsed() > OPENS / 2 && window::front() == front {
+            again = true;
+            press(keys)?;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -228,6 +263,11 @@ pub fn save_as(
     std::thread::sleep(Duration::from_millis(250));
     let button = control(dialog, SAVE, "Button").ok_or("save_unseen: the Save as window has no Save button")?;
     if !fill(field, &path.to_string_lossy()) {
+        // Nothing is left half done: the window is closed as Cancel does.
+        if let Some(cancel) = control(dialog, CANCEL, "Button") {
+            // SAFETY: a click message for the button found a moment ago.
+            let _ = unsafe { PostMessageW(Some(cancel), BM_CLICK, WPARAM(0), LPARAM(0)) };
+        }
         return Err("save_unseen: the name could not be written into the Save as window".into());
     }
     // SAFETY: a click message for the button found a moment ago.

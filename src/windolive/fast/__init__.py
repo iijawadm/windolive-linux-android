@@ -20,7 +20,8 @@ import re
 
 from ..commands import MAX_LINK_CHARS
 from ..platforms import resolve_platform
-from . import buttons, choices, files, later, levels, mail, mine, named, numbers, own, speak, teach, undo, ways
+from . import buttons, catalog, choices, files, later, levels, mail, mine, named, numbers, own, speak, teach, undo, ways
+from . import matcher
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
@@ -105,6 +106,33 @@ def plan(
         # these words can only mean its end.
         return Plan(("window record_stop",), "إيقاف تسجيل الشاشة", id="record_stop", key=key_of(text)), "ok"
     return found, why
+
+
+def opens_and_searches_only(text: str, *, platform: str | None) -> bool:
+    """Is the request nothing but "open the browser" and one search, whatever
+    profile it names? Then one `open "<browser> profile <name> search <words>"`
+    line is all of it: once that line ran, nothing is left for a model.
+
+    0.9.16 on a laptop: the profile was asked and the search opened, then the
+    model got one more turn and opened the same search a second time."""
+    if any(q in text for q in '"“”«»'):
+        return False
+    searches = 0
+    for piece in _plan.parts(matcher.split(text).text):
+        w = clean(piece)
+        if w.folded and w.folded[0] in catalog.SEARCH_VERBS:
+            # A search on the web: not one in the user's files, and not one
+            # with a job on its results.
+            found, why = matcher.match_search(w)
+            if found is None and why != matcher.NAMES_PROFILE:
+                return False
+            searches += 1
+            continue
+        hit = plan(piece, platform=platform)[0]
+        opened = _plan._open_text(hit.lines[0]) if hit is not None and len(hit.lines) == 1 else ""
+        if " profile " not in f"{opened} " or " search " in opened:
+            return False  # another job, or a program that is not a browser
+    return searches == 1
 
 
 def attempt(text: str, *, platform: str | None, phrases: Phrases | None = None) -> Plan | None:

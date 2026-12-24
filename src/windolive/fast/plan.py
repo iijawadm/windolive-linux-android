@@ -34,6 +34,7 @@ from .matcher import (
     find_app,
     guarded,
     key_of,
+    names_profile,
     split,
 )
 from .text import fold, is_arabic, stem
@@ -617,6 +618,9 @@ def match_pc(w: Words, key: str) -> Plan | None:
         note = Target("Notepad", line)
         lines = (line, SETTLE, "press control+n", SETTLE, f"type {quote(words)}")
         return Plan(lines, "كتابة ملاحظة في المفكرة", kind="open", id="note", key=key, target=note)
+    if files.recordings_folder(w.folded):
+        line = 'open "recordings folder"'
+        return Plan((line,), "مجلد تسجيلات الشاشة", kind="open", id="recordings folder", key=key)
     if files.last_recording(w.folded):
         return _recording(key)
     if files.new_note(w.folded):
@@ -897,6 +901,8 @@ def match_browser_search(w: Words, key: str) -> Plan | None:
         return None  # "ابحث في يوتيوب ..." inside that browser
     if any(stem(x) in catalog.LOCAL_WORDS for x in f[start:end]):
         return None
+    if names_profile(f[start:end]):
+        return None  # "... باستخدام بروفايل سامي": which profile is not words to search for
     line = f"open {quote(f'{name} search {query}')}"
     return Plan((line,), f"بحث في {name}: {query}", kind="search", id="browser", key=key, target=Target(name))
 
