@@ -1585,6 +1585,70 @@ fn a_document_is_saved_by_name() {
     assert!(again.unwrap_err().starts_with("save_exists"));
 }
 
+/// 0.9.16 on a real PC, seen in a screen recording: a note with a line of
+/// text in it was saved "into a folder under a name". The Save as window
+/// showed the whole path in its name field and closed, and the note was on
+/// the Desktop under the name Notepad suggests (its first line), not in the
+/// folder. The test above saves an empty note, which has no suggested name.
+#[test]
+fn a_written_note_is_saved_into_a_folder_under_the_name_asked() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+
+    win::init().unwrap();
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let id = std::process::id();
+    let first = format!("سطر {id}");
+    let folder = format!("رحلة {id}");
+    let name = format!("الأسعار {id}");
+    let desktop = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("Desktop");
+    let dir = desktop.join(&folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = Command::new("notepad.exe").spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while b.input.window("front", "Notepad").is_err() {
+        assert!(
+            Instant::now() < until,
+            "Notepad did not open: {:?}",
+            win::window::list()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3)); // listed before it takes keys
+    let _ = b
+        .input
+        .post(&[PlannedEvent::Unicode { text: first.clone() }], Mode::Drive, None);
+    std::thread::sleep(Duration::from_secs(1));
+    let saved = b.input.window("save_as", &format!("Desktop/{folder}/{name}"));
+    std::thread::sleep(Duration::from_secs(1));
+    let named = |d: &std::path::Path, stem: &str| -> Vec<String> {
+        std::fs::read_dir(d)
+            .map(|all| {
+                all.flatten()
+                    .map(|f| f.file_name().to_string_lossy().into_owned())
+                    .filter(|f| f.starts_with(stem))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let inside = named(&dir, &name);
+    let strays = named(&desktop, &first);
+    eprintln!("window save_as: {saved:?}; in the folder {inside:?}; on the Desktop {strays:?}");
+    let _ = b.input.window("close", "Notepad");
+    let _ = app.kill();
+    let _ = app.wait();
+    for f in &strays {
+        let _ = std::fs::remove_file(desktop.join(f));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(strays.is_empty(), "saved under the suggested name: {strays:?}");
+    assert_eq!(saved.unwrap(), "save-as");
+    assert_eq!(inside.len(), 1, "{inside:?}");
+}
+
 /// 0.9.13 on a real PC: an Arabic sentence came out of Notepad with letters
 /// repeated and others missing, and was reported as written. The text is
 /// typed as the client types it and read back from the box that has the
