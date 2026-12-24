@@ -1886,6 +1886,10 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    async def _looked(self, table) -> None:
+        """A turn begins and `table` is what the screen holds (a session
+        keeps what later turns need from it)."""
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1897,6 +1901,7 @@ class Brain:
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         if told := open_text(getattr(self.elements, "open", None) or []):
             self.feedback.append(told)  # read for this frame, so never an older list
+        await self._looked(self.table)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False

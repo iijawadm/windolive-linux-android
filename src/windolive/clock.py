@@ -20,8 +20,18 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 
 CLOCKS = ("observation", "transport", "inference", "dispatch", "app_response", "feedback")
+
+
+def local_now() -> str:
+    """The day and time on this computer, for a model that is asked about
+    "today" or "in an hour" (0.9.17: the voice gave the hour of another time
+    zone). English names whatever the PC's language."""
+    now = datetime.now()
+    day = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[now.weekday()]
+    return f"{day} {now:%Y-%m-%d %H:%M}"
 
 
 class SessionClock:

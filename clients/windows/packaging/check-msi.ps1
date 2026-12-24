@@ -20,7 +20,7 @@
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.9.17-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Windolive-0.9.18-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,

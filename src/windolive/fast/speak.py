@@ -73,6 +73,10 @@ _VERBS = {
 # The client's code -> why, for a person.
 _WHY = {
     "open_not_found": ("ما لقيت برنامج أو مجلد بهذا الاسم", "no app or folder has that name"),
+    "open": (
+        "ويندوز ما قدر يفتحه، يمكن البرنامج يحتاج إصلاح أو تحديث",
+        "Windows could not open it; the app may need a repair or an update",
+    ),
     "open_scheme_refused": ("ما أفتح هذا النوع من الروابط", "that kind of link is not supported"),
     "open_invalid_url": ("الرابط فيه غلط", "check the link or mail address"),
     "window_not_found": ("ما فيه نافذة مفتوحة بهذا الاسم", "no open window has that name"),

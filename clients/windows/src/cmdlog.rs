@@ -286,6 +286,7 @@ pub fn describe_ar(what: &str) -> String {
         ("set brightness", "ضبط سطوع الشاشة"),
         ("move the files to", "نقل الملفات إلى"),
         ("copy the files to", "نسخ الملفات إلى"),
+        ("save the file as", "حفظ الملف باسم"),
     ] {
         if let Some(level) = after(en) {
             return format!("{ar}: {}", level.trim_matches('"'));
@@ -312,6 +313,8 @@ pub fn describe_ar(what: &str) -> String {
         "mute the sound" => return "كتم الصوت".into(),
         "unmute the sound" => return "إرجاع الصوت".into(),
         "empty the Recycle Bin" => return "تفريغ سلة المحذوفات".into(),
+        "hide the desktop icons" => return "إخفاء أيقونات سطح المكتب".into(),
+        "show the desktop icons" => return "إظهار أيقونات سطح المكتب".into(),
         "start recording the screen" => return "بدء تسجيل الشاشة".into(),
         "stop recording the screen" => return "إيقاف تسجيل الشاشة".into(),
         _ => {}
@@ -363,6 +366,12 @@ mod tests {
         assert_eq!(
             describe_ar(r#"move the files to "Desktop""#),
             "نقل الملفات إلى: Desktop"
+        );
+        assert_eq!(describe_ar("hide the desktop icons"), "إخفاء أيقونات سطح المكتب");
+        assert_eq!(describe_ar("show the desktop icons"), "إظهار أيقونات سطح المكتب");
+        assert_eq!(
+            describe_ar(r#"save the file as "Desktop/Trip""#),
+            "حفظ الملف باسم: Desktop/Trip"
         );
         assert_eq!(describe_ar("empty the Recycle Bin"), "تفريغ سلة المحذوفات");
         assert_eq!(

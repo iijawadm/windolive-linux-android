@@ -25,9 +25,11 @@ from typing import Any
 
 from .. import draw
 from ..audio.utterance import is_stop
+from ..clock import local_now
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from .. import fast
 from ..fast import teach
 from ..fast.text import is_arabic
 from ..picture import Picture, bounds, difference
@@ -176,6 +178,7 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
 - If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
+- Say a number, a price, a date or a time exactly as the operator's note has it. What the note does not have, you do not know: never read it off the video.
 - An email address is never yours to write. You hear names, and a name can be spelled many ways, so never spell an address out of what you heard and never recall one: delegate whom the message is for in the user's own words ("لسامي", "نفس البريد اللي أرسلنا له", "to the same address"). The operator takes the address from what the user typed or kept in their memory, and its note says when it has none: then tell the user to type it. A whole message (whom it is for, its subject, its text) goes in ONE delegate; when the user adds whom it is for afterwards, delegate just that ("أرسل الإيميل لسامي") and the operator completes the message it opened.
 - Nothing is ever sent by Windolive: a message is opened for the user to read and send. Never say "sent" or "تم الإرسال", and never say a sending was cancelled.
 - "صغّرها", "سكرها", "رجعها", "and sort it" are about what was just done: delegate them as they are.
@@ -460,6 +463,11 @@ SAME_BREATH_S = 2.5  # nobody says a request, hears it done and says it again th
 QUIET_WAIT_S = 12.0  # a note never waits longer for a pause
 
 
+NUDGE_NOTE = (
+    "[From the app: the user said {!r}, and nothing was sent to the operator for it, so nothing is running. If that is "
+    'a job on the computer, call task with op "delegate" and their words now, before you speak. If it was only talk, '
+    "say nothing.]"
+)
 NOT_DONE_NOTE = (
     " [This job did NOT finish. Say in a few words what did not work and why, as written here. Never say it was done.]"
 )
@@ -617,6 +625,7 @@ class LiveAgent:
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
         self.replying = False  # the model is in the middle of a spoken reply
+        self.last_reply = ""  # what the voice said last, whole
         self.user_talking = False
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
@@ -635,6 +644,10 @@ class LiveAgent:
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
         prompt = SMART_PROMPT if self.smart else LIVE_PROMPT
+        prompt += (
+            f"\n\nThe user's clock when this conversation began: {local_now()}. For the time or the date later on, use "
+            "the clock in the newest answer of a tool, never another time zone."
+        )
         if self.memory is not None:
             try:
                 prompt += self.memory.prompt_block()
@@ -917,7 +930,7 @@ class LiveAgent:
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
-            self.agent_text = ""
+            self.last_reply, self.agent_text = self.agent_text.strip(), ""
             self.heard.answer()
             await self._run_unsent()
         elif ev.kind == "usage" and ev.usage:
@@ -1046,6 +1059,8 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        if self.smart and ev.name == "task":
+            result = {**result, "clock": local_now()}  # a conversation can last hours
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -1370,7 +1385,10 @@ class LiveAgent:
         h.looked = h.n  # looked at once, whatever the answer
         text = " ".join(h.text.split())
         knows = getattr(s, "fast_knows", None)
-        if knows is None or is_stop(text) or not knows(text):
+        if knows is None or is_stop(text):
+            return
+        if not knows(text):
+            await self._nudge(text)
             return
         h.ran, h.ran_task, h.ran_t = h.n, None, s.clock.now()
         self.trace.append({"t": round(s.clock.now(), 3), "run_unsent": True})
@@ -1383,6 +1401,20 @@ class LiveAgent:
         if note:
             await self._until_quiet()
             await self.backend.send_text(f"[The app ran the user's own words: {text!r}] {note}")
+
+    async def _nudge(self, text: str) -> None:
+        """The person asked for a job that needs the operator, and the voice
+        answered without sending it (0.9.17: "أجهزه لك", and nothing ran).
+        The code never runs such words by itself; it tells the voice, once."""
+        door = getattr(self.s, "broker", None)
+        if not self.smart or door is None or not fast.sounds_like_a_job(text):
+            return
+        if self.last_reply.endswith(("?", "؟")) or door.consent is not None or door.teaching:
+            return  # it asked the person something, or the person is being asked
+        self.trace.append({"t": round(self.s.clock.now(), 3), "nudged": True})
+        print("Live: a job was asked for and nothing was sent; the voice was told", file=sys.stderr, flush=True)
+        await self._until_quiet()
+        await self.backend.send_text(NUDGE_NOTE.format(text))
 
     async def _task(self, op: str = "status", text: str = "") -> dict:
         s = self.s

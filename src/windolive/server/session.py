@@ -30,7 +30,7 @@ from ..commands import MUTATING, PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
-from ..clock import SessionClock
+from ..clock import SessionClock, local_now
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..picture import Picture, jpeg_size
@@ -572,6 +572,7 @@ class Session(QueueSession, FastSession):
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
         self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
+        self.near_offer = None  # (brain clock, request, action id | ""): a "do you mean ...?" that waits
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
@@ -1387,6 +1388,9 @@ class Session(QueueSession, FastSession):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide:
+            # "today", "in an hour": the brain runs on the user's own PC.
+            b.hints.append(f"The user's clock now: {local_now()}")
         if planning and not guide and (hint := self.mine_hint_once()):
             b.hints.append(hint)
             b.private_hints.append(hint)
@@ -2021,6 +2025,11 @@ class Session(QueueSession, FastSession):
                         self.fast_done = None
                     else:
                         self.undo_push(t.title, run.plan.lines)
+                    if run.plan.means and status == "done" and not b.cfg.dry_run:
+                        # Confirmed by the person and proven to work: from now
+                        # on their words do it without a question.
+                        phrase, meaning = run.plan.means
+                        self._save_lesson(fast.key_of(phrase), phrase, meaning)
                     if not b.cfg.dry_run and t.id not in self.unseen and not rest:
                         self.plain_done.add(t.id)  # the voice says "تم", no sentence
                     self.remember(t, "; ".join(b.confirmed))

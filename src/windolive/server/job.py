@@ -54,6 +54,8 @@ class Job:
     # the question (fast.choices.Choice), never the model.
     asking: object | None = None
     placed: bool = False  # the model was told once where this request works (fast/place.py)
+    read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
+    page_unread: bool = False  # the person was told that a page could only be seen, not read
     just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
     outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
     summary: str = ""

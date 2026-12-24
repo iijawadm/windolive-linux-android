@@ -516,6 +516,18 @@ const TABLE: &[(&str, &str)] = &[
         "There is no app or folder with that name on this PC.",
         "ما فيه برنامج أو مجلد بهذا الاسم على جهازك.",
     ),
+    (
+        "The screen changed before I pressed, so I look again.",
+        "الشاشة تغيّرت قبل ما أضغط، فأشوفها من جديد.",
+    ),
+    (
+        "That box did not take the text that way.",
+        "الخانة ما قبلت الكتابة بهذي الطريقة.",
+    ),
+    (
+        "Windows could not open it. The app may need a repair or an update.",
+        "ويندوز ما قدر يفتحه. يمكن البرنامج يحتاج إصلاح أو تحديث.",
+    ),
     ("No open window has that name.", "ما فيه نافذة مفتوحة بهذا الاسم."),
     (
         "The window did not change. It may be asking you something.",
@@ -833,6 +845,7 @@ const TABLE: &[(&str, &str)] = &[
     ("DeepSeek's fast model.", "نموذج DeepSeek السريع."),
     ("Thinking", "يفكر"),
     ("Working", "يشتغل"),
+    ("Waiting for you", "ينتظر ردك"),
     ("Speaking", "يتكلم"),
     ("Done", "تم"),
     ("Heads up", "تنبيه"),

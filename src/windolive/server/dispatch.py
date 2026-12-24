@@ -31,7 +31,7 @@ from ..commands import (
     quote,
 )
 from ..elements import _clean_text
-from ..fast import buttons, choices, files, mail, named, place, speak
+from ..fast import buttons, choices, figures, files, mail, named, place, speak
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
 from ..fast.plan import closes_as_said, finishes, jobs, longer_name, named_browser
@@ -626,6 +626,7 @@ ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("o
 TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
+CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
 NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
@@ -644,6 +645,8 @@ def recoverable(error, mode):
     if not isinstance(error, str):
         return None
     code = error.split(":")[0].strip()
+    if error.startswith("bad_command: element takes no text"):
+        code = "field_no_text"  # nothing was done; the keyboard may still write there
     if mode not in ("background", "dry-run") and code not in (CHOICE_ERRORS + NOT_FOUND_ERRORS + NOT_POSTED_ERRORS):
         return None
     return RECOVERY_HINTS.get(code)
@@ -685,6 +688,8 @@ class SessionBrain(Brain):
         self._again = 0
         self._told_language = False
         self._told_type_into = False
+        self._told_calculator = False
+        self._told_numbers = False
         self._planned = False  # a model writes the lines
         # (earlier request, Windolive's question) this request may be the
         # answer to: names in them were put before the user too.
@@ -728,6 +733,28 @@ class SessionBrain(Brain):
         else:
             sent = self.last_result is not None and self.last_result[0] is cmd
             self.job.add(cmd, OK, proof=self.last_result[2] if sent else "", by=self._by)
+
+    async def _looked(self, table) -> None:
+        if not (self._planned and table is not None and self.on_windows() and is_browser(self.frontmost_app())):
+            return
+        inside = [e for e in table.elements.values() if e.get("page") or e.get("role") == "document"]
+        for el in inside:
+            for text in el.values():
+                if isinstance(text, str):
+                    self.job.read |= figures.numbers(text)
+        if inside or self.job.page_unread or not table.elements:
+            return
+        # Neither the extension nor Windows gives the page's text.
+        self.job.page_unread = True
+        self.feedback.append(
+            "The page in front gives no text and no controls: it may still be loading, so wait and look once more. If it "
+            "stays so, work from the screenshot: press with coordinates, and use inspect before you repeat a number."
+        )
+        log("page: no text could be read; working from the screen")
+        if any(is_arabic(w) for w in self.task.split()):
+            await self.executor.s.emit("say", text="ما قدرت أقرأ نص الصفحة، فأشتغل من اللي أشوفه على الشاشة.")
+        else:
+            await self.executor.s.emit("say", text="I could not read the page's text, so I work from what I see on it.")
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -1128,6 +1155,21 @@ class SessionBrain(Brain):
             if is_arabic(self.task) and not is_arabic(text) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4:
                 self._told_language = True
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
+        if (why := self._other_numbers(cmd)) is not None:
+            return why
+        if (
+            cmd.verb == "el_press"
+            and not self._told_calculator
+            and CALCULATOR.search(self.frontmost_app() or "")
+            and len(figures.numbers(self.task)) >= 2
+        ):
+            # 0.9.17: "press #5" for the digit 5 pressed the memory key that
+            # had number 5 in the list.
+            self._told_calculator = True
+            return (
+                "a number after # is a place in the list, never the digit on the key. Write the whole sum in one line "
+                'instead: type "25*4=" (with the user\'s numbers), then read the result'
+            )
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
             if keys == {"cmd", "x"} and not POWER_WORDS & set(words):
@@ -1254,6 +1296,22 @@ class SessionBrain(Brain):
                 "message box with text press return sends it"
             )
         return None
+
+    def _other_numbers(self, cmd) -> str | None:
+        """A number that is said or written down after a page was read, and
+        that no page of this request holds. Said once: a model that worked it
+        out itself (a sum, a difference) writes its line again."""
+        if cmd.verb not in ("say", "done", "answer", "type", "el_type") or self._told_numbers or not self.job.read:
+            return None
+        known = self.job.read | figures.numbers(" ".join((self.task, *self.answers)))
+        if not (wrong := figures.unread(str(cmd.args.get("text") or ""), known)):
+            return None
+        self._told_numbers = True
+        return (
+            f"{', '.join(wrong[:4])}: no page you read has that number in its text. Copy numbers, prices, dates and "
+            "times exactly from the list's text, never from the picture. If you worked it out from them yourself, "
+            "write the line again"
+        )
 
     def _another_place(self, cmd) -> str | None:
         """The place of work (fast/place.py), said once per request: a model

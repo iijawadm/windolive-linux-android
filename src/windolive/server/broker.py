@@ -212,6 +212,8 @@ class Broker:
         now = self.now()
         ended = [r for r in self.requests if r.ended_t is not None and now - r.ended_t <= BACKED_S]
         done = [r for r in ended if r.state == DONE]
+        if claim == "busy":
+            return any(r.state in (WAITING, RUNNING, CONSENT) for r in self.requests)
         if claim == "any":
             if not ended or ended[-1].state != DONE:
                 return False
@@ -258,6 +260,11 @@ _CLAIMS = tuple(
         ("close", r"تم (?:ال)?[إا]غلاق\w*|سكرت(?:ه|ها)?|قفلت(?:ه|ها)?|تسكر(?:ت)?|انقفل\w*|closed"),
         ("open", r"تم (?:ال)?فتح\w*|انفتح\w*|فتحت(?:ه|ها|لك)?|opened"),
         ("any", r"تم|تمت|خلصت(?:ه|ها)?|انتهيت|بنجاح|done|all set|finished|completed|successfully"),
+        (
+            "busy",
+            r"[أا]جهز(?:ه|ها|لك)?|[أا]شتغل عليه[ا]?|شغال عليه[ا]?|(?:قاعد|جالس) [أا]\w+|بانتظار\w*|جاري|"
+            r"working on it|i'?m (?:searching|opening|writing|preparing|looking)",
+        ),
     )
 )
 # "ما تم", "لسه ما خلصت", "before it is done": no claim.

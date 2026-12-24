@@ -28,7 +28,7 @@ _SAME = tuple(
         ("ارفاق|الارفاق|المرفقات|attach", "attach|attachment|upload|add files?", "إرفاق|ارفاق|رفع"),
     )
 )
-_PRESS = frozenset(map(fold, "اضغط اضغطي تضغط انقر كبس اكبس دوس press click hit tap".split()))
+PRESS = frozenset(map(fold, "اضغط اضغطي تضغط انقر كبس اكبس دوس press click hit tap".split()))
 _ASK_VOICE = re.compile(
     r"صوت|ميكروفون|مايك|كلم|تكلم|اتصل|اتصال|مكالم|\b(?:voice|talk|mic|microphone|call|dictat\w*)\b", re.I
 )
@@ -41,7 +41,7 @@ def wrong(folded: list[str], names: list[str]) -> bool:
     names = [n for n in names if n.strip()]
     if not names:
         return False
-    if len(folded) <= 7 and folded and folded[0] in _PRESS:
+    if len(folded) <= 7 and folded and folded[0] in PRESS:
         for words, same in _SAME:
             if any(w in words for w in folded[1:]):
                 return not any(same.search(n) for n in names)

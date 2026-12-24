@@ -20,13 +20,33 @@ import re
 
 from ..commands import MAX_LINK_CHARS
 from ..platforms import resolve_platform
-from . import buttons, catalog, choices, files, later, levels, mail, mine, named, numbers, own, speak, teach, undo, ways
+from . import (
+    buttons,
+    catalog,
+    choices,
+    figures,
+    files,
+    later,
+    levels,
+    mail,
+    mine,
+    named,
+    numbers,
+    own,
+    speak,
+    teach,
+    undo,
+    ways,
+)
 from . import matcher
 from . import plan as _plan
 from .learned import Phrases, steady_lines
 from .matcher import Match, clean, key_of, warm
 from .matcher import match as match_builtin
+from .matcher import guarded as _guarded
+from .matcher import nearest
 from .plan import finishes
+from .plan import JOB_VERBS as _JOBS
 from .plan import NO_NUMBERS, NUMBERS, Plan, Target, again, jobs
 from .text import fold, words
 
@@ -65,7 +85,7 @@ def _web_search_here(app: str | None) -> bool:
 
 
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "numbers", "plan",
+    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "nearest", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 
@@ -237,6 +257,7 @@ _YES_NO = frozenset(
     fold(w)
     for w in "نعم ايوه ايوا اي أجل اجل موافق اوكي اوك تمام اكيد لا لأ yes yeah yep ok okay sure approve no nope".split()
 )
+_NO = frozenset(fold(w) for w in "لا لأ no nope".split())
 _WITH_IT = frozenset(fold(w) for w in "اضغط اضغطي سوي سويها يلا على زر press click it go ahead please".split())
 
 
@@ -244,6 +265,39 @@ def is_yes_or_no(text: str) -> bool:
     """Is `text` nothing but a yes or a no ("نعم", "ايوه موافق", "اضغط نعم")?"""
     w = words(text[:80]) if isinstance(text, str) else []
     return 0 < len(w) <= 4 and any(x in _YES_NO for x in w) and all(x in _YES_NO or x in _WITH_IT for x in w)
+
+
+def is_yes(text: str) -> bool:
+    return is_yes_or_no(text) and not _NO & set(words(text[:80]))
+
+
+_WRITE = frozenset(fold(w) for w in "اكتب اكتبي اكتبلي write type".split())
+_OPEN = frozenset(fold(w) for w in "افتح افتحي افتحلي open".split())
+
+
+def lacks_object(text: str) -> str | None:
+    """ "open" or "write" for a request that is that one word: nobody can know
+    what to open or write. Other bare verbs ("send", "delete", "search") may
+    mean what is on the screen, so the planner looks at it first."""
+    w = clean(text).folded
+    if len(w) != 1:
+        return None
+    return "open" if w[0] in _OPEN else "write" if w[0] in _WRITE else None
+
+
+# Jobs with no direct command, so no verb of the catalogue.
+_JOBS_BY_MODEL = _WRITE | frozenset(
+    fold(w)
+    for w in "احجز احجزلي ارسل ارسلي ابعث احسب ترجم لخص املا اضغط احذف امسح قارن رد book send calculate translate "
+    "summarize fill press click delete compare reply".split()
+)
+
+
+def sounds_like_a_job(text: str) -> bool:
+    """Does `text` start by telling the PC to do something ("افتح ...",
+    "اكتب ..."), with what to do it to? No question, no "do not"."""
+    w = clean(text)
+    return len(w) >= 2 and w.folded[0] in _JOBS | _JOBS_BY_MODEL and _guarded(text, w) not in ("question", "negation")
 
 
 def is_correction(text: str) -> bool:
