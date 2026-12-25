@@ -24,7 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
-from ..elements import open_text
+from ..elements import UNREAD, open_text
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -1901,6 +1901,8 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if getattr(self.elements, "unread", False):
+            self.feedback.append(UNREAD)
         if told := open_text(getattr(self.elements, "open", None) or []):
             self.feedback.append(told)  # read for this frame, so never an older list
         await self._looked(self.table)

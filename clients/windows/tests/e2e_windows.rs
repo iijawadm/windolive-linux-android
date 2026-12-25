@@ -517,6 +517,131 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
     assert!(b.input.held().is_empty(), "nothing stays held");
 }
 
+/// 0.9.18: a program that hung in front held the whole app for 24 to 84 s a
+/// turn. With a window that stops answering for a minute, frames go on, the
+/// brain is told that its controls could not be read, a press says that it
+/// did not begin, and another command and a stop are handled.
+#[test]
+fn a_hung_window_in_front_does_not_hold_the_app() {
+    if !enabled() {
+        return;
+    }
+    use serde_json::{Value, json};
+    use windolive_client_core::transport::{Incoming, Transport, mem_pair};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::w;
+
+    win::init().unwrap();
+    let mut fx = fixture();
+    // SAFETY: finds the fixture's own top-level window.
+    let main = unsafe { FindWindowW(w!("WindoliveFixture"), None) }.expect("the fixture window");
+    let until = Instant::now() + Duration::from_secs(5);
+    while win::window::front() != main.0 as isize && Instant::now() < until {
+        let _ = win::window::switch_to(main);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(win::window::front(), main.0 as isize, "the fixture is not in front");
+
+    let (client_end, mut brain) = mem_pair();
+    let say = |brain: &mut windolive_client_core::transport::MemTransport, kind: &str, data: Value| {
+        let env = json!({"type": kind, "id": "e", "session": "s", "ts": 1.0, "data": data});
+        brain.send_text(env.to_string()).unwrap();
+    };
+    say(&mut brain, "session.created", json!({"session": "s", "brain": "test"}));
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut c = Client::new(cfg, client_end, win::backends(None, false).unwrap());
+    c.start(Duration::from_secs(5)).unwrap();
+
+    // The loop as the app runs it: a message, then a frame twice a second.
+    // Returns what the brain heard and the longest single turn.
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut turn = |c: &mut Client<_>, brain: &mut windolive_client_core::transport::MemTransport, kind: &str| {
+        let (start, mut longest) = (Instant::now(), Duration::ZERO);
+        loop {
+            let one = Instant::now();
+            if last.elapsed() > Duration::from_millis(500) {
+                c.capture_once().unwrap();
+                last = Instant::now();
+            }
+            c.pump(Duration::from_millis(40)).unwrap();
+            longest = longest.max(one.elapsed());
+            while let Some(m) = brain.recv(Duration::ZERO).unwrap() {
+                if let Incoming::Text(t) = m {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == kind {
+                        return (v["data"].clone(), start.elapsed(), longest);
+                    }
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "no {kind}: {:?}", c.log);
+        }
+    };
+
+    say(&mut brain, "ax.query", json!({"query_id": "q1", "wait_ms": 1700}));
+    // The first query has no frame to be numbered in.
+    let _ = turn(&mut c, &mut brain, "media.frame.meta");
+    say(&mut brain, "ax.query", json!({"query_id": "q2", "wait_ms": 1700}));
+    let table = loop {
+        let (r, _, _) = turn(&mut c, &mut brain, "ax.result");
+        if r["query_id"] == "q2" {
+            break r;
+        }
+    };
+    let button = table["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["title"] == "Press me");
+    let n = button.unwrap_or_else(|| panic!("no button in {table}"))["n"].clone();
+
+    {
+        use std::io::Write;
+        writeln!(fx._proc.0.stdin.as_mut().unwrap(), "hang 60000").unwrap();
+    }
+    assert_eq!(fx.out.recv_timeout(Duration::from_secs(5)).unwrap(), "hangs");
+
+    let focus = Instant::now();
+    let _ = win::ax::focused_text();
+    let focus = focus.elapsed();
+    say(&mut brain, "ax.query", json!({"query_id": "q3", "wait_ms": 1700}));
+    let (r, told, longest) = turn(&mut c, &mut brain, "ax.result");
+    println!("hung window: focused text {focus:?}, told after {told:?}, longest turn {longest:?}");
+    assert_eq!((&r["query_id"], &r["unread"]), (&json!("q3"), &json!(true)), "{r}");
+    assert!(told < Duration::from_millis(3500), "{told:?}");
+    assert!(
+        longest < Duration::from_millis(2000),
+        "one turn of the loop took {longest:?}"
+    );
+    assert!(focus < Duration::from_millis(2500), "{focus:?}");
+
+    let line = |id: &str, line: &str| {
+        json!({"cmds": [{"cmd_id": id, "line": line, "mode": "drive",
+        "element": {"table": table["table"], "n": n}}]})
+    };
+    say(&mut brain, "computer.commands", line("c1", &format!("press #{n}")));
+    let (r, took, _) = turn(&mut c, &mut brain, "computer.command.results");
+    println!("press at a hung window: {} after {took:?}", r["results"][0]["error"]);
+    assert_eq!(r["results"][0]["error"], "app_busy: not started");
+    assert!(took < Duration::from_secs(6), "{took:?}");
+
+    // Another command, and a stop, as if nothing were wrong.
+    say(
+        &mut brain,
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c2", "line": "wait 20000"}]}),
+    );
+    say(&mut brain, "computer.stop", json!({"stop_id": 5}));
+    let (r, took, _) = turn(&mut c, &mut brain, "computer.stopped");
+    println!("stop with a hung window in front: {took:?}");
+    assert_eq!(r["stop_id"], 5);
+    assert!(took < Duration::from_millis(2000), "{took:?}");
+    let slow = c.log.iter().find(|l| l.starts_with("slow window: "));
+    assert!(slow.is_some_and(|l| l.contains("windolive-fixture")), "{:?}", c.log);
+    assert!(fx.out.try_recv().is_err(), "the button was never pressed");
+}
+
 /// `window ...` and `open ...` for real, by name: what a person asks for in
 /// words happens to the right window, and is checked to have happened.
 #[test]

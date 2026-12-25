@@ -11,13 +11,16 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, TYPE_KEYS, takes_to_clipboard, typed_state};
+use crate::aside::AX_WAIT;
+use crate::backend::{
+    APP_BUSY, APP_SLOW, Asked, AxAction, AxAsk, AxSaid, Backends, TYPE_KEYS, takes_to_clipboard, typed_state,
+};
 use crate::lines::{self, Line};
 use crate::marks::{self, Shape};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -31,6 +34,17 @@ const TYPED_READ_MS: u64 = 120;
 const CLIP_READ_MS: u64 = 100;
 /// A command the brain's stop dropped or cut.
 pub const STOPPED_ERROR: &str = "bad_command: stopped";
+/// How long the brain waits for a control list when its query does not say.
+const QUERY_WAIT: Duration = Duration::from_millis(1800);
+/// A window that did not answer is not asked for its controls again for this
+/// long: each try costs the program, and the turn, the same wait.
+const SLOW_REST: Duration = Duration::from_secs(5);
+/// Between two looks for an answer from another program.
+const LOOK_AGAIN: Duration = Duration::from_millis(5);
+/// The loop was away longer than this: what arrived meanwhile had waited.
+const HELD_UP: Duration = Duration::from_secs(3);
+/// The messages that waited are read within this time of coming back.
+const CATCH_UP: Duration = Duration::from_millis(500);
 /// The most messages kept while a command runs.
 const EARLY_MOST: usize = 256;
 
@@ -108,6 +122,25 @@ const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
 
+/// A control list the brain asked for, or the one that follows a frame of a
+/// target app, still being read.
+struct Reading {
+    id: u64,
+    until: Instant,
+    since: Instant,
+    target: TargetBinding,
+    m: Mapping,
+    what: Wanted,
+}
+
+#[derive(Clone)]
+enum Wanted {
+    /// `ax.query`; `full`: the app in front of the whole screen.
+    Query { q: AxQuery, full: bool },
+    /// The table of the target app, for this frame.
+    Table { seq: u32 },
+}
+
 struct InputRefusal {
     cmd_id: String,
     hint: &'static str,
@@ -149,6 +182,17 @@ pub struct Client<T: Transport> {
     tables: VecDeque<(String, Vec<AxElement>, TargetBinding)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
+    /// Control lists still being read.
+    readings: Vec<Reading>,
+    /// Answers that came while another one was waited for.
+    heard: Vec<(u64, AxSaid)>,
+    /// The program that did not answer last, and when.
+    slow: Option<(TargetBinding, Instant)>,
+    /// When `pump` was last left, and when it came back late.
+    away: Option<Instant>,
+    back_late: Option<Instant>,
+    /// Commands that had waited for a loop that was held up.
+    waited: std::collections::HashSet<String>,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
@@ -227,6 +271,12 @@ impl<T: Transport> Client<T> {
             stopped: false,
             early: VecDeque::new(),
             cut: Vec::new(),
+            readings: Vec::new(),
+            heard: Vec::new(),
+            slow: None,
+            away: None,
+            back_late: None,
+            waited: Default::default(),
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -452,7 +502,14 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
         }
         if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
+            let m = Mapping {
+                region: plan.region,
+                frame: size,
+            };
+            // One at a time: the next frame asks again.
+            if !self.readings.iter().any(|r| matches!(r.what, Wanted::Table { .. })) {
+                self.read(target, m, Wanted::Table { seq }, QUERY_WAIT)?;
+            }
         }
         Ok(true)
     }
@@ -469,9 +526,252 @@ impl<T: Transport> Client<T> {
         table
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+    /// Read a program's controls and send them when they are there. The loop
+    /// goes on meanwhile; past `wait` the brain is told that they could not
+    /// be read.
+    fn read(&mut self, target: TargetBinding, m: Mapping, what: Wanted, wait: Duration) -> Result<(), String> {
+        if self.slow.is_some_and(|(t, at)| t == target && at.elapsed() < SLOW_REST) {
+            // The brain has the word already for a target app's frames.
+            return match what {
+                Wanted::Query { .. } => self.answer(target, m, &what, None),
+                Wanted::Table { .. } => Ok(()),
+            };
+        }
+        let ask = AxAsk::Tree {
+            target,
+            region: m.region,
+            frame: m.frame,
+        };
+        match self.b.ax.ask(ask) {
+            Asked::Now(AxSaid::Tree(tree)) => self.answer(target, m, &what, Some(tree)),
+            Asked::Now(AxSaid::Act(_)) => Err("bad answer from the control reader".into()),
+            Asked::Later(id) => {
+                let since = Instant::now();
+                self.readings.push(Reading {
+                    id,
+                    until: since + wait,
+                    since,
+                    target,
+                    m,
+                    what,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Send what came since, and give up what is overdue.
+    fn hear_readings(&mut self) -> Result<(), String> {
+        if self.readings.is_empty() {
+            return Ok(());
+        }
+        while let Some(said) = self.b.ax.said() {
+            self.heard.push(said);
+        }
+        for r in std::mem::take(&mut self.readings) {
+            if let Some(i) = self.heard.iter().position(|(id, _)| *id == r.id) {
+                let AxSaid::Tree(tree) = self.heard.swap_remove(i).1 else {
+                    continue;
+                };
+                if matches!(&tree, Err(e) if e == APP_SLOW) {
+                    self.note_slow(r.target, r.since.elapsed());
+                }
+                self.answer(r.target, r.m, &r.what, Some(tree))?;
+            } else if Instant::now() >= r.until {
+                self.b.ax.give_up(r.id);
+                self.note_slow(r.target, r.since.elapsed());
+                self.answer(r.target, r.m, &r.what, None)?;
+            } else {
+                self.readings.push(r);
+            }
+        }
+        Ok(())
+    }
+
+    fn note_slow(&mut self, target: TargetBinding, took: Duration) {
+        self.slow = Some((target, Instant::now()));
+        let app = self.b.ax.app(target).unwrap_or_else(|| "a program".into());
+        self.log.push(format!(
+            "slow window: {app} did not answer in {:.1} s",
+            took.as_secs_f64()
+        ));
+    }
+
+    /// Ask a program for something a command needs now, and wait for it: a
+    /// stop ends the wait at once, and a program that does not answer ends it
+    /// after `aside::AX_WAIT`.
+    fn ask_now(&mut self, target: TargetBinding, what: AxAsk) -> Result<AxSaid, String> {
+        let id = match self.b.ax.ask(what) {
+            Asked::Now(said) => return Ok(said),
+            Asked::Later(id) => id,
+        };
+        let since = Instant::now();
+        loop {
+            while let Some(said) = self.b.ax.said() {
+                self.heard.push(said);
+            }
+            if let Some(i) = self.heard.iter().position(|(of, _)| *of == id) {
+                let said = self.heard.swap_remove(i).1;
+                if matches!(&said, AxSaid::Tree(Err(e)) | AxSaid::Act(Err(e)) if e == APP_SLOW) {
+                    self.note_slow(target, since.elapsed());
+                }
+                return Ok(said);
+            }
+            let stop = match self.stop_arrived() {
+                Ok(stop) => stop,
+                Err(e) => {
+                    self.b.ax.give_up(id);
+                    return Err(e);
+                }
+            };
+            if stop || since.elapsed() >= AX_WAIT {
+                let begun = self.b.ax.give_up(id);
+                if stop {
+                    return Err(STOPPED_ERROR.into());
+                }
+                self.note_slow(target, since.elapsed());
+                return Err(if begun { APP_SLOW } else { APP_BUSY }.into());
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+
+    /// The controls of `target` now, for a command about to use one. No
+    /// answer: nothing of the command ran.
+    fn tree_now(&mut self, target: TargetBinding, m: &Mapping) -> Result<Vec<AxNode>, String> {
+        let ask = AxAsk::Tree {
+            target,
+            region: m.region,
+            frame: m.frame,
+        };
+        match self.ask_now(target, ask) {
+            Ok(AxSaid::Tree(Ok(tree))) => Ok(tree),
+            Ok(AxSaid::Tree(Err(e))) | Err(e) if e == APP_SLOW => Err(APP_BUSY.into()),
+            Ok(AxSaid::Tree(Err(e))) | Err(e) => Err(e),
+            Ok(AxSaid::Act(_)) => Err("bad answer from the control reader".into()),
+        }
+    }
+
+    fn act_now(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+    ) -> Result<&'static str, String> {
+        let ask = AxAsk::Act {
+            target,
+            element: Box::new(element.clone()),
+            action: action.clone(),
+        };
+        match self.ask_now(target, ask)? {
+            AxSaid::Act(done) => done,
+            AxSaid::Tree(_) => Err("bad answer from the control reader".into()),
+        }
+    }
+
+    /// What was read (None: the program did not answer), to the brain.
+    fn answer(
+        &mut self,
+        target: TargetBinding,
+        m: Mapping,
+        what: &Wanted,
+        tree: Option<Result<Vec<AxNode>, String>>,
+    ) -> Result<(), String> {
+        let tree = match tree {
+            Some(Err(e)) if e == APP_SLOW || e == APP_BUSY => None,
+            other => other,
+        };
+        match what {
+            Wanted::Query { q, full } => self.answer_query(q, *full, target, m, tree),
+            Wanted::Table { seq } => match tree {
+                Some(tree) => self.send_table(&tree?, target, *seq, m.frame),
+                None => {
+                    self.last_table = None;
+                    self.send(
+                        ev::AX_ELEMENTS,
+                        &AxElements {
+                            table: "unread".into(),
+                            frame_seq: *seq,
+                            frame: m.frame,
+                            elements: None,
+                            truncated: None,
+                            unchanged: None,
+                            unread: Some(true),
+                        },
+                    )
+                }
+            },
+        }
+    }
+
+    fn answer_query(
+        &mut self,
+        q: &AxQuery,
+        full: bool,
+        target: TargetBinding,
+        m: Mapping,
+        tree: Option<Result<Vec<AxNode>, String>>,
+    ) -> Result<(), String> {
+        let tree = match tree {
+            Some(Ok(tree)) => tree,
+            None => return self.send_result(q, Vec::new(), Some(m.frame), None, true),
+            // The app in front closed or will not answer: no table.
+            Some(Err(e)) if full => {
+                self.log.push(format!("front app elements: {e}"));
+                return self.send_result(q, Vec::new(), Some(m.frame), None, false);
+            }
+            Some(Err(e)) => return Err(e),
+        };
+        if !full {
+            let elements = privacy::element_table(&tree, target, m.frame).0;
+            return self.send_result(q, elements, Some(m.frame), None, false);
+        }
+        let tree = privacy::uncovered(tree);
+        let elements = privacy::element_table(&tree, target, m.frame).0;
+        // Named, so `press #N` can act on one of them.
+        let table = self.keep_table(&elements, target);
+        if q.show == Some(true) {
+            self.hide_marks();
+            let marks = marks::numbers(&elements, &m);
+            if !marks.is_empty() {
+                self.b.input.show(&marks);
+            }
+        } else if q.show == Some(false) {
+            self.hide_marks();
+        }
+        self.send_result(q, elements, Some(m.frame), Some(table), false)
+    }
+
+    fn send_result(
+        &mut self,
+        q: &AxQuery,
+        elements: Vec<AxElement>,
+        frame: Option<[u32; 2]>,
+        table: Option<String>,
+        unread: bool,
+    ) -> Result<(), String> {
+        let (app, open) = match &self.cfg.scope {
+            CaptureScope::Private { name, .. } => (Some(name.clone()), Vec::new()),
+            // The whole screen is shared already; with a target app
+            // no other app is ever named.
+            CaptureScope::FullScreen { .. } => (None, privacy::open_for_wire(self.b.ax.open_windows())),
+        };
+        self.send(
+            ev::AX_RESULT,
+            &AxResult {
+                query_id: q.query_id.clone(),
+                app,
+                elements,
+                frame,
+                table,
+                open,
+                unread: unread.then_some(true),
+            },
+        )
+    }
+
+    fn send_table(&mut self, tree: &[AxNode], target: TargetBinding, seq: u32, size: [u32; 2]) -> Result<(), String> {
+        let (elements, truncated) = privacy::element_table(tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _, _)) = self.tables.back()
         {
@@ -485,6 +785,7 @@ impl<T: Transport> Client<T> {
                     elements: None,
                     truncated: None,
                     unchanged: Some(true),
+                    unread: None,
                 },
             );
         }
@@ -499,6 +800,7 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                unread: None,
             },
         )
     }
@@ -506,8 +808,28 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        if let Some(away) = self.away.take().map(|t| t.elapsed())
+            && away > HELD_UP
+        {
+            self.back_late = Some(Instant::now());
+            self.log
+                .push(format!("the app was held up for {:.1} s", away.as_secs_f64()));
+        }
+        let event = self.pump_one(timeout);
+        self.away = Some(Instant::now());
+        event
+    }
+
+    fn pump_one(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.hear_readings()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        // A list that is being read goes out as soon as it is there.
+        let timeout = if self.readings.is_empty() {
+            timeout
+        } else {
+            timeout.min(LOOK_AGAIN)
+        };
         if let Some(text) = self.early.pop_front() {
             let event = BrainEvent::parse(&text)?;
             self.handle(&event)?;
@@ -546,6 +868,9 @@ impl<T: Transport> Client<T> {
                 for w in &c.cmds {
                     if self.seen_cmds.insert(w.cmd_id.clone()) {
                         self.lines.push((w.cmd_id.clone(), w.line.clone()));
+                        if self.back_late.is_some_and(|t| t.elapsed() < CATCH_UP) {
+                            self.waited.insert(w.cmd_id.clone());
+                        }
                         self.queue.push_back(w.clone());
                     } else {
                         // Already received: it ran, or runs, once. A second
@@ -593,52 +918,14 @@ impl<T: Transport> Client<T> {
                     CaptureScope::Private { .. } => (self.binding(), false),
                     CaptureScope::FullScreen { .. } => (self.b.ax.front(), true),
                 };
-                let mut table = None;
-                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
-                        Ok(tree) if full => {
-                            let tree = privacy::uncovered(tree);
-                            let elements = privacy::element_table(&tree, target, m.frame).0;
-                            // Named, so `press #N` can act on one of them.
-                            table = Some(self.keep_table(&elements, target));
-                            if q.show == Some(true) {
-                                self.hide_marks();
-                                let marks = marks::numbers(&elements, &m);
-                                if !marks.is_empty() {
-                                    self.b.input.show(&marks);
-                                }
-                            } else if q.show == Some(false) {
-                                self.hide_marks();
-                            }
-                            (elements, Some(m.frame))
-                        }
-                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
-                        // The app in front closed or will not answer: no table.
-                        Err(e) if full => {
-                            self.log.push(format!("front app elements: {e}"));
-                            (Vec::new(), Some(m.frame))
-                        }
-                        Err(e) => return Err(e),
-                    },
-                    _ => (Vec::new(), None),
-                };
-                let (app, open) = match &self.cfg.scope {
-                    CaptureScope::Private { name, .. } => (Some(name.clone()), Vec::new()),
-                    // The whole screen is shared already; with a target app
-                    // no other app is ever named.
-                    CaptureScope::FullScreen { .. } => (None, privacy::open_for_wire(self.b.ax.open_windows())),
-                };
-                self.send(
-                    ev::AX_RESULT,
-                    &AxResult {
-                        query_id: q.query_id.clone(),
-                        app,
-                        elements,
-                        frame,
-                        table,
-                        open,
-                    },
-                )?;
+                match (target, self.frames.back().map(|(_, m)| *m)) {
+                    (Some(target), Some(m)) => {
+                        let wait = q.wait_ms.map_or(QUERY_WAIT, |ms| Duration::from_millis(ms.into()));
+                        let what = Wanted::Query { q: q.clone(), full };
+                        self.read(target, m, what, wait.min(AX_WAIT))?;
+                    }
+                    _ => self.send_result(q, Vec::new(), None, None, false)?,
+                }
             }
             BrainEvent::LiveState(l) => {
                 self.live = l.on;
@@ -659,11 +946,12 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
                 let released = self.release_input();
                 let (at, device) = (self.now(), self.b.input.device());
+                let waited = std::mem::take(&mut self.waited);
                 self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
                     cmd_id: id.clone(),
                     ok: false,
                     at,
-                    error: Some(STOPPED_ERROR.into()),
+                    error: Some(if waited.contains(id) { APP_BUSY } else { STOPPED_ERROR }.into()),
                     observed: None,
                     device,
                 }));
@@ -706,7 +994,11 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
+            self.waited.remove(&c.cmd_id);
             let result = self.execute(&c);
+            if result.error.as_deref() == Some(STOPPED_ERROR) {
+                self.cut.push(c.cmd_id.clone());
+            }
             self.finished.push(result);
             self.queue.pop_front();
             if self.queue.is_empty() {
@@ -812,7 +1104,7 @@ impl<T: Transport> Client<T> {
         let posted = match &line {
             // Long text goes out in pieces, so a stop said meanwhile cuts it
             // within a second instead of after the last character.
-            Line::Type { text } if text.chars().count() > TYPE_PIECE => self.type_in_pieces(c, text, &mapping, target),
+            Line::Type { text } if text.chars().count() > TYPE_PIECE => self.type_in_pieces(text, &mapping, target),
             _ => self.b.input.post(&events, self.cfg.mode, target),
         };
         match posted {
@@ -915,7 +1207,6 @@ impl<T: Transport> Client<T> {
     /// pieces. What was typed stays; the rest never goes out.
     fn type_in_pieces(
         &mut self,
-        c: &WireCommand,
         text: &str,
         mapping: &Mapping,
         target: Option<TargetBinding>,
@@ -924,7 +1215,6 @@ impl<T: Transport> Client<T> {
         let mut via = "";
         for (i, piece) in chars.chunks(TYPE_PIECE).enumerate() {
             if i > 0 && self.stop_arrived()? {
-                self.cut.push(c.cmd_id.clone());
                 return Err(STOPPED_ERROR.into());
             }
             let events = plan::plan(
@@ -1104,7 +1394,7 @@ impl<T: Transport> Client<T> {
         if full && self.b.ax.front() != Some(target) {
             return Err("stale_target".into());
         }
-        let mut tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let mut tree = self.tree_now(target, m)?;
         if full {
             tree = privacy::uncovered(tree);
         }
@@ -1185,7 +1475,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
         let mut typed = None;
-        let via = match (self.b.ax.act(target, &current, &action), action) {
+        let via = match (self.act_now(target, &current, &action), action) {
             (Err(e), AxAction::Insert(text)) if e == TYPE_KEYS && self.cfg.mode == Mode::Drive => {
                 let before = self.b.input.focused_text();
                 let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
@@ -1204,7 +1494,7 @@ impl<T: Transport> Client<T> {
                 let via = done?;
                 // The text went into the control itself, wherever the keyboard
                 // is: the control is read again.
-                let kept = self.b.ax.tree(target, m.region, m.frame).ok().and_then(|tree| {
+                let kept = self.tree_now(target, &m).ok().and_then(|tree| {
                     let (now, _) = privacy::element_table(&tree, target, m.frame);
                     let own = now.iter().find(|e| same(e)).cloned();
                     own.or_else(|| privacy::moved(&now, &el)).and_then(|e| e.value)

@@ -712,12 +712,15 @@ RECOVERY_HINTS |= {
     "recording_failed": "the recording did not work and there is no video. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
+    "app_busy": "the program in front is slow and did not answer, so nothing was sent to it. Look at the new "
+    "screenshot, then write the line again or do it another way.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
     "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
+    "app_busy",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 # Words that ask for the same text more than once.
@@ -1079,6 +1082,12 @@ class SessionBrain(Brain):
                 )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif str(error).startswith("app_slow") and self._recoveries < MAX_RECOVERIES:
+                self._recoveries += 1
+                self.feedback.append(
+                    f"{cmd.raw} was given to the program, which has not answered yet: it may still happen. Look at the "
+                    "new screenshot first, and write the line again only if it clearly did nothing."
+                )
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 if str(error).split(":")[0].strip() in CHOICE_ERRORS:
                     self.job.choices = (

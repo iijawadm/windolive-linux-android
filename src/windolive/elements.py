@@ -197,16 +197,24 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.unread = False  # the program was too slow to say what it shows now
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
+        self.unread = False
         self.received += 1
         self._changed.set()
         self._replaced.set()
 
     def receive(self, data: dict) -> None:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
-        the table it names still holds for a newer frame."""
+        the table it names still holds for a newer frame, or `unread: true`
+        saying that the program did not answer: no controls are known now."""
+        if data.get("unread") is True:
+            self.latest, self.unread = None, True
+            self.received += 1
+            self._changed.set()
+            return
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
             if (
@@ -216,6 +224,7 @@ class ElementStore:
                 and frame == [t.width, t.height]
             ):
                 t.frame_seq = max(t.frame_seq, seq)
+                self.unread = False
                 self.received += 1
                 self._changed.set()
             return
@@ -242,7 +251,7 @@ class ElementStore:
         end = loop.time() + timeout
         while True:
             t = self.latest
-            if t is not None and t.frame_seq >= seq:
+            if self.unread or t is not None and t.frame_seq >= seq:
                 break
             left = end - loop.time()
             if left <= 0 or self.received == 0:
@@ -256,6 +265,10 @@ class ElementStore:
         return self.for_frame(width, height)
 
 
+UNREAD = (
+    "The program in front is slow and did not say which controls it has, so there is no list this turn. That does not "
+    "mean it has none: work from the screenshot."
+)
 OPEN_MOST = 12
 OPEN_CHARS = 48
 
@@ -318,7 +331,7 @@ class FrontElements(ElementStore):
         t = self.latest
         if t is not None and t.frame_seq >= seq:
             return self.for_frame(width, height)
-        self.latest = None  # never plan on the app that was in front before
+        self.latest, self.unread = None, False  # never plan on the app that was in front before
         if self._silent >= self.GIVE_UP_AFTER:
             return None
         reply = await self._ask(self.TIMEOUT_S)
@@ -327,6 +340,7 @@ class FrontElements(ElementStore):
             return None
         self._silent = 0
         self.open = open_windows(reply.get("open"))
+        self.unread = reply.get("unread") is True
         if not reply.get("table"):
             return None  # nothing in front, or a client that names no table
         data = {k: reply.get(k) for k in ("table", "frame", "elements")}

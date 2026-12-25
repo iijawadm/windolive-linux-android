@@ -32,6 +32,7 @@ class PC:
         self.recording = None  # the client's screen recording; None: a client that does not tell
         self.writing = None  # a writing program is in front; None: a client that does not tell
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
+        self.slow, self.waits = False, []  # the app in front does not answer; how long each question may take
 
     def later(self):
         """A minute passes for the door: the same command is a new wish."""
@@ -60,7 +61,10 @@ class PC:
                         await ack(self.ws, c, ok=error is None, error=error, observed=seen, device=device)
                 elif kind == "ax.query":
                     self.asked_ax.append(d.get("show"))
-                    if self.screen is not None:
+                    self.waits.append(d["wait_ms"])
+                    if self.slow:
+                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], unread=True)
+                    elif self.screen is not None:
                         self.table += 1
                         els = [dict(e, n=i) for i, e in enumerate(self.screen, 1)]
                         reply = dict(table=f"t{self.table}", frame=self.frame, elements=els)

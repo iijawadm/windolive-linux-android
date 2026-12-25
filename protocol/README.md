@@ -60,6 +60,12 @@ on one side and not here fails the tests.
   of that table (`table`). An element line (`press #N`) carries the id back;
   the client refuses it with `stale_target` once another app is in front or
   the element moved, changed or went away.
+- A client never holds up its session for a program that does not answer.
+  `ax.query.wait_ms` is how long the brain waits; past it the client answers
+  with `unread: true` (`ax.elements` has the same field), and the brain works
+  from the picture. A line refused with `app_busy` never began. `app_slow`
+  means that it was given to the program, which has not answered: it may still
+  happen, so it is never simply sent again.
 - `input.text.append.wrong` says the request before was done wrong: the brain
   stops what runs and does not run that phrase the same way again. With an
   empty text nothing else starts.

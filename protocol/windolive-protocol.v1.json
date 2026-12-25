@@ -24,7 +24,7 @@
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
   "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "queue", "stop", "element.point"],
-  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
+  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "app_busy", "app_slow", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "page-press", "page-focus", "page-insert"],
   "x-draw": {
     "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
@@ -374,7 +374,8 @@
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
         "open": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/OpenWindow"}, "description": "Full screen only, never with a target app: the windows that are open now, the one in front first, so the planner knows what is there without guessing from the picture. The client leaves out private browser windows and password managers, and its own windows."},
         "frame": {"$ref": "#/$defs/Size"},
-        "table": {"type": "string", "description": "Full screen only: the id of this table, for element lines (`press #N`). It holds the app in front; the line is refused with stale_target once another app is in front or the element changed."}
+        "table": {"type": "string", "description": "Full screen only: the id of this table, for element lines (`press #N`). It holds the app in front; the line is refused with stale_target once another app is in front or the element changed."},
+        "unread": {"type": "boolean", "description": "The app did not answer in time: elements is empty because nothing was read, not because it has no controls."}
       },
       "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
     },
@@ -388,7 +389,8 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "unread": {"type": "boolean", "description": "The app did not answer in time: no controls are known now, and the last table no longer holds. No elements come with it."}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
@@ -583,8 +585,9 @@
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]},
-        "show": {"type": ["boolean", "null"], "description": "Full screen only: also draw each usable control's number `n` over it, for the person to pick one by saying the number."}},
-      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "show": true}]
+        "show": {"type": ["boolean", "null"], "description": "Full screen only: also draw each usable control's number `n` over it, for the person to pick one by saying the number."},
+        "wait_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "How long the brain waits for the answer. The client answers by then, with unread when the app has not answered it."}},
+      "examples": [{"query_id": "ax_1", "wait_ms": 1700}, {"query_id": "ax_2", "show": true}]
     }
   }
 }

@@ -181,6 +181,14 @@ _WHY = {
         "the program that was opened has not shown its window yet, so nothing was typed",
     ),
     "off_target_app": ("هذه الجلسة تشتغل في برنامج واحد بس", "this session only acts in its target app"),
+    "app_busy": (
+        "البرنامج اللي قدامك بطيء وما رد، فما بدأت فيها",
+        "the program in front is slow and did not answer, so I did not start",
+    ),
+    "app_slow": (
+        "طلبتها من البرنامج اللي قدامك وما رد لسه. شوف إذا صارت قبل ما تعيدها",
+        "the program in front was asked and has not answered yet; look whether it happened before trying again",
+    ),
     "stale_target": ("الشاشة تغيّرت، جرّب مرة ثانية", "the screen changed; try again"),
     "mode_unavailable": ("هذا الوضع غير متوفر", "that mode is not available"),
     "guide_mode": (
