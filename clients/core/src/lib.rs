@@ -6,6 +6,7 @@
 //! `windolive-linux` crates add the real capture, accessibility and input
 //! backends behind the traits in [`backend`].
 
+pub mod aside;
 pub mod backend;
 pub mod consent;
 pub mod disclosure;

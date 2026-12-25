@@ -33,7 +33,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.9.18",
+  [string] $Version = "0.9.19",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -289,6 +289,8 @@ foreach ($Launcher in @("windolive.cmd", "windolive-brain.cmd", "bin\windolive-b
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
+# The notices that code of others asks to ship with a program built from it.
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "THIRD-PARTY-NOTICES.txt") -Destination $Stage
 # The browser extension (to load by hand until it is in the store) and the
 # file that tells Chrome and Edge which program it may start: the bridge in
 # bin\, and only for that extension. Windolive.wxs registers the file.

@@ -4,10 +4,13 @@ import base64
 import math
 import os
 import re
+import time
 import uuid
 from dataclasses import replace
 from urllib.parse import unquote
 from contextlib import suppress
+
+import numpy as np
 
 from .. import draw
 from ..act.quartz import DryRunBackend
@@ -107,30 +110,148 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def stale(cmd, frame, latest, now):
-    if cmd.verb in ELEMENT_REF_VERBS:
-        return False  # the client re-reads the element itself before acting
-    if cmd.verb in READS_ITS_FRAME:
-        return False  # posts no input; its zoom comes from the turn's own frame (public #938)
+# A click on something the client's list of controls does not know is checked
+# by the picture round its point. A picture is never the same twice: the
+# pointer tints what it rests on, a text cursor blinks, JPEG shifts a shade.
+# None of that is another target. What tells one from another is its drawing:
+# the letters, lines and icons that stand out from the ground they are on.
+# Measured on Windows pictures (tests/test_same_place.py prints the values).
+REACH_X, REACH_Y = 32, 12  # pixels each way round the point: a word's worth
+TINT = 64  # the ground may turn this much lighter or darker (pressed: 51)
+STANDS_OUT = 48  # a pixel this far from the ground is part of the drawing
+KEPT = 0.5  # the part of the drawing that has to be there both times
+FRAME_WIDTH = 3  # a control's own frame is a straight line, no thicker than this
+CURSOR_WIDTH = 4  # a change no wider than this is a text cursor
+SPECKS = 0.01  # the part of the place that JPEG alone may change
+
+FRESH_S = 1.5  # a picture this young needs no second look
+AFTER_ANSWER_S = 3.0  # the client sends about a picture a second: time for its question to leave the screen
+
+
+def _lines(p: np.ndarray, faint: int) -> np.ndarray:
+    """Where a thin line runs straight across half the place or more: a
+    control's frame, never a letter. By rows; transpose for the other way."""
+    off = np.zeros(p.shape[:2], bool)
+    height, width = off.shape
+    across = np.ones((height, width), bool)
+    for side in (-1, 1):
+        # Another color within the frame's width, whichever row shows it: a
+        # letter just inside can have the frame's own shade in one of them.
+        far = np.zeros((height, width), bool)
+        for step in range(1, FRAME_WIDTH + 1):
+            beside = np.arange(height) + side * step
+            inside = (beside >= 0) & (beside < height)
+            far[inside] |= np.abs(p[inside] - p[beside[inside]]).max(axis=2) > faint
+        far[~inside] = True  # past the edge of the place nothing is known
+        across &= far
+    run = width // 2
+    for y in np.flatnonzero(across.sum(axis=1) >= run):
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], across[y].view(np.int8), [0]))))
+        for start, end in zip(edges[::2], edges[1::2], strict=True):
+            if end - start >= run:
+                off[y, start:end] = True
+    return off
+
+
+def _blurred(lines: np.ndarray) -> np.ndarray:
+    """Scaling down and JPEG spread a line's color into the rows beside it."""
+    wide = lines.copy()
+    for step in range(1, FRAME_WIDTH):
+        wide[step:] |= lines[:-step]
+        wide[:-step] |= lines[step:]
+    return wide
+
+
+def _frame(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The lines of a control's frame that stand in both pictures. The pointer
+    and the focus give them another color, and they are the same round every
+    button: they tell nothing. A line in only one of the two still counts."""
+
+    def both(a, b):
+        # At rest, and scaled down, a frame can be all but gone: seen in one
+        # picture, a trace of it at the same spot in the other is enough.
+        (a_clear, a_trace), (b_clear, b_trace) = (
+            [_blurred(_lines(p, faint)) for faint in (STANDS_OUT // 3, STANDS_OUT // 6)] for p in (a, b)
+        )
+        return a_clear & b_trace | a_trace & b_clear
+
+    return both(a, b) | both(a.transpose(1, 0, 2), b.transpose(1, 0, 2)).T
+
+
+def difference_at(a: Picture, b: Picture, box: tuple[int, int, int, int] | None = None) -> tuple[float, float]:
+    """How `b` differs from `a` inside `box`, or as a whole: (the shade its
+    ground moved by, the part of the two drawings that both have, 1 when only
+    a text cursor came or went)."""
+    if a.size != b.size or not a.pixels.size:
+        return 255.0, 0.0
+    # Near the edge of the screen the place is the part that is on it.
+    left, top, right, bottom = box or (0, 0, a.width, a.height)
+    left, top, right, bottom = max(0, left), max(0, top), min(a.width, right), min(a.height, bottom)
+    if left >= right or top >= bottom:
+        return 255.0, 0.0
+    # A frame can stand on the very edge of the place: it is looked for in a
+    # little more than the place.
+    x, y = max(0, left - FRAME_WIDTH), max(0, top - FRAME_WIDTH)
+    wide = (x, y, min(a.width, right + FRAME_WIDTH), min(a.height, bottom + FRAME_WIDTH))
+    frame = _frame(*(p.crop(wide).pixels.astype(np.float32) for p in (a, b)))
+    frame = frame[top - y : bottom - y, left - x : right - x]
+    a, b = (p.crop((left, top, right, bottom)) for p in (a, b))
+    # Each pixel as its distance from the ground it is on.
+    shown = [p.pixels.astype(np.float32) for p in (a, b)]
+    grounds = [np.median(p, axis=(0, 1)) for p in shown]
+    was, now = (p - ground for p, ground in zip(shown, grounds, strict=True))
+    tint = float(np.abs(grounds[1] - grounds[0]).max())
+    then, still = (np.abs(p).max(axis=2) > STANDS_OUT for p in (was, now))
+    same_color = np.abs(shown[1] - shown[0]).max(axis=2) <= STANDS_OUT
+    # The window round a control keeps its color when the control turns: it
+    # only seems to stand out from the new ground.
+    drawn = (then & still | (then | still) & ~same_color) & ~frame
+    changed = drawn & ~same_color & (np.abs(now - was).max(axis=2) > STANDS_OUT)
+    columns = np.flatnonzero(changed.any(axis=0))
+    if changed.mean() <= SPECKS or columns[-1] - columns[0] < CURSOR_WIDTH:
+        return tint, 1.0
+    return tint, 1.0 - float(changed.sum() / drawn.sum())
+
+
+def same_place(a: Picture, b: Picture, box: tuple[int, int, int, int] | None = None) -> bool:
+    tint, kept = difference_at(a, b, box)
+    return tint <= TINT and kept >= KEPT
+
+
+def changed_at(cmd, frame, latest) -> bool:
+    """Is something else now where this line would act?"""
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
+    if (frame.width, frame.height) != (latest.width, latest.height):
+        return True
+    # A picture arrives before the note that says which display it shows.
+    # Until then its display is a guess, and the picture itself decides.
+    told = frame.meta.get("meta_received") and latest.meta.get("meta_received")
+    if told and frame.meta.get("display") != latest.meta.get("display"):
         return True
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    box = (min(x, u) - REACH_X, min(y, v) - REACH_Y, max(x, u) + REACH_X + 1, max(y, v) + REACH_Y + 1)
+    return not same_place(Picture.from_jpeg(frame.jpeg), Picture.from_jpeg(latest.jpeg), box)
 
-    def pixels(f):
-        return Picture.from_jpeg(f.jpeg).crop(box).pixels.tobytes()
 
-    return pixels(frame) != pixels(latest)
+def needs_a_look(cmd, frame, now, answered=None) -> bool:
+    """Must the target be looked at again before this line goes out? Yes when
+    its picture is old, or was taken before our own question closed."""
+    if cmd.verb in ELEMENT_REF_VERBS:
+        return False  # the client re-reads the element itself before acting
+    if cmd.verb in READS_ITS_FRAME:
+        return False  # posts no input; its zoom comes from the turn's own frame (public #938)
+    if target(cmd, frame) is None:
+        return False
+    return now - frame.t > FRESH_S or answered is not None and answered > frame.t
+
+
+def stale(cmd, frame, latest, now):
+    return needs_a_look(cmd, frame, now) and changed_at(cmd, frame, latest)
 
 
 def _reported_name(name: str) -> str:
@@ -149,6 +270,15 @@ LIST_FIELD = "the focused element is combobox"
 FIELD_ROLES = frozenset({"field", "combobox"})
 
 CONFIRM_S = 60  # how long a question waits for its answer; then it is a no
+
+
+CLICKS = frozenset({"click", "double"})
+# What a click is aimed at. A page, a terminal or a text is a surface: finding
+# it again says nothing about what stands at the point.
+CONTENT_ROLES = frozenset({"text", "image"})  # what a control shows, not a control
+CLICKED_ROLES = frozenset(
+    {"button", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "field", "combobox"}
+)
 
 
 class WireGate(SafetyGate):
@@ -244,6 +374,8 @@ class WireGate(SafetyGate):
                 question=asked,
             )
         self.unanswered = approved is None
+        if self.unanswered:
+            s.question_closed_t = s.clock.now()
         await s.label("Working")
         if approved is True and s.current is not None:
             if self._rewrites(cmd, verdict):
@@ -409,6 +541,26 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        self.letting_go = lambda: False
+        # The numbered control under a click, when the turn's list knows one
+        # (SessionBrain sets it).
+        self.control_at = lambda cmd, frame: None
+
+    async def _still_there(self, cmd, frame, answered) -> bool:
+        """The place this line acts on shows what the model saw there. After
+        a question the picture must be younger than its window's closing."""
+        s = self.s
+        if answered is None or answered <= frame.t:
+            return not stale(cmd, frame, s.ring.newest(), s.clock.now())
+        until, seen = time.monotonic() + AFTER_ANSWER_S, frame.seq
+        while (left := until - time.monotonic()) > 0:
+            f = await s.ring.wait_for(lambda f, after=seen: f.seq > after and f.t > answered, left)
+            if f is None:
+                break
+            if not changed_at(cmd, frame, f):
+                return True
+            seen = f.seq
+        return False
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -428,8 +580,14 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
-            return ExecResult(cmd, error="stale_target")
+        control = None
+        # A held button is let go where it went down, whatever is there now.
+        answered = None if self.letting_go() else s.question_closed_t
+        if needs_a_look(cmd, frame, s.clock.now(), answered):
+            if "element.point" in s.capabilities:
+                control = self.control_at(cmd, frame)
+            if control is None and not await self._still_there(cmd, frame, answered):
+                return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
@@ -457,6 +615,10 @@ class WireSink(Executor):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
                 item["ax_only"] = True
+        elif control is not None:
+            # The client looks this control up again and clicks only if the
+            # point is still on it.
+            item["element"] = control
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -614,12 +776,15 @@ RECOVERY_HINTS |= {
     "recording_failed": "the recording did not work and there is no video. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
+    "app_busy": "the program in front is slow and did not answer, so nothing was sent to it. Look at the new "
+    "screenshot, then write the line again or do it another way.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
     "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
+    "app_busy",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 # Words that ask for the same text more than once.
@@ -699,6 +864,32 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+            self.executor.letting_go = lambda: self._releasing or self._moving_back
+            self.executor.control_at = self._control_at
+
+    def _control_at(self, cmd, frame) -> dict | None:
+        """The control a click lands on, as the client can find it again: one
+        of this turn's list, with a name. Anything else is known only by its
+        picture."""
+        table = self.table
+        if cmd.verb not in CLICKS or table is None or not table.fits(frame.width, frame.height):
+            return None
+        x, y = cmd.args["x"], cmd.args["y"]
+        under = [
+            (el["w"] * el["h"], n, el)
+            for n, el in table.elements.items()
+            if el.get("role") not in CONTENT_ROLES
+            and el["x"] <= x < el["x"] + el["w"]
+            and el["y"] <= y < el["y"] + el["h"]
+        ]
+        if not under:
+            return None
+        _, n, el = min(under, key=lambda h: h[:2])
+        if el.get("role") not in CLICKED_ROLES:
+            return None
+        if not any(str(el.get(k) or "").strip() for k in ("title", "label", "placeholder", "id")):
+            return None
+        return dict(table=table.table, n=n)
 
     @property
     def job(self) -> Job:
@@ -948,8 +1139,19 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                log(f"not sent: the screen changed at the target ({cmd.verb})")
+                self.feedback.append(
+                    f"{cmd.raw} was not sent: the screen changed at the target. Look at the new screenshot, and "
+                    "write the line again only if it is still right."
+                )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif str(error).startswith("app_slow") and self._recoveries < MAX_RECOVERIES:
+                self._recoveries += 1
+                self.feedback.append(
+                    f"{cmd.raw} was given to the program, which has not answered yet: it may still happen. Look at the "
+                    "new screenshot first, and write the line again only if it clearly did nothing."
+                )
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 if str(error).split(":")[0].strip() in CHOICE_ERRORS:
                     self.job.choices = (

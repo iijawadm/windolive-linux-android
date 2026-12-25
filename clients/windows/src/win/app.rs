@@ -14,12 +14,14 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
 use windolive_client_core::door::{self, Entry};
+use windolive_client_core::lane::Voice;
 use windolive_client_core::runner::Typed;
+use windolive_client_core::transport::Wanted;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -50,6 +52,7 @@ use super::settings::{self as look, SettingsUi, *};
 use super::store;
 use crate::app::{self, Hotkey, Request, Settings};
 use crate::bar::{self as barlogic, Phase};
+use crate::echo::{Echo, Levels};
 use crate::i18n::{self, tr};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -141,8 +144,9 @@ enum Job {
     /// Keys or the model changed in Settings: start the brain again with them.
     Restart,
     Run(Request, bool),
-    /// A Live conversation with this live model; `bool`: real control.
-    Live(Option<String>, bool),
+    /// A Live conversation with this live model; `bool`: real control. The
+    /// microphone is open already.
+    Live(Option<String>, bool, Voice),
 }
 
 struct Ui {
@@ -1489,16 +1493,56 @@ fn live_start(provider: Option<String>) {
         s.live = true;
         s.muted = false;
     });
+    TAKEN_BACK.store(false, Ordering::SeqCst);
     show("Connecting the live conversation…", Phase::Listening);
+    // The microphone opens now, next to the connection and not after it.
+    let voice = Voice::open(
+        Box::new(|| {
+            let audio = DeskAudio::open()?;
+            if live_wanted() {
+                show("I can hear you, go ahead. Still connecting…", Phase::Listening);
+            }
+            Ok(Box::new(audio) as _)
+        }),
+        Box::new(live_wanted),
+    );
+    let voice = match voice {
+        Ok(voice) => voice,
+        Err(e) => return live_over(&Err(e)),
+    };
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: a timer on our own window.
             unsafe {
                 let _ = KillTimer(Some(ui.main), TIMER_HIDE);
             }
-            let _ = ui.jobs.send(Job::Live(provider, drive));
+            let _ = ui.jobs.send(Job::Live(provider, drive, voice));
         }
     });
+}
+
+/// The person has not ended the conversation.
+fn live_wanted() -> bool {
+    !LIVE_STOP.load(Ordering::SeqCst)
+}
+
+/// The conversation is over, or never started: the bar says how it went.
+fn live_over(result: &Result<(), String>) {
+    LIVE_ON.store(false, Ordering::SeqCst);
+    let (text, phase) = match result {
+        Ok(()) => ("Conversation ended".to_string(), Phase::Done),
+        Err(e) => (
+            app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
+            Phase::Problem,
+        ),
+    };
+    show(&text, phase);
+    if let Some(&main) = MAIN.get() {
+        // SAFETY: posting to our own window.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(main as _)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn talk_tick(hwnd: HWND) {
@@ -1538,11 +1582,12 @@ fn talk_tick(hwnd: HWND) {
     }
     // Speech ends when Space goes up; a modifier still down only delays the send.
     UI.with(|ui| {
-        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut()) {
-            if !space && !rec.space_up {
-                rec.space_up = true;
-                rec.stop_capture();
-            }
+        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut())
+            && !space
+            && !rec.space_up
+        {
+            rec.space_up = true;
+            rec.stop_capture();
         }
     });
     let finished = UI.with(|ui| {
@@ -1885,8 +1930,11 @@ fn worker(rx: Receiver<Job>) {
                 continue;
             }
             Job::Run(request, drive) => (request, drive),
-            Job::Live(provider, drive) => {
-                let result = ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive));
+            Job::Live(provider, drive, voice) => {
+                let result = match reach_brain(&exe, &mut brain, Arc::new(live_wanted)) {
+                    Err(_) if !live_wanted() => Ok(()), // ended while the brain was waited for
+                    reached => reached.and_then(|(url, brain)| run_live(&url, brain, provider, drive, voice)),
+                };
                 LIVE_ON.store(false, Ordering::SeqCst);
                 if let Some(b) = brain.as_ref().and_then(|b| b.started.as_ref()) {
                     for t in b.take_timings() {
@@ -1902,34 +1950,22 @@ fn worker(rx: Receiver<Job>) {
                         brain = None;
                     }
                 }
-                let (text, phase) = match &result {
-                    Ok(()) => ("Conversation ended".to_string(), Phase::Done),
-                    Err(e) => (
-                        app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
-                        Phase::Problem,
-                    ),
-                };
-                show(&text, phase);
-                if let Some(&main) = MAIN.get() {
-                    // SAFETY: posting to our own window.
-                    unsafe {
-                        let _ = PostMessageW(Some(HWND(main as _)), WM_DONE, WPARAM(0), LPARAM(0));
-                    }
-                }
+                live_over(&result);
                 continue;
             }
         };
         TAKEN_BACK.store(false, Ordering::SeqCst);
         RUNNING.store(true, Ordering::SeqCst);
         super::bar::state(|s| s.running = true);
-        let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
-            let a = app::args(&ensured.url, request, drive);
+        let wanted = Arc::new(|| !super::monitor::stop_waits());
+        let result = reach_brain(&exe, &mut brain, wanted).and_then(|(url, brain)| {
+            let a = app::args(&url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
             let confirmer = confirmer();
             let progress: Box<dyn FnMut(String)> = Box::new(|line: String| progress(&line));
             crate::run_on_desktop(
                 &a,
-                ensured.owner_token.clone(),
+                brain,
                 gate,
                 Some(confirmer),
                 Some(progress),
@@ -2007,18 +2043,47 @@ struct DeskAudio {
     recorder: Recorder,
     player: Option<super::audio::Player>,
     cushion: app::Cushion,
+    /// Takes the agent's voice out of the microphone's sound. None: it
+    /// failed, and `gate` tells the two apart by loudness, as before 0.9.19.
+    echo: Option<Echo>,
+    levels: Levels,
     gate: app::MicGate,
 }
 
 impl DeskAudio {
     fn open() -> Result<DeskAudio, String> {
-        let player = super::audio::Player::open().map_err(|e| log(&e)).ok();
+        // The microphone first: the person is talking already.
+        let recorder = Recorder::start()?;
         Ok(DeskAudio {
-            recorder: Recorder::start()?,
-            player,
+            recorder,
+            player: super::audio::Player::open().map_err(|e| log(&e)).ok(),
             cushion: app::Cushion::default(),
+            echo: Some(Echo::new(Instant::now())),
+            levels: Levels::default(),
             gate: app::MicGate::default(),
         })
+    }
+
+    /// The microphone's sound without the agent's voice; None when the echo
+    /// canceller is out.
+    fn without_echo(&mut self, pcm: &[u8], talking: bool, now: Instant) -> Option<Vec<u8>> {
+        match self.echo.as_mut()?.hears(pcm, now) {
+            Ok(clean) => {
+                if talking {
+                    self.levels.add(pcm, &clean);
+                } else if let Some(line) = self.levels.line() {
+                    log(&line);
+                }
+                Some(clean)
+            }
+            Err(e) => {
+                log(&format!(
+                    "microphone: {e}; while the agent talks only a loud voice is heard"
+                ));
+                self.echo = None;
+                None
+            }
+        }
     }
 }
 
@@ -2034,24 +2099,39 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
         }
         let mut talking = false;
         if let Some(p) = &mut self.player {
-            let playing = p.playing();
-            if let Some(pcm) = self.cushion.ready(playing, now) {
-                p.play(&pcm);
+            if let Some(pcm) = self.cushion.ready(p.playing(), now) {
+                p.say(&pcm);
             }
-            talking = playing || self.cushion.holds() || p.playing();
+            for given in p.keep_on() {
+                if let Some(echo) = &mut self.echo {
+                    echo.plays(&given.pcm, given.afresh, now);
+                }
+            }
+            talking = self.cushion.holds() || p.playing();
         }
         super::bar::talking(talking);
         let pcm = self.recorder.drain();
         if self.recorder.silent_too_long() {
             show(app::MIC_SILENT, Phase::Problem);
         }
+        // Also while muted: the canceller stays in step with the speaker.
+        let clean = self.without_echo(&pcm, talking, now);
         if MUTED.load(Ordering::SeqCst) {
             // Muted on the bar: the live model hears silence, not nothing,
             // so its stream keeps its timing.
             return vec![0u8; pcm.len()];
         }
         let deaf = super::ask::just_opened(Duration::from_millis(1500));
+        if let Some(clean) = clean {
+            // Everything is sent, and the live model hears for itself when
+            // the person breaks in. Windows' ding for our own question is not
+            // the person: silence instead.
+            return if talking && deaf { vec![0u8; clean.len()] } else { clean };
+        }
         let heard = self.gate.chunk(pcm, talking, deaf, now);
+        if !talking && let Some(line) = self.gate.unsent_line() {
+            log(&line);
+        }
         if heard.barge_in {
             self.flush();
         }
@@ -2066,7 +2146,7 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
         if let Some(p) = &mut self.player {
             let playing = p.playing();
             if let Some(pcm) = self.cushion.push(pcm, playing, Instant::now()) {
-                p.play(&pcm);
+                p.say(&pcm);
             }
         }
     }
@@ -2079,14 +2159,17 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
     }
 }
 
-/// One Live conversation on the worker thread: the microphone streams to
-/// the brain's live model, its voice plays on the speakers, the bar shows
+/// One Live conversation on the worker thread: the microphone (open since
+/// the shortcut) streams to the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
-fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
-    // No microphone, or one Windows blocks: said at once, before the person
-    // is asked to share the screen for a talk that cannot start.
-    drop(Recorder::start()?);
-    let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
+fn run_live(
+    url: &str,
+    brain: crate::Reached,
+    provider: Option<String>,
+    drive: bool,
+    voice: Voice,
+) -> Result<(), String> {
+    let mut a = app::args(url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
     let hotkey = hotkey_label().to_string();
@@ -2098,23 +2181,16 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
             progress(&line);
         }
     });
-    TAKEN_BACK.store(false, Ordering::SeqCst);
     let live = windolive_client_core::runner::LiveHooks {
         provider,
         speak: true,
-        audio: Box::new(|| Ok(Box::new(DeskAudio::open()?) as _)),
-        keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
+        voice,
+        keep_going: Box::new(live_wanted),
         typed: Box::new(|| TYPED.lock().ok()?.pop_front()),
     };
-    crate::live_on_desktop(
-        &a,
-        ensured.owner_token.clone(),
-        gate,
-        Some(confirmer()),
-        Some(progress),
-        live,
-        |line| log(&line),
-    )
+    crate::live_on_desktop(&a, brain, gate, Some(confirmer()), Some(progress), live, |line| {
+        log(&line)
+    })
 }
 
 /// What a brain this user's Windolive starts goes by, the app's and the
@@ -2164,23 +2240,49 @@ fn ensure_brain<'a>(
     brain: &'a mut Option<crate::brain::Ensured>,
 ) -> Result<&'a crate::brain::Ensured, String> {
     if brain.is_none() {
-        let extra = brain_env(&|line| log(line));
-        if BUSY.load(Ordering::SeqCst) {
-            show(
-                "Starting the Windolive brain (the first start can take a minute)…",
-                Phase::Thinking,
-            );
-        }
-        let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
-        BRAIN_PID.store(ensured.started.as_ref().map_or(0, |b| b.pid()), Ordering::SeqCst);
-        if let Some(b) = &ensured.started {
-            for note in b.notes() {
-                log(&format!("brain: {note}"));
-            }
-        }
-        *brain = Some(ensured);
+        *brain = Some(start_brain(exe)?);
     }
     Ok(brain.as_ref().expect("set above"))
+}
+
+fn start_brain(exe: &std::path::Path) -> Result<crate::brain::Ensured, String> {
+    let extra = brain_env(&|line| log(line));
+    if BUSY.load(Ordering::SeqCst) {
+        show(
+            "Starting the Windolive brain (the first start can take a minute)…",
+            Phase::Thinking,
+        );
+    }
+    let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
+    BRAIN_PID.store(ensured.started.as_ref().map_or(0, |b| b.pid()), Ordering::SeqCst);
+    if let Some(b) = &ensured.started {
+        for note in b.notes() {
+            log(&format!("brain: {note}"));
+        }
+    }
+    Ok(ensured)
+}
+
+/// The brain with a connection to it, for one request or conversation: a
+/// brain of ours that does not answer is started again, once. Its address,
+/// and what the run needs of it.
+fn reach_brain(
+    exe: &std::path::Path,
+    brain: &mut Option<crate::brain::Ensured>,
+    wanted: Wanted,
+) -> Result<(String, crate::Reached), String> {
+    let (ensured, link) = crate::brain::answering(
+        brain,
+        &mut || start_brain(exe),
+        &mut |url| windolive_client_core::runner::reach(url, wanted.clone()),
+        &log,
+    )?;
+    let reached = crate::Reached {
+        owner_token: ensured.owner_token.clone(),
+        link: Some(link),
+        wanted: wanted.clone(),
+    };
+    Ok((ensured.url.clone(), reached))
 }
 
 /// The consent question as a dialog. Answers "y" or "n" as the terminal would.
@@ -2215,7 +2317,8 @@ struct Recorder {
 /// Keys up sooner than this after the press: a tap, not a hold.
 const TAP: Duration = Duration::from_millis(450);
 
-const BUFFERS: usize = 10;
+/// 3 s: nothing said is lost while the speaker opens after the microphone.
+const BUFFERS: usize = 30;
 const BUFFER_BYTES: usize = 4800; // 100 ms
 
 impl Recorder {

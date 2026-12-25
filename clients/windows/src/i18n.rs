@@ -135,6 +135,10 @@ const TABLE: &[(&str, &str)] = &[
         "عقل Windolive تأخر في التشغيل (جهاز بطيء أو برنامج حماية يفحصه). اضغط الاختصار مرة ثانية.",
     ),
     (
+        "Windolive's own engine did not answer. Close Windolive, open it and try again.",
+        "محرك Windolive نفسه ما رد. سكّر Windolive وافتحه وجرّب مرة ثانية.",
+    ),
+    (
         "Windows or an antivirus blocked part of Windolive. Allow it in the antivirus or reinstall.",
         "ويندوز أو برنامج الحماية وقّف جزء من Windolive. اسمح له في برنامج الحماية، أو ثبّته من جديد.",
     ),
@@ -406,6 +410,10 @@ const TABLE: &[(&str, &str)] = &[
         "أوقف المهمة، وبعدين أقفل البرنامج…",
     ),
     ("Connecting the live conversation…", "أوصّل المحادثة المباشرة…"),
+    (
+        "I can hear you, go ahead. Still connecting…",
+        "أسمعك، تكلّم. لسّه أوصّل المحادثة…",
+    ),
     ("Live: I'm listening.", "مباشر: أسمعك."),
     (
         "Preview only: real control is off, so I only show the steps.",
@@ -1426,6 +1434,7 @@ mod tests {
             "It was not saved. Nothing was changed.",
             "Conversation ended",
             "Connecting the live conversation…",
+            "I can hear you, go ahead. Still connecting…",
         ] {
             texts.push(t.into());
         }

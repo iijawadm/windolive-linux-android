@@ -74,6 +74,12 @@ def arabic(text: str) -> bool:
     return any(is_arabic(w) for w in str(text).split())
 
 
+def _slow_window(ar: bool) -> str:
+    if ar:
+        return "البرنامج اللي قدامك بطيء وما رد، فما قدرت أقرأ أزراره. جرّب بعد شوي."
+    return "The program in front is slow and did not answer, so I could not read its buttons. Try again in a moment."
+
+
 def same_element(old: dict, table) -> int | None:
     """The number `old` has in `table`: the same kind and name in the same
     place, or the only one of that kind and name when it moved."""
@@ -849,6 +855,8 @@ class FastSession:
                 table = parse_table(data | {"frame_seq": 0})
             except ValueError as exc:
                 log(f"numbers: {exc}")
+        if reply and reply.get("unread") is True:
+            return _slow_window(ar)
         if table is None or not len(table):
             return (
                 "ما لقيت أزرار أقدر أرقمها في النافذة اللي قدامك."
@@ -874,6 +882,8 @@ class FastSession:
             else "The screen changed since the numbers were shown. Say “show numbers” and pick again."
         )
         reply = await self.ax_reply(3.0)
+        if reply and reply.get("unread") is True:
+            raise instant.InstantError(_slow_window(arabic(run.text) or bool(up and up[2])))
         old = up[1].get(n) if up else None
         if old is None or not reply or not reply.get("table"):
             raise gone

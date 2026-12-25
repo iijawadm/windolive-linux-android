@@ -16,12 +16,12 @@ use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
-use crate::lane::{Hush, Lane, OpenAudio};
+use crate::lane::{Hush, Voice};
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{ANOTHER_WINDOLIVE, Client, ClientConfig, Confirmer, UserMonitor};
-use crate::transport::{Gone, Transport, WsTransport};
+use crate::transport::{Gone, Transport, Wanted, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -186,6 +186,11 @@ pub struct RunHooks {
     pub progress: Option<Box<dyn FnMut(String)>>,
     /// The person said the request before this one was done wrong.
     pub wrong: bool,
+    /// The connection, when the caller made it already ([`reach`]): the app
+    /// starts its brain again when it does not answer, before anything else.
+    pub link: Option<WsTransport>,
+    /// False: the person stopped this run while the brain was waited for.
+    pub wanted: Wanted,
 }
 
 impl RunHooks {
@@ -200,8 +205,37 @@ impl RunHooks {
             owner_token: None,
             confirmer: None,
             progress: None,
+            link: None,
+            wanted: std::sync::Arc::new(|| true),
         }
     }
+}
+
+/// How long the brain on this computer may take to answer a connection. It
+/// can be slow after hours unused (0.9.18: 5 s was too short twice, and the
+/// same brain answered 21 s later).
+pub const BRAIN_WAIT: Duration = Duration::from_secs(30);
+/// The brain took the connection and did not answer it, or took none.
+pub const BRAIN_SILENT: &str = "the Windolive brain did not answer";
+/// The person stopped the run.
+pub const TASK_STOPPED: &str = "task stopped";
+
+/// Connect to the brain at `url`, for up to [`BRAIN_WAIT`] and only while
+/// `wanted` says so.
+pub fn reach(url: &str, wanted: Wanted) -> Result<WsTransport, String> {
+    reach_within(url, BRAIN_WAIT, wanted)
+}
+
+fn reach_within(url: &str, wait: Duration, wanted: Wanted) -> Result<WsTransport, String> {
+    WsTransport::connect_while(url, wait, wanted.clone()).map_err(|e| {
+        if !wanted() {
+            TASK_STOPPED.into()
+        } else if e.starts_with("handshake failed: IO error: timed out") {
+            format!("{BRAIN_SILENT} within {} s", wait.as_secs())
+        } else {
+            e
+        }
+    })
 }
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
@@ -232,7 +266,18 @@ pub fn run_with_output(
         return Err(TASK_TIMEOUT.into());
     }
     let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
-    let Some(mut c) = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, true)? else {
+    let Some(mut c) = open_session(
+        client_name,
+        a,
+        cfg,
+        verified,
+        backends,
+        &mut hooks,
+        &mut output,
+        true,
+        &mut || Ok(()),
+    )?
+    else {
         return Ok(());
     };
     if hooks.wrong {
@@ -297,8 +342,9 @@ pub struct LiveHooks {
     pub provider: Option<String>,
     /// The agent answers out loud.
     pub speak: bool,
-    /// Opens the microphone and the speaker, on the voice lane (lane.rs).
-    pub audio: OpenAudio,
+    /// The microphone and the speaker, opened when the person started the
+    /// conversation (lane.rs).
+    pub voice: Voice,
     /// False: the person ended the conversation.
     pub keep_going: Box<dyn FnMut() -> bool>,
     /// What the person typed or pressed meanwhile (one at a time).
@@ -334,13 +380,40 @@ pub fn run_live(
     mut live: LiveHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    if !(live.keep_going)() {
+        return Ok(()); // ended while the brain was starting
+    }
     let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
-    let mut c = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, false)?
-        .expect("a live run always shares the screen");
+    let voice = &mut live.voice;
+    let mut devices = Duration::ZERO;
+    let opened = open_session(
+        client_name,
+        a,
+        cfg,
+        verified,
+        backends,
+        &mut hooks,
+        &mut output,
+        false,
+        &mut || {
+            let asked = Instant::now();
+            let ready = voice.ready();
+            devices = asked.elapsed();
+            ready
+        },
+    );
+    let mut c = match opened {
+        Err(_) if !(live.keep_going)() => return Ok(()), // ended while it connected
+        opened => opened?.expect("a live run always shares the screen"),
+    };
+    output(format!(
+        "start: microphone and speaker after {:.1} s more",
+        devices.as_secs_f64()
+    ));
+    c.live_start(live.provider.as_deref(), live.speak)?;
     // From here on the voice has a thread of its own: no command, screen grab
     // or question on screen makes it stop.
-    let hush = to_lane(&mut c, live.audio)?;
-    c.live_start(live.provider.as_deref(), live.speak)?;
+    let hush = to_lane(&mut c, live.voice)?;
     let mut progress = hooks.progress.take();
     let mut show = |line: String| {
         if let Some(p) = progress.as_mut() {
@@ -372,7 +445,14 @@ pub fn run_live(
             match (l.on, &l.error) {
                 (false, Some(e)) => break Err(format!("Live mode stopped: {e}")),
                 (false, None) if was_on => break Ok(()),
-                (on, _) => was_on |= on,
+                (true, _) if !was_on => {
+                    was_on = true;
+                    show(format!(
+                        "start: voice model after {:.1} s",
+                        started.elapsed().as_secs_f64()
+                    ));
+                }
+                _ => {}
             }
         }
         // Typed while talking: the same session does it, so "it" and the
@@ -418,10 +498,10 @@ pub fn run_live(
 type Link = Box<dyn Transport + Send>;
 
 /// Put the voice lane between the session and its socket.
-fn to_lane(c: &mut Client<Link>, audio: OpenAudio) -> Result<Hush, String> {
+fn to_lane(c: &mut Client<Link>, voice: Voice) -> Result<Hush, String> {
     let started = c.started();
     let socket = std::mem::replace(c.transport(), Box::new(Gone));
-    let lane = Lane::start(socket, started, audio)?;
+    let lane = voice.join(socket, started)?;
     let hush = lane.hush();
     *c.transport() = Box::new(lane);
     Ok(hush)
@@ -487,14 +567,25 @@ fn open_session(
     hooks: &mut RunHooks,
     output: &mut impl FnMut(String),
     bare_ok: bool,
+    before_sharing: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<Client<Link>>, String> {
-    let t: Link = Box::new(WsTransport::connect(&a.brain, Duration::from_secs(5))?);
+    let asked = Instant::now();
+    let t: Link = match hooks.link.take() {
+        Some(link) => Box::new(link),
+        None => Box::new(reach(&a.brain, hooks.wanted.clone())?),
+    };
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(std::mem::replace(&mut hooks.user_events, Box::new(Vec::new)));
     if let Some(confirmer) = hooks.confirmer.take() {
         c.set_confirmer(confirmer);
     }
-    let created = c.start(Duration::from_secs(5))?;
+    let created = c
+        .start_while(BRAIN_WAIT, &*hooks.wanted)
+        .map_err(|e| if (hooks.wanted)() { e } else { TASK_STOPPED.into() })?;
+    // For the app's log only: a command line's own output stays as it was.
+    if let Some(show) = hooks.progress.as_mut() {
+        show(format!("start: session after {:.1} s", asked.elapsed().as_secs_f64()));
+    }
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
         output("brain verified: it is the brain this launch started".into());
@@ -510,6 +601,9 @@ fn open_session(
         output(NO_SCREEN_SENT.into());
         return Ok(None);
     }
+    // A talk that cannot start (no microphone) says so before the person is
+    // asked to share the screen for it.
+    before_sharing()?;
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -719,7 +813,7 @@ fn wait_for_task<T: Transport>(
         match event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(TASK_STOPPED.into()),
                 _ => {}
             },
             // The brain refused the request before any task existed: no task
@@ -944,7 +1038,7 @@ mod tests {
         let live = LiveHooks {
             provider: None,
             speak: true,
-            audio: Box::new(move || Ok(Box::new(Speaker(speaker)) as _)),
+            voice: Voice::open(Box::new(move || Ok(Box::new(Speaker(speaker)) as _)), Box::new(|| true)).unwrap(),
             keep_going: Box::new(|| true),
             typed: Box::new(move || boxed.pop()),
         };
@@ -1286,5 +1380,46 @@ mod step_tests {
             describe_line("open \"https://mail.google.com\""),
             "open \"https://mail.google.com\""
         );
+    }
+
+    /// 0.9.18 on a real laptop: the brain took the connection and answered it
+    /// 21 s later; the app had given up after 5 s and blamed the internet.
+    #[test]
+    fn a_slow_brain_is_waited_for_a_silent_one_is_named_and_a_stop_ends_the_wait() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let place = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("ws://{}/v1/session", l.local_addr().unwrap());
+            (l, url)
+        };
+        let yes: Wanted = Arc::new(|| true);
+        let (slow, url) = place();
+        let brain = std::thread::spawn(move || {
+            let (s, _) = slow.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(700));
+            tungstenite::accept(s).unwrap()
+        });
+        assert!(reach_within(&url, Duration::from_secs(10), yes.clone()).is_ok());
+        drop(brain.join().unwrap());
+
+        let (_silent, url) = place(); // takes connections (its backlog) and never answers
+        let e = reach_within(&url, Duration::from_secs(1), yes).err().unwrap();
+        assert_eq!(e, format!("{BRAIN_SILENT} within 1 s"));
+
+        let wanted = Arc::new(AtomicBool::new(true));
+        let (seen, end) = (wanted.clone(), wanted);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            end.store(false, Ordering::SeqCst);
+        });
+        let begun = Instant::now();
+        let e = reach_within(
+            &url,
+            Duration::from_secs(30),
+            Arc::new(move || seen.load(Ordering::SeqCst)),
+        );
+        assert_eq!(e.err().unwrap(), TASK_STOPPED);
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
     }
 }

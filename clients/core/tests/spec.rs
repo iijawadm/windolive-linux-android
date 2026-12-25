@@ -192,6 +192,7 @@ fn client_payloads_fit_the_spec() {
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            unread: Some(true),
         },
     );
     keys_fit(
@@ -208,6 +209,7 @@ fn client_payloads_fit_the_spec() {
                 title: "notes.txt".into(),
                 minimized: true,
             }],
+            unread: Some(true),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

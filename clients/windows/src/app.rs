@@ -529,8 +529,10 @@ pub fn rms(pcm: &[u8]) -> f64 {
         return 0.0;
     }
     let sum: f64 = pcm
-        .chunks_exact(2)
-        .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])).powi(2))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| f64::from(i16::from_le_bytes(*b)).powi(2))
         .sum();
     (sum / n as f64).sqrt()
 }
@@ -544,6 +546,9 @@ pub struct MicGate {
     open_until: Option<std::time::Instant>,
     /// Loud sound heard while the agent talks, not yet long enough.
     loud: Vec<u8>,
+    /// What was not sent since the agent began to talk: bytes, the loudest
+    /// piece and the last one (RMS).
+    unsent: (usize, f64, f64),
 }
 
 /// What to do with the microphone's sound: `send` goes to the brain;
@@ -571,6 +576,13 @@ impl MicGate {
             heard.send = std::mem::take(&mut self.loud);
             heard.send.extend(pcm);
         } else if deaf || rms(&pcm) < BARGE_IN_RMS {
+            let level = rms(&pcm);
+            let (bytes, loudest, _) = self.unsent;
+            self.unsent = (
+                bytes + self.loud.len() + pcm.len(),
+                loudest.max(rms(&self.loud)).max(level),
+                level,
+            );
             self.loud.clear();
         } else {
             self.loud.extend(pcm);
@@ -581,6 +593,19 @@ impl MicGate {
             }
         }
         heard
+    }
+
+    /// For the log, once the agent is quiet: how much sound was kept out
+    /// while it talked, and how loud. The words of a person who spoke then,
+    /// too low to break in, are in it as well as the agent's own echo.
+    pub fn unsent_line(&mut self) -> Option<String> {
+        let (bytes, loudest, last) = std::mem::take(&mut self.unsent);
+        (bytes > 0).then(|| {
+            format!(
+                "microphone: {:.1} s not sent while the agent talked (loudest {loudest:.0}, at the end {last:.0}; {BARGE_IN_RMS:.0} breaks in)",
+                pcm_duration(bytes).as_secs_f64()
+            )
+        })
     }
 }
 
@@ -1023,6 +1048,7 @@ pub const PROBLEM_PORT: &str =
     "Another program is using Windolive's port (8765). Close it or restart the PC, then try again.";
 pub const PROBLEM_ADMIN: &str =
     "Windows blocks clicks there (admin app, UAC prompt or lock screen). Do that step yourself.";
+pub const PROBLEM_ENGINE: &str = "Windolive's own engine did not answer. Close Windolive, open it and try again.";
 pub const PROBLEM_SLOW_START: &str =
     "Windolive's brain was slow to start (slow PC or antivirus scan). Press the shortcut again.";
 pub const PROBLEM_BLOCKED: &str =
@@ -1122,6 +1148,15 @@ pub const REFUSALS: [(&str, &str); 35] = [
     ("teach", "Teach mode did not start. Try it from the icon by the clock."),
 ];
 
+/// Windolive's own brain on this PC did not answer the app.
+fn engine_silent(error: &str) -> bool {
+    use windolive_client_core::{runner::BRAIN_SILENT, session::NO_SESSION};
+    [BRAIN_SILENT, NO_SESSION].iter().any(|w| error.contains(w))
+        || ["cannot reach the brain:", "handshake failed:"]
+            .iter()
+            .any(|w| error.starts_with(w))
+}
+
 /// A raw error in words the person can act on, or the error itself when
 /// none fits. The full text stays in app.log.
 pub fn plain_problem(error: &str) -> String {
@@ -1135,6 +1170,9 @@ pub fn plain_problem(error: &str) -> String {
         PROBLEM_ADMIN.into()
     } else if has(&["address already in use", "only one usage of each socket"]) {
         PROBLEM_PORT.into()
+    } else if engine_silent(error) {
+        // Before the words of the network below: this never left the PC.
+        PROBLEM_ENGINE.into()
     } else if has(&["did not listen on"]) {
         PROBLEM_SLOW_START.into()
     } else if has(&[
@@ -1378,6 +1416,15 @@ mod tests {
             plain_problem("the brain did not listen on 127.0.0.1:8765 within 60 s, so it was stopped."),
             PROBLEM_SLOW_START
         );
+        // 0.9.18 said "No internet" for these: the app's own brain, on this PC.
+        for ours in [
+            "the Windolive brain did not answer within 30 s",
+            "handshake failed: IO error: timed out",
+            "cannot reach the brain: connection refused (os error 10061)",
+            "no session.created from the brain",
+        ] {
+            assert_eq!(plain_problem(ours), PROBLEM_ENGINE, "{ours}");
+        }
         assert_eq!(
             plain_problem("cannot start the bundled brain (python.exe): Access is denied. (os error 5)"),
             PROBLEM_BLOCKED
@@ -1400,6 +1447,7 @@ mod tests {
             PROBLEM_MODEL,
             PROBLEM_PORT,
             PROBLEM_SLOW_START,
+            PROBLEM_ENGINE,
             PROBLEM_BLOCKED,
             PROBLEM_ADMIN,
         ] {
@@ -1846,6 +1894,10 @@ mod tests {
         // The agent stops while the person starts: nothing is lost.
         assert_eq!(say(&mut g, &loud, true, false, 6000), (0, false));
         assert_eq!(say(&mut g, &loud, false, false, 6100), (2 * one, false));
+        // The log says how much was kept out (seven pieces of 100 ms), once.
+        let line = g.unsent_line().unwrap();
+        assert!(line.starts_with("microphone: 0.7 s not sent"), "{line}");
+        assert_eq!(g.unsent_line(), None);
         assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
     }
     #[test]

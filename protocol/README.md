@@ -60,6 +60,12 @@ on one side and not here fails the tests.
   of that table (`table`). An element line (`press #N`) carries the id back;
   the client refuses it with `stale_target` once another app is in front or
   the element moved, changed or went away.
+- A client never holds up its session for a program that does not answer.
+  `ax.query.wait_ms` is how long the brain waits; past it the client answers
+  with `unread: true` (`ax.elements` has the same field), and the brain works
+  from the picture. A line refused with `app_busy` never began. `app_slow`
+  means that it was given to the program, which has not answered: it may still
+  happen, so it is never simply sent again.
 - `input.text.append.wrong` says the request before was done wrong: the brain
   stops what runs and does not run that phrase the same way again. With an
   empty text nothing else starts.
@@ -134,6 +140,16 @@ that something happened, with `{"op": "entry", "kind": ...}`: `settings`,
 `teach_start`, `teach_end`, `lesson_saved` or `missed`. Only the kind is
 sent, never a setting, a key or the person's words. Between `teach_start`
 and `teach_end` other programs' `run_task` and `act` are refused as busy.
+
+### A click checked before it goes out (capability `element.point`)
+
+A click whose picture is older than 1.5 s, or older than the answer to a
+question, is checked again first. When its point is on a control of the sent
+table, the brain names that control in the line's `element`; the client reads
+the controls again and clicks only while the same control (role and names) is
+still under the point. Otherwise the brain compares the pictures round the
+point, and does not send the line when something else is there now. Either way
+a click that is not sent is `stale_target`, never a click somewhere else.
 
 ### A stop the client confirms (capability `stop`)
 
