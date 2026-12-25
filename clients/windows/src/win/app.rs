@@ -2083,6 +2083,9 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
         }
         let deaf = super::ask::just_opened(Duration::from_millis(1500));
         let heard = self.gate.chunk(pcm, talking, deaf, now);
+        if !talking && let Some(line) = self.gate.unsent_line() {
+            log(&line);
+        }
         if heard.barge_in {
             self.flush();
         }
