@@ -447,6 +447,11 @@ class QueueSession:
             )
         return None
 
+    def _says_nothing(self, text) -> bool:
+        """ "يلا", "طيب" with nothing of ours waiting for a word."""
+        waits = (self.fast_choice, self.open_question, self.way_left, self.teach_pending, self.numbered)
+        return self.fast_windows() and fast.says_nothing(text) and all(w is None for w in waits)
+
     async def ask(
         self,
         text,
@@ -459,6 +464,7 @@ class QueueSession:
         wait=True,
         source=None,
         linked=None,
+        heard=False,
         **run,
     ) -> dict:
         """Start `text`, or let it wait its turn. The task as `start` gives
@@ -471,6 +477,7 @@ class QueueSession:
 
         Every request comes through here, whoever made it (server/broker.py).
         linked: (command id, sure), what the voice model says the words mean.
+        heard: the voice model passed on what it heard (`Session.doubt`).
         `run`: what an MCP client names besides the words (mode, models)."""
         if not text.strip():
             raise ValueError("empty task")
@@ -479,11 +486,16 @@ class QueueSession:
         words_only = is_stop(text) or clears_rest(text) or fast.undo.bare(text)
         if not words_only and (settled := await self._at_the_door(text, command, source)) is not None:
             return settled
+        if source != broker.MCP and self._says_nothing(text):
+            log("words that ask for nothing: nothing was started")
+            if heard:
+                return {"nothing": True}
+            return await self._told("وش تبغاني أسوي؟" if arabic(text) else "What shall I do?", nothing=True)
 
         def go():
             r = self.broker.add(text, source, command, known)
             return self._begin(
-                r, lambda: self.start(text, user=user, context=context, learn=learn, linked=linked, **run)
+                r, lambda: self.start(text, user=user, context=context, learn=learn, linked=linked, heard=heard, **run)
             )
 
         if not self.queues() or source == broker.MCP:

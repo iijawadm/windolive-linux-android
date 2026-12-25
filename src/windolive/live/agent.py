@@ -198,6 +198,8 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
 - If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
+- Never ask what to write or what to open yourself: delegate the request as it is, and the app asks when something is missing. After "وش أكتب؟" the user's next words are the text: delegate them word for word, also when they sound like a greeting or a question.
+- Words like "يلا" or "طيب" alone are no request.
 - Say a number, a price, a date or a time exactly as the operator's note has it. What the note does not have, you do not know: never read it off the video.
 - An email address is never yours to write. You hear names, and a name can be spelled many ways, so never spell an address out of what you heard and never recall one: delegate whom the message is for in the user's own words ("لسامي", "نفس البريد اللي أرسلنا له", "to the same address"). The operator takes the address from what the user typed or kept in their memory, and its note says when it has none: then tell the user to type it. A whole message (whom it is for, its subject, its text) goes in ONE delegate; when the user adds whom it is for afterwards, delegate just that ("أرسل الإيميل لسامي") and the operator completes the message it opened.
 - Nothing is ever sent by Windolive: a message is opened for the user to read and send. Never say "sent" or "تم الإرسال", and never say a sending was cancelled.
@@ -444,6 +446,7 @@ class Heard:
         self.open = False  # pieces are still arriving
         self.sent = 0  # the step of the last acting tool call
         self.answered = 0  # ... the voice model's last reply ended at
+        self.turn = 0  # ... its last turn ended at, whole or cut off
         self.looked = 0  # the utterance `_run_unsent` has dealt with
         self.ran = 0  # the utterance the code ran itself
         self.ran_task: int | None = None
@@ -465,7 +468,12 @@ class Heard:
 
     def piece(self, text: str, final: bool) -> None:
         if not self.open:
+            sent = self.sent > self.turn
             self._begin()
+            if sent:
+                # The words can come after the tool call that was made for
+                # them: in the same turn, they are the words already sent.
+                self.began = self.sent
         if final:
             self.text, self.open = text, False
 
@@ -473,7 +481,11 @@ class Heard:
         self.sent = self._next()
 
     def answer(self) -> None:
-        self.answered = self._next()
+        self.answered = self.turn = self._next()
+
+    def cut(self) -> None:
+        """The person spoke over the reply: what follows is a new turn."""
+        self.turn = self._next()
 
     def waits(self) -> bool:
         """Whole words are in, nothing was sent since they began, and the
@@ -888,10 +900,11 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if not self.metrics.speech_events:
                 self.spoke = self.hush = False  # this voice model does not tell when the user speaks
-            self._user_spoke()
-            if ev.final and ev.text.strip():
+            if not ev.late:
+                self._user_spoke()
+            if ev.final and ev.text.strip() and not ev.late:
                 self.ran_since_user = []  # the user asked again: a repeat is theirs to ask for
-            if ev.final and ev.text.strip() and not is_stop(ev.text):
+            if ev.final and ev.text.strip() and not is_stop(ev.text) and not ev.late:
                 await self._auto_learn()
                 if not self.worked:
                     self.request = " ".join(ev.text.split())[:60]
@@ -942,6 +955,7 @@ class LiveAgent:
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
+            self.heard.cut()
             self._voice_ended(self.voice.silenced())
             self.replying = self.unsaid = False
             self.metrics.interrupts += 1
@@ -956,6 +970,7 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.last_reply, self.agent_text = self.agent_text.strip(), ""
+            self._question_moves(1)
             self.heard.answer()
             await self._run_unsent()
         elif ev.kind == "usage" and ev.usage:
@@ -968,6 +983,11 @@ class LiveAgent:
         self.corrected = False
         if (door := getattr(self.s, "broker", None)) is not None:
             self.user_spoke_t = door.now()
+        self._question_moves(2)
+
+    def _question_moves(self, step: int) -> None:
+        if (moves := getattr(self.s, "question_moves", None)) is not None:
+            moves(step)
 
     def _may_say(self, text: str) -> bool:
         """Does the record at the door back what the voice is saying? Only a
@@ -1482,6 +1502,7 @@ class LiveAgent:
                     context=context,
                     learn=True,
                     linked=linked,
+                    heard=self.smart,
                     started=lambda t, said=text: self._queued_started(said, t),
                 )
             except ValueError as exc:
@@ -1583,6 +1604,12 @@ class LiveAgent:
                     "note": f"Done at once: {t['say']} The other job is still running: say only this, briefly.",
                 }
             return {"ok": False, "error": t["say"]}
+        if t.get("nothing"):
+            return {
+                "ok": True,
+                "state": "done",
+                "note": "These words ask for nothing, so nothing was started. Say nothing.",
+            }
         if t.get("consent"):
             return {"ok": False, "error": f"NOT approved. {t['say']} Tell the user only that."}
         if t.get("worn_out"):

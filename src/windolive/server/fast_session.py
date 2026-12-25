@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 from .. import fast, instant
+from ..audio.utterance import is_stop
 from ..commands import element_name, parse_line, quote
 from ..elements import ElementStore, parse_table
 from ..fast.text import is_arabic
@@ -25,6 +26,7 @@ from ..platforms import resolve_platform
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
 MAX_REQUEST = 2000  # characters of a request that a question is about
+ANSWER_S = 30.0  # the next words are the text to write for this long after the question
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
 DRAFT_S = 600.0  # "send it to Sami" is about the message opened without a receiver for this long
 UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
@@ -106,7 +108,7 @@ def freehand_hint(text):
     return FREEHAND_HINT if _FREEHAND & set(fast.words(text)) else None
 
 
-NOT_IT = "not it"
+NOT_IT, TEXT, MEANT = "not it", "text", "meant"
 
 
 class OpenQuestion(NamedTuple):
@@ -117,9 +119,16 @@ class OpenQuestion(NamedTuple):
     question: str
     # What answers it: "yes" (do you mean `about`?), "name" (what to open or
     # write), "" (any words: the planner is told of the question), NOT_IT (the
-    # words after it were another request: only that one's planner is told).
+    # words after it were another request: only that one's planner is told),
+    # TEXT (what to write: the next words are it), MEANT (were these words
+    # meant for the app at all?).
     waits: str = ""
     about: str = ""  # "yes": the fixed command's id
+    step: int = 0  # TEXT, MEANT: 1 the voice has asked it, 2 the user began to answer
+
+    @property
+    def lasts(self) -> float:
+        return ANSWER_S if self.waits in (TEXT, MEANT) else QUESTION_S
 
 
 class FastSession:
@@ -224,6 +233,74 @@ class FastSession:
         self.open_question = OpenQuestion(
             self.clock.now(), str(request)[:MAX_REQUEST], str(question)[:400], waits, about
         )
+
+    def question_moves(self, step: int) -> None:
+        """The time to answer counts from the end of the spoken question
+        (step 1), and an answer that began in time is in time (step 2)."""
+        up = self.open_question
+        if up is None or up.waits not in (TEXT, MEANT) or step <= up.step:
+            return
+        if 0 <= self.clock.now() - up.t <= up.lasts:
+            self.open_question = up._replace(t=self.clock.now(), step=step)
+
+    def drop_question(self) -> None:
+        """The user said stop: no words are an answer any more."""
+        if self.open_question is not None and self.open_question.waits:
+            self.open_question = None
+
+    def answered_in_words(self, text) -> tuple[str, str, bool] | None:
+        """`text` after a question whose answer is not a direct command:
+        (the whole request it makes, what to say instead of running it, does
+        the question stay open). None: a request of its own."""
+        up = self.open_question
+        if up is None or up.waits not in (TEXT, MEANT):
+            return None
+        self.open_question = None
+        if not 0 <= self.clock.now() - up.t <= up.lasts:
+            return None  # too late: nothing is written, and these words are new
+        ar = arabic(up.request) or arabic(text)
+        if up.waits == MEANT:
+            if fast.is_yes(text):
+                return up.request, "", False
+            if is_stop(text) or fast.is_yes_or_no(text) or fast.choices.is_cancel(text):
+                return text, "تمام." if ar else "OK.", False
+            return None
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        plan, _ = self._fast_plan(text, app, self.fast_phrases())
+        what, words = fast.told_to_write(text)
+        if what == "text" and words == text.strip() and plan is not None and plan.score >= 1.0:
+            return None  # a command the code knows, word for word
+        if what == "text":
+            return f"{up.request.rstrip(' :،,.')}: {words}", "", False
+        if what == "nothing":
+            return text, "تمام، ما كتبت شي." if ar else "OK, nothing was written.", False
+        if what == "new":
+            return None
+        self.note_question(up.request, up.question, TEXT)
+        return text, up.question if what == "again" else "خذ وقتك." if ar else "Take your time.", True
+
+    def doubt(self, text, linked=None) -> str | None:
+        """One question for words the voice passed on as a request, when the
+        code sees no sign of a request in them: they may have been said to
+        somebody else. Noted as the open question."""
+        up = self.open_question
+        if up is not None and not (up.waits == NOT_IT and up.about):
+            return None  # these words may answer that question
+        if self.mine_hint or fast.asks_for_something(text):
+            return None
+        if linked and self.linked(text, *linked)[0] is not None:
+            return None
+        ar = arabic(text)
+        said = " ".join(text.split()).strip(" .،؟?!")
+        if len(fast.words(text)) == 1:
+            q = f"سمعت: «{said}». وش تبغى فيه؟" if ar else f"I heard “{said}”. What shall I do with it?"
+            self.note_question(text, q)
+        else:
+            q = f"تقصدني؟ أسوي: «{said[:200]}»؟" if ar else f"Talking to me? Shall I do: “{said[:200]}”?"
+            self.note_question(text, q, MEANT)
+        log("no sign of a request in the words; the user is asked")
+        return q
 
     def question_left(self) -> None:
         """A direct command ran instead of an answer: the question is over."""
@@ -634,7 +711,7 @@ class FastSession:
                 q = "وش أفتح لك؟" if ar else "What shall I open?"
             else:
                 q = "وش أكتب لك؟" if ar else "What shall I write?"
-            about, waits = "", "name"
+            about, waits = "", "name" if verb == "open" else TEXT
         else:
             key = fast.key_of(text)
             if phrases.blocked(key):
@@ -707,7 +784,7 @@ class FastSession:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             whole = f"{verb} {text}"
-            if fast.lacks_object(said) != "open" or self._fast_plan(text, app, self.fast_phrases())[0] is not None:
+            if self._fast_plan(text, app, self.fast_phrases())[0] is not None:
                 return None
             plan, _ = self._fast_plan(whole, app, self.fast_phrases())
             if plan is not None:

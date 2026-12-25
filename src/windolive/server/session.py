@@ -1465,6 +1465,7 @@ class Session(QueueSession, FastSession):
         context="",
         learn=None,
         linked=None,
+        heard=False,
     ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1472,7 +1473,9 @@ class Session(QueueSession, FastSession):
         learn: the request may become a fast phrase when the planner does it
         (default: user tasks; Live passes True for the user's spoken jobs).
         linked: (command id, sure) when the voice model says which fixed
-        command the words mean (`Session.linked` decides)."""
+        command the words mean (`Session.linked` decides).
+        heard: the voice model passed on what it heard; words with no sign of
+        a request are asked about first (`doubt`)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1497,6 +1500,11 @@ class Session(QueueSession, FastSession):
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             learnable = user if learn is None else learn
+            if (answer := self.answered_in_words(text)) is not None:
+                whole, say, waits = answer
+                if say:
+                    return (self.start_question if waits else self.start_reply)(text, say, user=user)
+                text, linked, heard = whole, None, False
             if (started := self.fast_start(text, app, mode, decider, user, learnable, linked)) is not None:
                 return started
             intent = instant.match(
@@ -1504,6 +1512,8 @@ class Session(QueueSession, FastSession):
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if heard and self.fast_windows() and (question := self.doubt(text, linked)) is not None:
+                return self.start_question(text, question, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -2415,6 +2425,8 @@ class Session(QueueSession, FastSession):
         taken back); what waits still runs. Any other stop, the user's above
         all, empties the queue too."""
         dropped = 0 if keep_queue else self.clear_queue(why or "stopped")
+        if not keep_queue:
+            self.drop_question()
         self.stopping = True
         if self.job is not None and not self.job.done() and self.job is not asyncio.current_task():
             log(f"stopped before it ended: {why or 'the app or the session asked for it'}")

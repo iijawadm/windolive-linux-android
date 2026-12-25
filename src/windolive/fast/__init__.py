@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 
+from ..audio.utterance import is_stop
 from ..commands import MAX_LINK_CHARS
 from ..platforms import resolve_platform
 from . import (
@@ -48,7 +49,7 @@ from .matcher import nearest
 from .plan import finishes
 from .plan import JOB_VERBS as _JOBS
 from .plan import ASK, NO_NUMBERS, NUMBERS, PART, RUN, Plan, Target, again, jobs, link
-from .text import fold, words
+from .text import fold, is_arabic, words
 
 warm()
 
@@ -275,6 +276,85 @@ _WRITE = frozenset(fold(w) for w in "اكتب اكتبي اكتبلي write type
 _OPEN = frozenset(fold(w) for w in "افتح افتحي افتحلي open".split())
 
 
+_NOTHING = frozenset(
+    fold(w)
+    for w in "لا لأ خلاص بطلت كنسل الغي الغ بلاش ولا شي شيء حاجه شكرا الحين no nope cancel nothing nevermind never "
+    "mind thanks".split()
+)
+_NOTHING_FIRST = _NOTHING - frozenset(fold(w) for w in "شي شيء حاجه شكرا الحين mind thanks".split())
+_MOMENT = frozenset(
+    fold(w)
+    for w in "لحظه لحظة دقيقه دقيقة ثانيه ثانية ثواني شوي شويه استنى استنا انتظر اصبر wait moment minute second sec "
+    "hold".split()
+)
+_MOMENT_WITH = frozenset(
+    fold(w) for w in "بس طيب خليني خلني افكر علي عليه وحده واحده a one just please on let me think give".split()
+)
+_PLACE = frozenset(fold(w) for w in "في فى ب على داخل لي له لها لهم in into on inside to me for".split())
+
+
+def told_to_write(text: str) -> tuple[str, str]:
+    """What the words after "what shall I write?" are:
+
+    ("nothing", "")   "لا", "خلاص", "ولا شي": nothing is written
+    ("wait", "")      "لحظة", "one moment": they are still thinking
+    ("again", "")     "اكتب": the question once more
+    ("new", "")       "اكتب في الوورد ...": a whole request of its own
+    ("text", words)   anything else, word for word; "اكتب: ..." without its verb"""
+    folded = words(text)
+    if not folded or is_stop(text) or (folded[0] in _NOTHING_FIRST and set(folded) <= _NOTHING):
+        return "nothing", ""
+    if set(folded) & _MOMENT and set(folded) <= _MOMENT | _MOMENT_WITH:
+        return "wait", ""
+    first = clean(text)
+    if first.folded and first.folded[0] in _WRITE:
+        head, colon, rest = text.partition(":")
+        if colon and len(clean(head)) == 1 and rest.strip():
+            return "text", rest.strip()
+        if len(first) == 1:
+            return "again", ""
+        after = first.folded[1]
+        if after in _PLACE or after.startswith("بال"):
+            return "new", ""
+        # The words after the verb, as they were said.
+        said = text.split()
+        at = next((i for i, x in enumerate(said) if fold(x.strip(" :،,.")) in _WRITE), None)
+        if at is not None and at + 1 < len(said):
+            return "text", " ".join(said[at + 1 :])
+    return "text", text.strip()
+
+
+_GO_AHEAD = frozenset(fold(w) for w in "يلا يالله طيب اوكي اوك ok okay alright".split())
+
+
+def says_nothing(text: str) -> bool:
+    """ "يلا", "طيب", "ok": words that ask for nothing by themselves."""
+    said = words(text[:80]) if isinstance(text, str) else []
+    return 0 < len(said) <= 4 and set(said) <= _GO_AHEAD
+
+
+_ENGLISH = frozenset(
+    "the a an is are was were be i i'm it it's you your my we he she they this that these those and or but of to in on "
+    "at for with from about what when where who which how why do does did can could will would should have has had not "
+    "there here let's please".split()
+)
+
+
+def asks_for_something(text: str) -> bool:
+    """Is there any sign of a request in `text`: a job's verb, or a question?
+    Words of a language the code does not read count as a request, since
+    nothing can be said about them."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if (first := clean(text)).folded and (verb := first.folded[0]).startswith("ت") and len(first) >= 2:
+        # "ممكن تحجز لي فندق", "أبغاك ترد على سامي": the "you do it" form.
+        if {verb[1:], "ا" + verb[1:]} & (_JOBS | _JOBS_BY_MODEL):
+            return True
+    if sounds_like_a_job(text) or _guarded(text, clean(text)) in ("question", "two jobs"):
+        return True
+    return not any(is_arabic(w) for w in text.split()) and not _ENGLISH & set(text.lower().split())
+
+
 def lacks_object(text: str) -> str | None:
     """ "open" or "write" for a request that is that one word: nobody can know
     what to open or write. Other bare verbs ("send", "delete", "search") may
@@ -288,8 +368,13 @@ def lacks_object(text: str) -> str | None:
 # Jobs with no direct command, so no verb of the catalogue.
 _JOBS_BY_MODEL = _WRITE | frozenset(
     fold(w)
-    for w in "احجز احجزلي ارسل ارسلي ابعث احسب ترجم لخص املا اضغط احذف امسح قارن رد book send calculate translate "
-    "summarize fill press click delete compare reply".split()
+    for w in "احجز احجزلي ارسل ارسلي ابعث احسب ترجم لخص املا اضغط احذف امسح قارن رد سو سوو جهز حول اشتر اشتري عدل "
+    "وقع عبي عبئ شيك تاكد تحقق صمم ارسم انشئ ابني كمل نظم رتب حط ضيف اضف ازل بدل غير صحح دقق راجع اقرا اشرح حمل ثبت "
+    "شارك اطبع استخرج اختر اختار انقر ادفع ادخل عطني اعطني هات جيب علمني ساعدني نفذ جرب خطط "
+    "book send calculate translate summarize fill press click delete compare reply make create find check edit change "
+    "add remove fix read explain buy order sign convert download install update upload share schedule plan draft design "
+    "build help tell give get choose select rename turn set enter submit pay switch start run draw move put sort "
+    "organize clean list count test".split()
 )
 
 
