@@ -6,7 +6,7 @@ import asyncio
 import pytest
 
 from test_fast_flow import play
-from test_link_0919 import voice
+from test_link_0919 import _serve, voice
 from windolive import fast
 from windolive.live.agent import Heard
 from windolive.server.fast_session import MEANT, TEXT
@@ -175,7 +175,10 @@ def test_signs_of_a_request(text, sign):
 async def hears(pc, text, linked=None):
     out = await pc.s.ask(text, heard=True, linked=linked)
     if "task_id" in out:
+        reader = asyncio.ensure_future(_serve(pc))
         await asyncio.wait_for(asyncio.shield(pc.s.job), 5)
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
     return out
 
 
@@ -324,3 +327,114 @@ def test_stop_after_shall_i_go_on_is_a_no(monkeypatch, spoken):
         assert pc.s.paused_job is None and pc.s.open_question is None, "a later yes goes on with nothing"
 
     play(monkeypatch, script, planner=[f'window front "صفحة {i}"\n' for i in range(9)], decider="local")
+
+
+# ------------------------------------------- 0.9.19 on the owner's laptop, 25 December
+
+HEARD = "أيوه، نافذة مفكرة جديدة"
+
+
+@pytest.mark.parametrize(
+    "again",
+    [HEARD, "نافذة مفكرة جديدة", "نعم، نافذة مفكرة جديدة", "نعم", "أيوه موافق"],
+)
+def test_the_request_sent_again_after_the_question_is_the_yes(monkeypatch, again):
+    async def script(pc):
+        await hears(pc, HEARD)
+        assert pc.s.open_question.waits == MEANT
+        pc.s.question_moves(1)  # the voice has asked it
+        await hears(pc, again)
+        assert pc.s.open_question is None
+        assert pc.s.tasks.recent(1)[0].title == HEARD
+
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
+
+
+def test_a_copy_sent_before_the_question_was_spoken_is_no_yes(monkeypatch):
+    async def script(pc):
+        await hears(pc, HEARD)
+        await hears(pc, HEARD)
+        assert pc.s.open_question.waits == MEANT
+        await hears(pc, "لا")
+        assert pc.s.open_question is None
+
+    assert play(monkeypatch, script, planner='done "ok"\n') == []
+
+
+def test_a_yes_with_the_request_in_other_words_runs_those_words(monkeypatch):
+    async def script(pc):
+        await hears(pc, SIDE_TALK)
+        pc.s.question_moves(1)
+        await hears(pc, "أيوه، المحادثة الصوتية")
+        assert pc.s.tasks.recent(1)[0].title == "المحادثة الصوتية"
+
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
+
+
+def test_other_side_talk_after_the_question_is_asked_about_itself(monkeypatch):
+    async def script(pc):
+        await hears(pc, SIDE_TALK)
+        pc.s.question_moves(1)
+        await hears(pc, "أحمد جاي بكرة")
+        assert "أحمد جاي بكرة" in pc.s.open_question.question
+
+    assert play(monkeypatch, script, planner='done "ok"\n') == []
+
+
+def test_an_answer_to_do_you_mean_is_never_asked_whether_it_was_meant(monkeypatch):
+    async def script(pc):
+        await voice(pc, "افتح لي واحدة جديدة", "new_window", sure=False)
+        assert "تقصد" in pc.s.open_question.question
+        await hears(pc, HEARD)
+        assert not any("تقصدني" in s for s in pc.said)
+
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "لا، أبغى تفتح مفكرة جديدة باسم جديد عشان نكتب عليها.",
+        "طيب ممكن تحفظها في ملف على سطح المكتب؟",
+        "أيوه، ممكن تحفظها في ملف على سطح المكتب.",
+        "احفظها في ملف على سطح المكتب",
+        "احفظها",
+        "احفظيها",
+        "تخطى الإعلان",
+        "أيوه، اضغط F",
+        "أنا قلت لك تضغط F11.",
+        "انزل لتحت",
+        "لا تسكر البرنامج",
+    ],
+)
+def test_clear_requests_from_his_log_are_never_asked_about(text):
+    assert fast.asks_for_something(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "كتبت له أمس الرسالة",
+        "نزلت من البيت",
+        "تقطيع الصوت مزعج",
+        "تسجيل الشاشة كان ممتاز",
+        "أنا رايح السوق",
+        "تمام الموضوع",
+    ],
+)
+def test_talk_with_a_word_like_a_verb_is_still_talk(text):
+    assert not fast.asks_for_something(text)
+
+
+@pytest.mark.parametrize(
+    "text, rest",
+    [
+        ("نعم", ""),
+        ("أيوه، اضغط F", "اضغط F"),
+        ("نعم نعم افتح كروم", "افتح كروم"),
+        ("لا، افتح", None),
+        ("افتح كروم", None),
+    ],
+)
+def test_what_follows_a_yes(text, rest):
+    assert fast.after_yes(text) == rest

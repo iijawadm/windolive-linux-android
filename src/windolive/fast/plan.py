@@ -1158,6 +1158,8 @@ def finishes(text: str, action: str) -> bool:
         return bool(named.renames(w))
     if action in ("record_start", "record_stop"):
         return files.records(w.folded) == action
+    if action == "empty_bin":
+        return files.empties_bin(w.folded)
     return len(w) <= 5 and _VERBS.get(w.folded[0]) == action and guarded(text, w) is None
 
 
@@ -1340,6 +1342,8 @@ def link(text: str, command: str, sure: bool, app_is_browser: bool = False) -> t
     w = clean(text)
     if action.id == "screenshot" and any(f in files.LATEST or stem(f) in files.LATEST for f in w.folded):
         return None, "the user means a screenshot that exists, and this takes a new one"
+    if action.id in ("fullscreen", "maximize") and files.about_a_video(w.folded):
+        return None, files.VIDEO_SCREEN
     named_one = attempt(text)
     if named_one is not None and named_one.kind == "window":
         return None, "the user named a window, and this is about the one in front"

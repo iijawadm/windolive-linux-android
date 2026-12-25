@@ -125,6 +125,11 @@ def lacks_text(text: str) -> bool:
     return False
 
 
+def goes_on(text: str) -> bool:
+    """Does he ask to add to what is there ("زيد", "كمل", "append")?"""
+    return bool({_plain(w) for w in clean(text).folded} & _GOES_ON)
+
+
 def clears_and_writes(text: str) -> bool:
     """ "Clear what is written and write ...": one wish in two steps. Never a
     request that names files: a delete of those is asked about by itself."""

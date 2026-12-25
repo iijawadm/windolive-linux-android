@@ -154,6 +154,10 @@ def proof(cmd: Command, res) -> str:
 
 
 # Asked for one more look when done came with lines whose result nobody saw.
+DONE_NOTHING = (
+    "You wrote done, but no step was taken for this request, so nothing happened on the PC. Write the steps now. If it "
+    "is so already, or it cannot be done, tell the user that with say, in their language."
+)
 LOOK_BEFORE_DONE = (
     "You wrote done in the same reply as an action, before seeing its result. This screenshot shows the result. "
     "Find on it the thing that proves the task is complete. You see it: reply with done alone, naming it. You do not "
@@ -2675,6 +2679,7 @@ class Brain:
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
         limit = self.cfg.max_turns
+        told_idle = False  # done was refused once because no step had been taken
         told_owed = False  # done was refused once because a step had failed
         looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2880,6 +2885,20 @@ class Brain:
                     f"You wrote done, but {owed}, so what the user asked for did not happen. Do it another way, or "
                     "say with say, in the user's language, that it did not work and why. Never say it is done."
                 )
+                self._done_summary = None
+                continue
+            if (
+                self._done_summary is not None
+                and not (told_idle or self.cfg.dry_run)
+                and self._run_verbs <= {"done", "note", "task", "wait", "inspect"}
+                and turn < limit
+                and self._did_nothing()
+            ):
+                # 0.9.19: "make the video full screen" was "done" three times
+                # with no step at all.
+                told_idle = True
+                self._log("done_check", ok=False, reason="done before anything was done")
+                self.feedback.append(DONE_NOTHING)
                 self._done_summary = None
                 continue
             if self._done_summary is not None:

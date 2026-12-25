@@ -275,6 +275,21 @@ class FastSession:
                 return up.request, "", False
             if is_stop(text) or fast.is_yes_or_no(text) or fast.choices.is_cancel(text):
                 return text, "تمام." if ar else "OK.", False
+            rest = fast.after_yes(text)
+            asked = {fast.key_of(up.request), fast.key_of(fast.after_yes(up.request) or "")} - {""}
+            if fast.key_of(rest or text) in asked:
+                # The voice model often answers our question by sending the
+                # request again, whole, and not the person's "نعم" (0.9.19 on
+                # the owner's laptop: the same question came back without end).
+                # Once the question was spoken, a model speaks or sends only
+                # after the person did, so the request again is the yes. Before
+                # that (step 0) it is a copy, and the question stays open.
+                if up.step:
+                    return up.request, "", False
+                self.open_question = up
+                return text, up.question, True
+            if rest:
+                return rest, "", False  # "ايوه، اضغط F": a yes, and the request in their own words
             return None
         front = self.state.get("frontmost_app")
         app = self.target_app or (front if isinstance(front, str) else None)
@@ -300,6 +315,8 @@ class FastSession:
         up = self.open_question
         if up is not None and not (up.waits == NOT_IT and up.about):
             return None  # these words may answer that question
+        if up is not None and fast.after_yes(text) is not None:
+            return None  # "تقصد «نافذة جديدة»؟" "ايوه، نافذة مفكرة جديدة": an answer, so meant for the app
         if self.mine_hint or fast.asks_for_something(text):
             return None
         if linked and self.linked(text, *linked)[0] is not None:

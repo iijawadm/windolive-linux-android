@@ -9,6 +9,7 @@
 <label for="from">من</label><input id="from" placeholder="مدينة المغادرة">
 <label for="to">إلى</label><input id="to" placeholder="مدينة الوصول">
 <input id="secret" type="password" value="hunter2" aria-label="كلمة السر">
+<input id="airport" role="combobox" aria-expanded="false" aria-label="المطار">
 <select id="cabin" aria-label="الدرجة"><option>سياحية</option><option>أعمال</option></select>
 <label><input id="direct" type="checkbox"> رحلات مباشرة فقط</label>
 <button id="search" onclick="document.getElementById('out').textContent='بحث: '+document.getElementById('from').value+' > '+document.getElementById('to').value">ابحث</button>
