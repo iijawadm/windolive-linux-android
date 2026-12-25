@@ -858,6 +858,9 @@ RECOVERY_HINTS |= {
     "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
     "user answers that. Never say it was saved.",
     "field_no_text": "this field does not take text that way. Press it once, then write a plain type line.",
+    "type_not_taken": "the program in front answers but did not take the text, or the rest of it: no place to write "
+    "in was ready. Look at the new screenshot. If no page or box is open for the text, open or press it first. Then "
+    "write only what is not there yet.",
     "recording_none": "nothing is being recorded now, so nothing was stopped. Tell the user so.",
     "recording_other": "Windows' Snipping Tool is open, and only its own Stop button ends its recording. Tell the user "
     "so. Never say that it was stopped.",
@@ -872,7 +875,7 @@ NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
     "files_no_latest", "app_refused", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_folder", "save_not", "save_unseen", "save_asks", "field_no_text",
-    "app_busy",
+    "app_busy", "type_not_taken",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 # Words that ask for the same text more than once.

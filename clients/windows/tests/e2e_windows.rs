@@ -515,6 +515,31 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
         .expect("the fixture saw no press");
     assert_eq!(pressed, "pressed name=hello drive");
     assert!(b.input.held().is_empty(), "nothing stays held");
+
+    // The button has the keyboard now and takes no text. The line says so
+    // instead of going on into nothing, and the person's clipboard is back.
+    let had = format!("copied before the fixture, {}", std::process::id());
+    assert!(win::paste::put(&had), "the clipboard could not be set");
+    let text = || PlannedEvent::Unicode {
+        text: "nobody reads this".into(),
+    };
+    let none = b.input.post(&[text()], Mode::Drive, Some(target)).unwrap_err();
+    assert!(none.starts_with("type_not_taken"), "{none}");
+    let holds = win::paste::keep().and_then(|kept| kept.text());
+    assert_eq!(holds.as_deref(), Some(had.as_str()));
+    // The field takes it: known from its read, long before the 3 s.
+    b.input
+        .post(&click(fx_, fy), Mode::Drive, Some(target))
+        .expect("the field could not be clicked");
+    let began = Instant::now();
+    assert_eq!(b.input.post(&[text()], Mode::Drive, Some(target)).unwrap(), "paste");
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    b.input.post(&click(bx, by), Mode::Drive, Some(target)).unwrap();
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    assert!(pressed.contains("nobody reads this"), "{pressed}");
 }
 
 /// 0.9.18: a program that hung in front held the whole app for 24 to 84 s a
