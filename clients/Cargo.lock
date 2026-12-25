@@ -570,6 +570,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windolive-linux"
+version = "0.9.20"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windolive-client-core",
+]
+
+[[package]]
 name = "windolive-page-bridge"
 version = "0.9.20"
 

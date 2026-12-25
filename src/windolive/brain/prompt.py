@@ -45,6 +45,11 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shutting down, restarting, sleeping and signing out: only when the user says so in clear words, never as a guess at an unclear request ("lock it for two hours" is unclear: ask with say). You cannot save a phrase or a lesson: never say you learned, saved or noted one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
+_ANDROID_SHORTCUTS = """- This is an Android touch device. Tap targets with click X Y or press #N (prefer numbered accessibility elements #N when available).
+- Use double X Y for double-tap, drag X1 Y1 X2 Y2 or scroll X Y DX DY to swipe/scroll lists and pages, and type "text" or type #N "text" into focused text fields.
+- System navigation commands: press back, press home, press recents, press notifications.
+- To open an installed app or a web link, write open "App Name" or open "https://example.com".
+- Never send messages, make purchases, delete data, change security settings, or enter passwords without explicit user confirmation."""
 
 _TEMPLATE = """You are Windolive, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -126,6 +131,9 @@ _PROMPTS = {
     ),
     "linux": _TEMPLATE.format(
         os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
+    ),
+    "android": _TEMPLATE.format(
+        os_name="Android", modifier="ctrl", shortcuts=_ANDROID_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
     ),
 }
 

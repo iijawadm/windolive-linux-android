@@ -16,7 +16,7 @@ from typing import Callable
 from ..safety.killswitch import KillSwitch
 from .quartz import OUR_TAG
 
-ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
+ESC_KEYCODE = 0x1B if sys.platform == "win32" else (1 if sys.platform.startswith("linux") else 53)
 
 
 class UserInputMonitor:
@@ -68,6 +68,15 @@ class UserInputMonitor:
                 self.error = f"Windows input monitor failed: {exc}"
                 if self._ready.is_set():
                     self.killswitch.trigger(self.error)
+                self._ready.set()
+            return
+        if sys.platform.startswith("linux"):
+            try:
+                from .interrupt_linux import run_evdev
+
+                run_evdev(self)
+            except Exception as exc:
+                self.error = f"Linux input monitor failed: {exc}"
                 self._ready.set()
             return
         self._run_quartz()
@@ -137,6 +146,11 @@ class UserInputMonitor:
             from .interrupt_win import stop_hook
 
             stop_hook(self)
+            return
+        if sys.platform.startswith("linux"):
+            from .interrupt_linux import stop_evdev
+
+            stop_evdev(self)
             return
         if self._loop is not None:
             import Quartz as Q

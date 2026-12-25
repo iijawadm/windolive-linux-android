@@ -136,6 +136,100 @@ class MSSBackend:
         return downscale(img, max_edge)
 
 
+class LinuxWaylandBackend:
+    """Zero-popup GNOME Wayland capture via tine/computer-use-linux/grim, with mss fallback."""
+
+    name = "linux-wayland"
+
+    def __init__(self) -> None:
+        import shutil
+
+        self._tine = shutil.which("tine")
+        self._cul = shutil.which("computer-use-linux")
+        self._grim = shutil.which("grim")
+        self._ffmpeg = shutil.which("ffmpeg")
+        if not (self._tine or self._cul or self._grim):
+            raise CaptureError("no Wayland screenshot tool found (expected tine, computer-use-linux, or grim)")
+
+    def _decode_png(self, path: str) -> Picture:
+        # Prefer ffmpeg -> mjpeg -> simplejpeg (zero extra Python deps in .venv).
+        import subprocess
+
+        if self._ffmpeg:
+            proc = subprocess.run(
+                [self._ffmpeg, "-loglevel", "error", "-i", path, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "2", "-"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return Picture.from_jpeg(proc.stdout)
+        # Fallback: system python3 Pillow if available.
+        proc = subprocess.run(
+            [
+                "/usr/bin/python3",
+                "-c",
+                "import sys, io; from PIL import Image; im=Image.open(sys.argv[1]).convert('RGB'); b=io.BytesIO(); im.save(b,'JPEG',quality=90); sys.stdout.buffer.write(b.getvalue())",
+                path,
+            ],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return Picture.from_jpeg(proc.stdout)
+        raise CaptureError("could not decode captured PNG screenshot")
+
+    def grab(self, display: DisplayGeometry, max_edge: int) -> Picture:
+        import json
+        import os
+        import subprocess
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(prefix="windolive-cap-", suffix=".png")
+        os.close(fd)
+        try:
+            captured = False
+            if self._tine:
+                res = subprocess.run(
+                    [self._tine, "screenshot", "--output", tmp],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                captured = res.returncode == 0 and os.path.getsize(tmp) > 0
+            if not captured and self._cul:
+                res = subprocess.run(
+                    [self._cul, "screenshot"],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    try:
+                        meta = json.loads(res.stdout)
+                        src = meta.get("path")
+                        if src and os.path.isfile(src):
+                            img = self._decode_png(src)
+                            return downscale(img, max_edge)
+                    except ValueError:
+                        pass
+            if not captured and self._grim:
+                res = subprocess.run([self._grim, tmp], capture_output=True, timeout=8, check=False)
+                captured = res.returncode == 0 and os.path.getsize(tmp) > 0
+            if not captured:
+                raise CaptureError("Wayland screenshot failed via tine, computer-use-linux, and grim")
+            img = self._decode_png(tmp)
+            return downscale(img, max_edge)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
     if sys.platform == "win32":
@@ -143,6 +237,16 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")
         if prefer in ("sck", "screencapturekit"):
             raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
+        if prefer == "auto":
+            prefer = "mss"
+    if sys.platform.startswith("linux"):
+        if prefer in ("sck", "screencapturekit"):
+            raise CaptureError("sck is macOS-only; use auto, linux-wayland, or mss on Linux")
+        if prefer in ("auto", "linux-wayland", "wayland", "tine"):
+            try:
+                return LinuxWaylandBackend()
+            except Exception as exc:
+                errors.append(f"linux-wayland: {exc}")
         if prefer == "auto":
             prefer = "mss"
     if prefer in ("auto", "sck", "screencapturekit"):

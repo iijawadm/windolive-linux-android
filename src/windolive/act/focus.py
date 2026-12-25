@@ -141,5 +141,72 @@ def bring_to_front(
     return None
 
 
+class LinuxFrontApp:
+    """Best-effort frontmost window tracker on Linux Wayland via tine windows/focus."""
+
+    def _windows(self) -> list[tuple[str, bool]]:
+        import shutil
+
+        tine = shutil.which("tine")
+        if not tine:
+            return []
+        try:
+            out = subprocess.run([tine, "windows"], capture_output=True, text=True, timeout=2, check=False).stdout
+        except Exception:
+            return []
+        rows: list[tuple[str, bool]] = []
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            focused = line.endswith("(focused)")
+            title = line.split(" [", 1)[0].strip()
+            if title:
+                rows.append((title, focused))
+        return rows
+
+    def _title_to_pid(self, title: str) -> int | None:
+        import zlib
+
+        return abs(zlib.crc32(title.encode("utf-8", errors="ignore"))) or 1
+
+    def front_pid(self) -> int | None:
+        for title, focused in self._windows():
+            if focused:
+                return self._title_to_pid(title)
+        return None
+
+    def activate(self, pid: int) -> bool:
+        import shutil
+
+        tine = shutil.which("tine")
+        if not tine:
+            return False
+        for title, _ in self._windows():
+            if self._title_to_pid(title) == pid:
+                try:
+                    res = subprocess.run([tine, "focus", title], capture_output=True, timeout=3, check=False)
+                    return res.returncode == 0
+                except Exception:
+                    return False
+        return False
+
+    def bundle_id(self, pid: int) -> str | None:
+        return None
+
+    def app_name(self, pid: int) -> str | None:
+        for title, _ in self._windows():
+            if self._title_to_pid(title) == pid:
+                return "".join(ch for ch in title if ch.isprintable())[:60].strip() or None
+        return None
+
+    def open_app(self, pid: int) -> bool:
+        return self.activate(pid)
+
+
 def make_front_app() -> FrontApp | None:
-    return MacFrontApp() if sys.platform == "darwin" else None
+    if sys.platform == "darwin":
+        return MacFrontApp()
+    if sys.platform.startswith("linux"):
+        return LinuxFrontApp()
+    return None

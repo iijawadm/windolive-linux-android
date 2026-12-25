@@ -27,6 +27,7 @@ __all__ = ["get_decider", "Answer", "Decider", "Question", "DECIDERS"]
 
 DECIDERS: dict[str, str] = {
     "local": "local",
+    "laya": "laya",
     "heuristic": "local",
     "none": "local",
     "fake": "fake",

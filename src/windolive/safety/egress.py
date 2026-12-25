@@ -27,13 +27,13 @@ from urllib.parse import urlsplit
 
 from ..config import Config, _is_loopback, split_spec
 
-# Deciders that never call out: the offline keyword check and the test fake.
-OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
+# Deciders that never call out: the offline keyword check, Laya System-1, and the test fake.
+OFFLINE_DECIDERS = frozenset({"local", "laya", "heuristic", "none", "fake"})
 # Providers that replay a script and send nothing anywhere.
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron", "jarvis-bridge", "ofm"})
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:

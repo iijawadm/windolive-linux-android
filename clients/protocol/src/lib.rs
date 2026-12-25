@@ -148,18 +148,19 @@ impl Mode {
     }
 }
 
-/// `platform` in session.create: which keyboard the planner writes for
-/// (ctrl shortcuts on Windows and Linux, cmd on macOS).
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+/// `platform` in session.create: which controls the planner writes for
+/// (ctrl shortcuts on Windows and Linux, cmd on macOS, touch/nav on Android).
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "android"];
 
 /// The platform a client binary declares, from its name: "windolive-windows/…"
-/// is windows, "windolive-linux/…" linux. Other names (tests) declare none and
-/// the brain assumes macOS.
+/// is windows, "windolive-linux/…" linux, "windolive-android/…" android.
+/// Other names (tests) declare none and the brain assumes its own OS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
         "windolive-windows" => Some("windows"),
         "windolive-linux" => Some("linux"),
+        "windolive-android" => Some("android"),
         _ => None,
     }
 }
@@ -640,9 +641,11 @@ mod tests {
     fn platform_comes_from_the_client_binary() {
         assert_eq!(platform_of("windolive-windows/0.1"), Some("windows"));
         assert_eq!(platform_of("windolive-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("windolive-android/0.9"), Some("android"));
         assert_eq!(platform_of("windolive-test/0.1"), None);
         assert_eq!(platform_of("windolive-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
+        assert!(PLATFORMS.contains(&"android"));
     }
 
     #[test]

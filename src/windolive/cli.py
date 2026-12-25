@@ -118,6 +118,7 @@ def _key_vendor(spec: str) -> str | None:
     vendor, rest = split_spec(spec)
     if vendor in {
         "local",
+        "laya",
         "heuristic",
         "none",
         "fake",
@@ -127,6 +128,8 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "jarvis-bridge",
+        "ofm",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -269,9 +272,40 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    import shutil
+    from pathlib import Path
+
+    rows: list[tuple[str, str, str]] = []
+    tine = shutil.which("tine")
+    rows.append(("Screen capture", "ok" if tine else "MISSING", "tine screenshot (GNOME Wayland)"))
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    sock = Path(runtime) / "tine-input.sock"
+    rows.append(("Input daemon", "ok" if sock.exists() else "stopped", "tine inputd (/dev/uinput + cursor)"))
+    cul = shutil.which("computer-use-linux")
+    rows.append(("AT-SPI2 tree", "ok" if cul else "MISSING", "computer-use-linux state"))
+    dev_dir = Path("/dev/input")
+    readable = False
+    if dev_dir.is_dir():
+        for entry in dev_dir.glob("event*"):
+            try:
+                fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK)
+                os.close(fd)
+                readable = True
+                break
+            except OSError:
+                continue
+    rows.append(("Evdev monitor", "ok" if readable else "MISSING", "double-Esc & user takeover"))
+    mic = shutil.which("pw-record") or shutil.which("arecord")
+    rows.append(("Microphone CLI", "ok" if mic else "MISSING", "pw-record / arecord voice input"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -347,7 +381,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in ("jarvis-bridge", "ofm", "ollama", "lmstudio", "vllm"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -367,6 +401,8 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
 
 
 LOCAL_SERVERS = {
+    "jarvis-bridge": ("Jarvis Free Bridge", "systemctl --user start jarvis-speech-bridge.service"),
+    "ofm": ("OFM Local Gateway", "systemctl --user start ofm-gateway.service"),
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
@@ -765,7 +801,10 @@ def _port_open(host: str, port: int) -> bool:
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"windolive {__version__} doctor\n")
-    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for windolive run here):")
+    if sys.platform.startswith("linux"):
+        print_report("Linux desktop readiness (GNOME Wayland / X11):")
+    else:
+        print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for windolive run here):")
     perms = _perm_checks()
     for name, status, why in perms:
         print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)

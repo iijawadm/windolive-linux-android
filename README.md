@@ -11,7 +11,11 @@
   <a href="https://github.com/mustafabushra/WINDOLIVE/stargazers"><img src="https://img.shields.io/github/stars/mustafabushra/WINDOLIVE?style=social" alt="GitHub stars"></a>
 </p>
 
-<p align="center"><b>The open-source AI agent for Windows that you talk to. It sees your screen and does the clicking.</b></p>
+<p align="center"><b>The open-source AI agent for Windows, Linux, and Android that you talk to. It sees your screen and does the clicking and tapping.</b></p>
+
+> **Ports in this fork** (MIT License, upstream: [`mustafabushra/WINDOLIVE`](https://github.com/mustafabushra/WINDOLIVE)):
+> - 🐧 **Linux (GNOME Wayland / X11):** Native Rust client (`clients/linux`) + GTK4/Libadwaita Fluid Glass HUD (`linux_app`) + Laya System-1 gate + zero-VRAM Cairo rendering — see **[LINUX.md](LINUX.md)**.
+> - 🤖 **Android (API 30+ / Android 11+):** Native Kotlin + Jetpack Compose Fluid Glass app + `AccessibilityService` + Volume-Down×2 emergency stop + USB `adb reverse` bridge (`clients/android`) — see **[ANDROID.md](ANDROID.md)**.
 
 <p align="center">
   <a href="#install">Install</a> ·

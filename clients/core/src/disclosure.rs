@@ -18,6 +18,7 @@ use crate::protocol::SessionCreated;
 /// runs itself (audio/local_speech.py).
 const OFFLINE: &[&str] = &[
     "local",
+    "laya",
     "heuristic",
     "none",
     "fake",
@@ -71,6 +72,8 @@ fn self_hosted(vendor: &str) -> Option<&'static str> {
         "lmstudio" => "LM Studio",
         "vllm" => "vLLM",
         "nemotron" => "Nemotron",
+        "jarvis-bridge" => "Jarvis Free Bridge",
+        "ofm" => "OFM Local Gateway",
         "openai-compatible" => "OpenAI-compatible",
         _ => return None,
     })
