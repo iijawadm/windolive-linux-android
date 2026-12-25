@@ -248,6 +248,8 @@ class FastSession:
         """The user said stop: no words are an answer any more."""
         if self.open_question is not None and self.open_question.waits:
             self.open_question = None
+        if self.paused_job is not None and self.paused_job[2].paused == "long":
+            self.paused_job = self.open_question = None  # stop, to «أكمل؟», is a no
 
     def answered_in_words(self, text) -> tuple[str, str, bool] | None:
         """`text` after a question whose answer is not a direct command:

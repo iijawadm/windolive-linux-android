@@ -303,3 +303,23 @@ def test_google_words_are_whole_when_the_reply_ends():
 def test_eeh_is_a_yes_and_with_a_question_mark_it_is_what():
     assert fast.is_yes("إيه") and fast.is_yes("ايه نعم")
     assert not fast.is_yes("إيه؟") and not fast.is_yes_or_no("ايه?") and not fast.is_yes("ايه ده")
+
+
+@pytest.mark.parametrize("spoken", [True, False])
+def test_stop_after_shall_i_go_on_is_a_no(monkeypatch, spoken):
+    from windolive.server import session
+
+    monkeypatch.setattr(session, "LONG_TURNS", 3)
+
+    async def script(pc):
+        await pc.ask("رتب لي الصفحات كلها", wait=60)
+        assert pc.said[-1].endswith("أكمل؟")
+        if spoken:
+            await pc.s.stop(why="the user said stop")
+        else:
+            await pc.ask("وقف")
+        ran = len(pc.lines)
+        await pc.ask("نعم")
+        assert not any("window front" in x for x in pc.lines[ran:]), "a yes after it goes on with nothing"
+
+    play(monkeypatch, script, planner=[f'window front "صفحة {i}"\n' for i in range(9)], decider="local")
