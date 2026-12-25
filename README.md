@@ -190,6 +190,10 @@ Two parts talk over a local WebSocket (`ws://127.0.0.1:8765`):
 
 The brain proves it is the one the client started (an HMAC handshake with a fresh token), so another program cannot pose as it.
 
+**Pictures of the whole structure**, from the outside down to the code: [docs/architecture](docs/architecture/README.md).
+
+[![Level 2: the main parts](docs/architecture/2-containers-en.png)](docs/architecture/README.md)
+
 ## Use any model
 
 | Provider string | Uses |
@@ -339,6 +343,8 @@ Ideas and pull requests are welcome. If WINDOLIVE is useful to you, a ⭐ helps 
 - يتأكد من النافذة قبل كل ضغطة وكل حرف. إذا طلعت نافذة ثانية مكانها، يرفض.
 - خانات كلمات السر ما يقرأها أبداً، ويغطيها بلون رمادي في صور الشاشة قبل ما تطلع من جهازك.
 - **حدود لازم تعرفها:** ما يقدر يكتب في نافذة شغّالة كمسؤول (Administrator) ولا في نافذة UAC، وممكن Esc ما يوصله وهي قدام. تغطية كلمات السر في الصور تشمل الخانات اللي يعلن عنها البرنامج لويندوز، مو كل خانة يرسمها البرنامج بنفسه.
+
+**كيف مبني؟** مخططات البرنامج كاملة بالعربي، من برا لين الكود: [docs/architecture](docs/architecture/README.md#المعمارية).
 
 التثبيت: نزّل ملف `Windolive-windows-x64.msi` من صفحة [الإصدارات](https://github.com/mustafabushra/WINDOLIVE/releases/latest) وشغّله.
 
