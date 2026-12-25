@@ -931,3 +931,15 @@ def test_limits_he_set_himself_are_kept(monkeypatch):
         assert pc.s.brain(planning=True).cfg.max_turns == 5
 
     play(monkeypatch, script, planner="done", max_turns=5)
+
+
+# --------------------------------------------------- an app Windows refuses
+def test_a_refused_app_is_said_as_it_is_and_nothing_opens_instead(monkeypatch):
+    refused = 'app_refused: "WhatsApp" is on this computer, but Windows could not open it (code 31)'
+
+    async def script(pc):
+        assert await pc.ask("افتح واتساب") == ['open "WhatsApp"']
+        told = " ".join(pc.said + pc.problems)
+        assert "موجود على جهازك" in told and "31" not in told
+
+    play(monkeypatch, script, errors={'open "WhatsApp"': refused})

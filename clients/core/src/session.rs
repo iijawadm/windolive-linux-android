@@ -1262,7 +1262,7 @@ impl<T: Transport> Client<T> {
             cmd_id: id.clone(),
             ok: false,
             at,
-            error: Some("bad_command: interrupted by the user".into()),
+            error: Some(format!("bad_command: interrupted by the user ({})", e.kind.shown())),
             observed: None,
             device: device.clone(),
         }));

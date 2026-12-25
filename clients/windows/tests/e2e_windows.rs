@@ -1450,6 +1450,41 @@ fn installed_apps_are_listed_without_shells() {
     }
 }
 
+/// A link that stayed registered after its app was removed is not taken for
+/// the app (Windows answers it with error 31), and a Store app starts by its
+/// id alone.
+#[test]
+fn a_leftover_link_is_no_app_and_a_store_app_starts_by_its_id() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let key = r"HKCU\Software\Classes\windolive-gone";
+    let reg = |args: &[&str]| {
+        let ok = std::process::Command::new("reg").args(args).status().unwrap().success();
+        assert!(ok, "reg {args:?}");
+    };
+    reg(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
+    let gone = win::launch::answers("windolive-gone");
+    reg(&["delete", key, "/f"]);
+    assert!(!gone, "nothing answers a leftover link");
+    assert!(win::launch::answers("ms-settings"), "Settings, a packaged app, answers");
+    assert!(!win::launch::answers("windolive-never-there"));
+
+    let (apps, _) = win::launch::apps(true);
+    let prefix = windolive_windows::launch::APPS_FOLDER;
+    let id = apps
+        .iter()
+        .filter_map(|(_, t)| t.to_string().strip_prefix(prefix).map(str::to_string))
+        .find(|id| id.starts_with("windows.immersivecontrolpanel") && id.contains('!'))
+        .expect("Settings is in the list of apps");
+    win::launch::store_open(&id, "").expect("the Store's way opens it");
+    let mut b = win::backends(None, false).unwrap();
+    let _ = b.input.window("close", "Settings");
+    let e = win::launch::store_open("Nobody.Here_1234567890abc!App", "").unwrap_err();
+    assert!(e.starts_with("open: Windows could not open it (code 0x"), "{e}");
+}
+
 /// Windows can take the low-level hooks off without a word. Input they miss
 /// is noticed, reported as the user's, and the hooks come back.
 #[test]

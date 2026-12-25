@@ -1065,7 +1065,7 @@ pub const PROBLEM_OTHER: &str =
     "Something went wrong. The details are in the fault log (right-click the icon by the clock).";
 
 /// The client's own refusals, by the code they begin with.
-pub const REFUSALS: [(&str, &str); 35] = [
+pub const REFUSALS: [(&str, &str); 41] = [
     (
         "bad_command: interrupted by the user",
         "You moved the mouse or pressed a key, so I stopped.",
@@ -1123,6 +1123,24 @@ pub const REFUSALS: [(&str, &str); 35] = [
         "save_",
         "The document is not saved yet. Look whether the program is asking you something.",
     ),
+    ("files_no_latest", "There is no file of that kind there."),
+    (
+        "app_refused",
+        "The app is on this PC, but Windows could not open it. I opened nothing else instead.",
+    ),
+    (
+        "onedrive_off",
+        "OneDrive is not set up on this PC, so I opened nothing.",
+    ),
+    (
+        "shot_none",
+        "I pressed the screenshot keys, but Windows saved no new picture.",
+    ),
+    (
+        "files_taken",
+        "Something there has that name already, and I did not replace it.",
+    ),
+    ("files_named", "That is its name already."),
     ("recording_none", "Nothing is being recorded now."),
     (
         "recording_other",

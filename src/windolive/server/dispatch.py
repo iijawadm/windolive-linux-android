@@ -744,6 +744,8 @@ RECOVERY_HINTS |= {
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
     "files_no_latest": "Windows looked, and there is no file of that kind there. Tell the user so with say.",
+    "app_refused": "the app is on this computer, but Windows refused every way to open it. Tell the user so with say. "
+    "Do not open its website, the Store or another app instead.",
     "onedrive_off": "no OneDrive account is set up on this computer. Tell the user so with say, and do not open "
     "OneDrive's sign-in window.",
     "shot_none": "the keys were pressed and Windows saved no new picture. Tell the user that the screenshot was NOT "
@@ -799,7 +801,7 @@ RECOVERY_HINTS |= {
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_no_latest", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
+    "files_no_latest", "app_refused", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_folder", "save_not", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))

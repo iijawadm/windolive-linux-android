@@ -83,6 +83,10 @@ _WHY = {
         "ويندوز ما قدر يفتحه، يمكن البرنامج يحتاج إصلاح أو تحديث",
         "Windows could not open it; the app may need a repair or an update",
     ),
+    "app_refused": (
+        "البرنامج موجود على جهازك، بس ويندوز ما قدر يفتحه. جربت كل الطرق وما فتحت شي ثاني بداله",
+        "the app is on this computer, but Windows could not open it; every way was tried and nothing else was opened",
+    ),
     "open_scheme_refused": ("ما أفتح هذا النوع من الروابط", "that kind of link is not supported"),
     "open_invalid_url": ("الرابط فيه غلط", "check the link or mail address"),
     "window_not_found": ("ما فيه نافذة مفتوحة بهذا الاسم", "no open window has that name"),
