@@ -917,7 +917,7 @@ class SessionBrain(Brain):
         self._by = 0
         self._did_from = 0  # the record's steps before this one were looked at already
         self.job = Job()
-        self._again = 0
+        self._again = self._again_seen = 0
         self._told_language = False
         self._told_type_into = False
         self._told_keys = False
@@ -1050,10 +1050,13 @@ class SessionBrain(Brain):
                 el = command_element(line)
                 on = f"{el.get('role')}:{el.get('title') or el.get('label')}" if el else line.raw
                 brought.add(f"did:{line.verb}:{on}")
-            elif moved and job.page_unread:
+            elif moved and (job.page_unread or getattr(self.elements, "unread", False)):
                 brought.add(f"moved:{changes}")
         if self._noted_once or job.seen:
-            job.note_progress(brought, names, counts=not self._cut_in)
+            # A step skipped because it ran already is counted by its own guard
+            # (MAX_AGAIN), which says that very step was repeated.
+            skipped, self._again_seen = self._again > self._again_seen, self._again
+            job.note_progress(brought, names, counts=not (self._cut_in or skipped))
         else:
             job.seen |= brought | names
         self._noted_once = True

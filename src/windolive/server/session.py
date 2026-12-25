@@ -1712,7 +1712,7 @@ class Session(QueueSession, FastSession):
             await self.label("Thinking")
             # A long job stops between two turns by itself (Brain.run); this
             # limit is for a turn that never ends.
-            async with self.limited(b.cfg.max_seconds + (TURN_GRACE_S if b.cfg.goes_on else 0)):
+            async with self.limited(LONG_SECONDS + TURN_GRACE_S if self.long_jobs() else self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 b.job = self.jobs.of(t.id, t.title)

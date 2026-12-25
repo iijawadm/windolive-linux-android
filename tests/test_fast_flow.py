@@ -68,10 +68,10 @@ class PC:
                 elif kind == "ax.query":
                     self.asked_ax.append(d.get("show"))
                     self.waits.append(d["wait_ms"])
-                    if self.slow:
-                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], unread=True)
-                    elif self.open is not None:
+                    if self.open is not None:
                         await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], open=self.open)
+                    elif self.slow:
+                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], unread=True)
                     elif self.screen is not None:
                         self.table += 1
                         els = [dict(e, n=i) for i, e in enumerate(self.screen, 1)]
