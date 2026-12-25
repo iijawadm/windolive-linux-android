@@ -970,8 +970,14 @@ class FastSession:
                 continue
             batch = []
             for line in lines[done:]:
-                if line in (fast.NUMBERS, fast.NO_NUMBERS):
+                if line in (fast.NUMBERS, fast.NO_NUMBERS) or (batch and fast.LATEST in line):
                     break
+                if fast.LATEST in line:
+                    # The file Windows found a line ago, by its exact name.
+                    if b.job.found is None:
+                        return done
+                    line = line.replace(fast.LATEST, b.job.found[0])
+                    b.gate.asked_for |= {line}
                 batch.append(line)
             before = len(b.timings)
             await b.raw(batch)
@@ -1329,6 +1335,12 @@ class FastSession:
             b.confirmed[:] = again.confirmed
             b.refused = again.refused
             return "ran" if again.refused is None else None
+        if code == "save_folder":
+            # Only the user can say another name.
+            q = fast.speak.why(error, "", arabic(run.text))
+            self.note_question(run.text, q)
+            await self.emit("say", text=q)
+            return "asked"
         return "planner" if code in NOT_THERE and self.planner_ready() else None
 
     def planner_ready(self) -> bool:

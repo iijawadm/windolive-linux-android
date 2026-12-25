@@ -161,6 +161,11 @@ DELETED_NOTE = (
     "by its name, in one short sentence.]"
 )
 
+FOUND_NOTE = (
+    " [Windows itself told which file is the newest, and when it is from. Tell the user exactly this: «{}» and no "
+    "other name or time.]"
+)
+
 
 def mail_note(new) -> str:
     """For the voice: whom the opened message is for, in the app's words."""
@@ -2048,6 +2053,10 @@ class Session(QueueSession, FastSession):
                     rest += mail_note(run.plan.mail)
                     if run.plan.mail is not None and not b.cfg.dry_run:
                         self.mail_opened(run.plan.mail)
+                if run is not None and run.plan.latest and ran and b.job.found:
+                    words = fast.speak.latest_found(run.plan.latest, *b.job.found, arabic(t.title))
+                    rest += FOUND_NOTE.format(words)
+                    await self.emit("say", text=words)
                 if run is not None and run.plan.told and ran:
                     await self.emit("say", text=run.plan.told)
                 self.tasks.note(f"{done_as}: " + "; ".join(b.confirmed) + rest, t.id)

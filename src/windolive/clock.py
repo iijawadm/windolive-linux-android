@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 
 CLOCKS = ("observation", "transport", "inference", "dispatch", "app_response", "feedback")
 
@@ -61,21 +61,24 @@ def _hour(hour: int, minute: int, ar: bool) -> str:
     return f"{hour % 12 or 12}:{minute:02d} {part}"
 
 
-def _date(day: datetime, ar: bool, year: bool) -> str:
+def _date(day: datetime, ar: bool, year: bool, weekday: bool = True) -> str:
     days, months = (_DAYS_AR, _MONTHS_AR) if ar else (_DAYS, _MONTHS)
-    return f"{days[day.weekday()]} {day.day} {months[day.month - 1]}" + (f" {day.year}" if year else "")
+    said = f"{day.day} {months[day.month - 1]}" + (f" {day.year}" if year else "")
+    return f"{days[day.weekday()]} {said}" if weekday else said
 
 
-def spoken_time(when: datetime, ar: bool) -> str:
-    """A time on this computer's clock as it is said: "1:02 ظهراً", with the
-    day when it is not today."""
-    now, said = datetime.now(when.tzinfo), _hour(when.hour, when.minute, ar)
-    if when.date() == now.date():
-        return said
-    if when.date() == (now - timedelta(days=1)).date():
-        return f"أمس {said}" if ar else f"yesterday at {said}"
-    day = _date(when, ar, year=when.year != now.year)
-    return f"{day} {said}" if ar else f"{day} at {said}"
+def spoken_time(when: datetime, ar: bool, now: datetime | None = None) -> str:
+    """A time as a person says it: 13:02:56 is "1:02 ظهراً"; with its day
+    when that is not today, and its year when that is not this one."""
+    now = now or datetime.now()
+    clock = _hour(when.hour, when.minute, ar)
+    days = (now.date() - when.date()).days
+    if days == 0:
+        return clock
+    if days == 1:
+        return f"{'أمس' if ar else 'yesterday'} {clock}"
+    day = _date(when, ar, year=when.year != now.year, weekday=0 < days < 7)
+    return f"{day}، {clock}" if ar else f"{day}, {clock}"
 
 
 def spoken_now(ar: bool, about: str = "time") -> str:

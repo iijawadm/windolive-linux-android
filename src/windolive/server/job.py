@@ -42,6 +42,8 @@ class Step:
         return str(self.cmd.args.get("text") or "")
 
 
+# A window brought to the front, and a file's name that was looked up.
+_SHOW_NOTHING = ("front", "latest_file")
 _POINTS = frozenset({"click", "double", "el_press"})
 
 
@@ -79,6 +81,9 @@ class Job:
     # What the request does not say and only the user can ("write": the text).
     # The code asks for it, and nothing is done until they say it.
     missing: str = ""
+    # The newest file Windows found for this request: its name as the lines
+    # write it, and its own time (`window latest_file`).
+    found: tuple[str, float] | None = None
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read
@@ -131,7 +136,7 @@ class Job:
     def acted(self) -> list[Step]:
         """The lines that did something on the PC; a note, or a tick in
         Windolive's own list, is none."""
-        return [s for s in self.worked() if s.cmd.verb in MUTATING - {"note"}]
+        return [s for s in self.worked() if s.cmd.verb in MUTATING - {"note"} and s.action != "latest_file"]
 
     def shown_done(self, parts: int = 1, saves: bool = False) -> bool:
         """Does the record itself show that the request was done? `parts`:
@@ -139,7 +144,9 @@ class Job:
         saved. The last thing that was done has to be one the PC checked;
         keys and clicks are not, and a window brought to the front, a wait or
         words on the screen show nothing about the request."""
-        did = [s for s in self.worked() if s.cmd.verb in MUTATING - {"copy", "scroll"} and s.action != "front"]
+        did = [
+            s for s in self.worked() if s.cmd.verb in MUTATING - {"copy", "scroll"} and s.action not in _SHOW_NOTHING
+        ]
         if len(did) < max(1, parts) or self.owed is not None or self.missing:
             return False
         if saves and not any(s.action == "save_as" for s in did):

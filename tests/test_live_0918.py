@@ -1,13 +1,18 @@
 """What went wrong on his PC with 0.9.18 (25 December 2026), one test each."""
 
+from datetime import datetime
+
 import pytest
 from test_fast_flow import play
+from test_numbers import button, ready
 
 from windolive import fast
 from windolive.brain.loop import SAVES
+from windolive.clock import spoken_time
 from windolive.commands import parse_line
 from windolive.server import broker
 from windolive.server.broker import Broker
+from windolive.server.dispatch import found_file
 from windolive.server.job import FAILED, OK, Job
 
 # -------------------------------------------- the text that nobody gave
@@ -357,3 +362,307 @@ def test_a_folder_window_closes_without_a_question():
     assert not gate._folder_window(parse_line('window close "تقرير"')), "a program has the same name"
     assert not gate._folder_window(parse_line('window close "Word"'))
     assert not gate._folder_window(parse_line("window close"))
+
+
+# ----------------------------------------------- a new name for a file
+
+
+@pytest.mark.parametrize(
+    "said, line",
+    [
+        ("غيّر اسم التقرير إلى التقرير النهائي", "Files/التقرير > التقرير النهائي"),
+        ("غير اسم ملف الميزانية اللي على سطح المكتب إلى ميزانية 2", "Desktop/الميزانية > ميزانية 2"),
+        ("غير اسم مجلد الرحلة إلى رحلة الصيف", "Files/الرحلة > رحلة الصيف"),
+        ("أعد تسمية ملف التقرير إلى النهائي", "Files/التقرير > النهائي"),
+        ("غير اسم هذا الملف إلى عقد", "عقد"),
+        ("rename the file Report to Final report", "Files/Report > Final report"),
+        ("change the name of Report to Final", "Files/Report > Final"),
+    ],
+)
+def test_a_file_gets_a_new_name_in_one_step(said, line):
+    plan, _ = fast.plan(said, platform="windows")
+    assert plan is not None and plan.lines == (f'window rename_file "{line}"',)
+    assert getattr(parse_line(plan.lines[0]), "verb", "") == "window"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "غير اسم الجهاز إلى مكتبي",
+        "غير اسم التقرير إلى النهائي ولخصه",
+        "غير اسم التقرير",
+        "لا تغير اسم التقرير إلى النهائي",
+        "غير الخلفية إلى صورة البحر",
+        "غير اسم من إلى إلى من",
+    ],
+)
+def test_what_is_no_rename_is_left_to_the_model(said):
+    plan, _ = fast.plan(said, platform="windows")
+    assert plan is None or not plan.lines[0].startswith("window rename_file")
+
+
+def test_a_rename_asks_nothing_and_is_taken_back(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("غيّر اسم التقرير إلى التقرير النهائي") == [
+            'window rename_file "Files/التقرير > التقرير النهائي"'
+        ]
+        assert await pc.ask("تراجع") == ["window rename_back"]
+        assert pc.confirms == [] and pc.problems == []
+
+    play(monkeypatch, script)
+
+
+def test_a_name_that_is_taken_is_said(monkeypatch):
+    line = 'window rename_file "Files/التقرير > النهائي"'
+
+    async def script(pc):
+        await pc.ask("غيّر اسم التقرير إلى النهائي")
+        assert "ما استبدلته" in " ".join(pc.problems + pc.said)
+
+    play(monkeypatch, script, errors={line: "files_taken: there is something named النهائي there already"})
+
+
+def test_a_rename_that_worked_is_not_sent_twice(monkeypatch):
+    async def script(pc):
+        ran = await pc.ask("رتب لي الملفات وغير اسم التقرير", wait=20)
+        assert ran.count('window rename_file "Desktop/التقرير > النهائي"') == 1
+
+    planner = ['window rename_file "Desktop/التقرير > النهائي"\n'] * 2 + ['done "ok"\n']
+    play(monkeypatch, script, planner=planner)
+
+
+# ------------------------------------------ closed by name, never by hand
+
+
+@pytest.mark.parametrize("hand", ["press alt+f4", "press #1"])
+def test_a_window_is_never_closed_by_a_cross_or_a_key(monkeypatch, hand):
+    async def script(pc):
+        ready(pc, button("Close", 5))
+        ran = await pc.ask("شوف النوافذ المفتوحة وأغلق نافذة طقس الرياض", wait=20)
+        assert ran == ['window close "طقس الرياض - Google Chrome"']
+
+    planner = [hand + "\n", 'window close "طقس الرياض - Google Chrome"\n', 'done "ok"\n']
+    built = play(monkeypatch, script, planner=planner)
+    assert "another window" in str(built[1])
+
+
+def test_the_cross_of_something_inside_a_window_is_pressed(monkeypatch):
+    async def script(pc):
+        ready(pc, button("Close", 5))
+        assert await pc.ask("شوف الصفحة وأغلق الإعلان اللي طالع", wait=20) == ["press #1"]
+
+    play(monkeypatch, script, planner=["press #1\n", 'done "ok"\n'])
+
+
+def test_the_model_closes_a_folder_without_a_question_and_a_program_with_one(monkeypatch):
+    async def script(pc):
+        ready(pc)
+        pc.open = [
+            {"app": "File Explorer", "title": "ملاحظات", "minimized": False},
+            {"app": "Notepad", "title": "عقد", "minimized": False},
+        ]
+        await pc.ask("رتب لي سطح المكتب من النوافذ الزايدة", wait=20)
+        assert pc.lines[:2] == ['window close "ملاحظات"', 'window close "عقد"']
+        assert len(pc.confirms) == 1 and "عقد" in pc.confirms[0]["question"]
+
+    play(monkeypatch, script, planner=['window close "ملاحظات"\n', 'window close "عقد"\n', 'done "ok"\n'])
+
+
+def test_file_explorer_that_opened_is_proof(monkeypatch):
+    from windolive.brain.loop import SEEN, UNSEEN, proof
+    from windolive.server.dispatch import ExecResult
+
+    cmd = parse_line("press win+e")
+    assert proof(cmd, ExecResult(cmd, window_came=True)) == SEEN
+    assert proof(cmd, ExecResult(cmd)) == UNSEEN
+
+
+# ------------------------------------- the latest file, and the screenshot
+
+SHOT = "Pictures/Screenshots/Screenshot (12).png"
+LOOKS = 'window latest_file "Files/screenshot"'
+
+
+def at(*when):
+    return datetime(*when).timestamp()
+
+
+@pytest.mark.parametrize(
+    ("said", "lines"),
+    [
+        ("افتح آخر صورة", ['window latest_file "Files/image"', 'open "<latest>"']),
+        ("حدد آخر لقطة", [LOOKS, 'window select_file "<latest>"']),
+        ("حدد الصورة الأخيرة", ['window latest_file "Files/image"', 'window select_file "<latest>"']),
+        ("افتح آخر ملف نزلته", ['window latest_file "Downloads/file"', 'open "<latest>"']),
+        ("افتح آخر ملف pdf في التنزيلات", ['window latest_file "Downloads/pdf"', 'open "<latest>"']),
+        ("انقل آخر لقطة إلى سطح المكتب", [LOOKS, 'window move_files "<latest> > Desktop"']),
+        (
+            "انسخ آخر صورة من التنزيلات إلى مجلد الرحلة",
+            ['window latest_file "Downloads/image"', 'window copy_files "<latest> > Files/الرحلة"'],
+        ),
+        ("وش آخر صورة وتاريخها؟", ['window latest_file "Files/image"']),
+        ("what is the latest screenshot?", [LOOKS]),
+        (
+            "خذ لقطة شاشة واحفظها على سطح المكتب",
+            ["press cmd+printscreen", LOOKS, 'window move_files "<latest> > Desktop"'],
+        ),
+        ("خذ لقطة شاشة", ["press cmd+printscreen"]),
+        ("افتح آخر تسجيل", ['open "last recording"']),
+        ("افتح مجلد Screenshots", ['open "Screenshots"']),
+        ("افتح مجلد الصور داخل ون درايف", ['open "OneDrive/Pictures"']),
+    ],
+)
+def test_the_latest_file_is_windows_to_say(said, lines):
+    plan, _ = fast.plan(said, platform="windows")
+    assert plan is not None and list(plan.lines) == lines
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "افتح آخر 3 صور",
+        "افتح آخر صورة للرحلة",
+        "افتح آخر موقع",
+        "وش آخر الأخبار؟",
+        "لا تفتح آخر صورة",
+        "كيف أحدد آخر صورة؟",
+    ],
+)
+def test_what_is_not_the_latest_file(said):
+    plan, _ = fast.plan(said, platform="windows")
+    assert plan is None or not any("latest_file" in x for x in plan.lines)
+
+
+def test_the_latest_screenshot_is_selected_and_named(monkeypatch):
+    async def script(pc):
+        now = datetime.now().replace(hour=9, minute=15)
+        pc.found[LOOKS] = (SHOT, now.timestamp())
+        assert await pc.ask("حدد آخر لقطة") == [LOOKS, f'window select_file "{SHOT}"']
+        assert "آخر لقطة: Screenshot (12)، اليوم 9:15 صباحاً." in pc.said
+        assert pc.confirms == [] and pc.problems == []
+
+    play(monkeypatch, script)
+
+
+def test_asking_for_it_opens_nothing(monkeypatch):
+    async def script(pc):
+        pc.found[LOOKS] = (SHOT, at(2025, 3, 8, 21, 5))
+        assert await pc.ask("وش آخر لقطة ومتى؟") == [LOOKS]
+        assert "آخر لقطة: Screenshot (12)، 8 مارس 2025، 9:05 مساءً." in pc.said
+
+    play(monkeypatch, script)
+
+
+def test_a_delete_of_the_latest_asks_by_its_real_name(monkeypatch):
+    async def script(pc):
+        pc.found[LOOKS] = (SHOT, at(2026, 12, 25, 9, 15))
+        assert await pc.ask("احذف آخر لقطة") == [LOOKS, f'window delete_files "{SHOT}"']
+        assert len(pc.confirms) == 1 and "Screenshot (12)" in str(pc.confirms[0])
+
+    play(monkeypatch, script)
+
+
+def test_no_file_of_that_kind_is_said_and_nothing_else_runs(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("افتح آخر لقطة") == [LOOKS]
+        assert "ما فيه ملف من هذا النوع" in " ".join(pc.said + pc.problems)
+
+    play(monkeypatch, script, errors={LOOKS: "files_no_latest: no image in Screenshots"})
+
+
+def test_a_client_that_does_not_name_the_file_gets_no_second_line(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("افتح آخر لقطة") == [LOOKS]
+
+    play(monkeypatch, script)
+
+
+def test_a_screenshot_goes_where_the_user_said(monkeypatch):
+    async def script(pc):
+        pc.found[LOOKS] = (SHOT, at(2026, 12, 25, 9, 15))
+        ran = await pc.ask("خذ لقطة واحفظها على سطح المكتب")
+        assert ran == ["press cmd+printscreen", LOOKS, f'window move_files "{SHOT} > Desktop"']
+        assert pc.problems == []
+
+    play(monkeypatch, script)
+
+
+def test_a_screenshot_that_windows_did_not_save_is_no_done(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("خذ لقطة واحفظها على سطح المكتب") == ["press cmd+printscreen"]
+        assert "ما انحفظت" in " ".join(pc.said + pc.problems)
+
+    play(monkeypatch, script, errors={"press cmd+printscreen": "shot_none: Windows saved no new picture"})
+
+
+def test_onedrive_that_is_not_set_up_is_said(monkeypatch):
+    async def script(pc):
+        await pc.ask("افتح ون درايف")
+        assert "ون درايف مو مفعّل" in " ".join(pc.said + pc.problems)
+
+    play(monkeypatch, script, errors={'open "OneDrive"': "onedrive_off: no OneDrive account is set up"})
+
+
+def test_the_model_does_not_pick_the_latest_by_eye(monkeypatch):
+    async def script(pc):
+        pc.found[LOOKS] = (SHOT, at(2026, 12, 25, 9, 15))
+        ran = await pc.ask("افتح آخر لقطة وقل لي وش مكتوب فيها", wait=20)
+        assert ran == [LOOKS, f'open "{SHOT}"']
+
+    planner = ['open "Pictures/Screenshots/Screenshot (21).png"\n', LOOKS + "\n", f'open "{SHOT}"\n', 'done "ok"\n']
+    built = play(monkeypatch, script, planner=planner)
+    assert "not yours to read off the screen" in str(built[1]) and SHOT in str(built[2])
+
+
+def test_looking_a_file_up_is_not_the_job():
+    job = Job()
+    job.add(parse_line(LOOKS), OK, proof="seen")
+    assert not job.acted() and not job.shown_done()
+
+
+def test_a_name_from_the_client_cannot_hold_a_second_line():
+    assert found_file({"found": {"name": 'Desktop/a"\nopen "x', "at": 1.0}}) is None
+    assert found_file({"found": {"name": "a.png", "at": 1.0}}) is None
+    assert found_file({"found": {"name": "Desktop/a.png", "at": None}}) is None
+    assert found_file({"found": {"name": "Desktop/a.png", "at": 1}}) == ("Desktop/a.png", 1.0)
+
+
+@pytest.mark.parametrize(
+    ("when", "ar", "en"),
+    [
+        ((2026, 12, 25, 13, 2, 56), "1:02 ظهراً", "1:02 PM"),
+        ((2026, 12, 25, 0, 5), "12:05 صباحاً", "12:05 AM"),
+        ((2026, 12, 25, 16, 0), "4:00 عصراً", "4:00 PM"),
+        ((2026, 12, 24, 21, 15), "أمس 9:15 مساءً", "yesterday 9:15 PM"),
+        ((2026, 12, 22, 9, 0), "الثلاثاء 22 ديسمبر، 9:00 صباحاً", "Tuesday 22 December, 9:00 AM"),
+        ((2025, 12, 29, 12, 0), "29 ديسمبر 2025، 12:00 ظهراً", "29 December 2025, 12:00 PM"),
+    ],
+)
+def test_a_time_is_written_as_it_is_said(when, ar, en):
+    now = datetime(2026, 12, 25, 18, 0)
+    assert spoken_time(datetime(*when), True, now) == ar
+    assert spoken_time(datetime(*when), False, now) == en
+
+
+# ------------------------------------------------ saved under a name
+
+
+def test_a_folder_of_the_same_name_asks_for_another_name(monkeypatch):
+    line = 'window save_as "Desktop/تجربة"'
+
+    async def script(pc):
+        assert await pc.ask("احفظ المستند على سطح المكتب باسم تجربة") == [line]
+        assert "فيه مجلد بنفس الاسم" in " ".join(pc.said)
+        assert pc.s.question_hint() is not None
+
+    play(monkeypatch, script, errors={line: "save_folder: a folder with that name is there"})
+
+
+def test_a_document_that_was_not_saved_is_said_to_be_open(monkeypatch):
+    line = 'window save_as "Desktop/تجربة"'
+
+    async def script(pc):
+        await pc.ask("احفظ المستند على سطح المكتب باسم تجربة")
+        assert "ما انحفظ" in " ".join(pc.said + pc.problems)
+
+    play(monkeypatch, script, errors={line: "save_not: the window did not save it"})

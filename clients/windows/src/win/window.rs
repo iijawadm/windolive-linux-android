@@ -267,6 +267,10 @@ pub fn act(h: HWND, action: WindowAction) -> Result<&'static str, String> {
             | WindowAction::Unmute
             | WindowAction::MoveFiles
             | WindowAction::CopyFiles
+            | WindowAction::RenameFile
+            | WindowAction::LatestFile
+            | WindowAction::SelectFile
+            | WindowAction::RenameBack
             | WindowAction::DeleteFiles
             | WindowAction::EmptyBin
             | WindowAction::RecordStart
@@ -376,7 +380,16 @@ pub fn run(action: WindowAction, name: &str) -> Result<&'static str, String> {
         windows.retain(|(h, _)| !winlist::SWITCHER_CLASSES.contains(&probe::class_name(probe::hwnd(*h)).as_str()));
     }
     let known: Vec<OpenWindow> = windows.iter().map(|(_, w)| w.clone()).collect();
-    let i = launch::find_window(name, action, &known)?;
+    let i = if action.sorts() && name.contains('/') {
+        // "Pictures/Screenshots": the window that shows that very folder.
+        let dir = super::files::dir(&launch::place(name)?)?;
+        windows
+            .iter()
+            .position(|(h, w)| w.folder && super::shell::shows(*h, &dir))
+            .ok_or_else(|| format!("window_not_found: no open window shows {name:?}"))?
+    } else {
+        launch::find_window(name, action, &known)?
+    };
     if !matches!(action, WindowAction::Minimize | WindowAction::Close) && !launch::may_front(&known[i]) {
         return Err("denied: Windolive does not bring shells and script hosts to the front".into());
     }

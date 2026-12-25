@@ -6,6 +6,7 @@ import os
 import re
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from urllib.parse import unquote
 from contextlib import suppress
 
@@ -14,7 +15,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import DIFFERS, SAVES, SEEN, STOPPED_BEFORE_SEND, UNSEEN, Brain
 from ..brain.prompt import SWITCH_KEYS
-from ..clock import ActionTiming
+from ..clock import ActionTiming, spoken_time
 from ..commands import (
     FILE_ACTIONS,
     COORD_VERBS,
@@ -37,7 +38,7 @@ from ..fast import ask_what, buttons, choices, figures, files, lacks_object, lev
 from ..fast.catalog import menu as fixed_commands
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
-from ..fast.plan import ASK, closes_as_said, finishes, jobs, longer_name, named_browser, parts
+from ..fast.plan import ASK, closes_a_window, closes_as_said, finishes, jobs, longer_name, named_browser, parts
 from ..fast.speak import REPEATED
 from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
@@ -534,6 +535,8 @@ class WireSink(Executor):
             log(f"typed text ({len(cmd.args['text'])} characters) read back: {result.typed}")
         if cmd.verb == "press" and isinstance(observed, dict) and observed.get("via") == "explorer-open":
             result.window_came = True
+        if cmd.verb == "window" and cmd.args.get("action") == "latest_file":
+            result.found = found_file(reply.get("device"))
         if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
             result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -541,6 +544,15 @@ class WireSink(Executor):
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
         return result
+
+
+def found_file(device) -> tuple[str, float] | None:
+    """The file a client says it found (protocol: Device.found)."""
+    found = device.get("found") if isinstance(device, dict) else None
+    name, at = (found.get("name"), found.get("at")) if isinstance(found, dict) else (None, None)
+    if not isinstance(name, str) or not name.isprintable() or '"' in name or "/" not in name:
+        return None
+    return (name, float(at)) if isinstance(at, (int, float)) and math.isfinite(at) else None
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -600,11 +612,19 @@ RECOVERY_HINTS |= {
     "tell the user with say.",
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
+    "files_no_latest": "Windows looked, and there is no file of that kind there. Tell the user so with say.",
+    "onedrive_off": "no OneDrive account is set up on this computer. Tell the user so with say, and do not open "
+    "OneDrive's sign-in window.",
+    "shot_none": "the keys were pressed and Windows saved no new picture. Tell the user that the screenshot was NOT "
+    "saved. Do not press them again.",
     "files_missing": "nothing in that folder has that name, and nothing was moved. Look at the folder for its exact "
     "name, or ask the user. Never move another one.",
     "files_kept": "that is one of the user's own main folders (Desktop, Documents...), which is never deleted. "
     "Tell the user so.",
     "files_choose": "several things there have that name. Write the line again with the whole name and its ending.",
+    "files_taken": "something there has that new name already, and nothing was renamed or replaced. Tell the user with "
+    "say, and ask for another name.",
+    "files_named": "it has that name already, so nothing was renamed. Tell the user so.",
     "files_none": "no file is selected in the folder in front. If an earlier request already moved it, open the "
     "folder it went to and look there. Press the file once (press #N) so it is selected, then "
     "write the same line again.",
@@ -630,6 +650,10 @@ RECOVERY_HINTS |= {
     "through the program's own menu, one step at a time, looking after each.",
     "save_exists": "a file with that name is there already and was not replaced. Tell the user with say, and ask for "
     "another name.",
+    "save_folder": "a folder there has that very name, and nothing was saved. Ask the user with say what the file "
+    "shall be called, and write nothing else.",
+    "save_not": "the document is still open and was NOT saved; the Save as window was closed again. Tell the user "
+    "exactly that with say. Never say it was saved.",
     "save_unseen": "the program did not open its Save as window. Look at the screen for what is in the way.",
     "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
     "user answers that. Never say it was saved.",
@@ -644,14 +668,15 @@ RECOVERY_HINTS |= {
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
-    "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
+    "files_no_latest", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
+    "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_folder", "save_not", "save_unseen", "save_asks", "field_no_text",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 # Words that ask for the same text more than once.
 TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
+CLOSE_NAMES = re.compile(r"\s*(?:close|[إا]غلاق|[أا]غلق|×|✕)(?:\s|$)", re.IGNORECASE)
 CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
 SWITCH_ROLES = frozenset({"button", "checkbox", "menuitem"})
 NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
@@ -1003,6 +1028,13 @@ class SessionBrain(Brain):
             self.job.just_ran = self._once(cmd)
             if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
                 s.last_picture = (s.clock.now(),)
+            if (found := self.last_result[1].found) is not None:
+                self.job.found = found
+                when = spoken_time(datetime.fromtimestamp(found[1]), False)
+                self.feedback.append(
+                    f'Windows looked: the newest one is "{found[0]}", from {when}. That is the file the user means. '
+                    "Write that exact name in the next line, and look for no other."
+                )
             self._recoveries = 0
             if self.job.owed is not None and self._makes_up_for(cmd, self.job.owed[0]):
                 self.job.owed = None
@@ -1018,7 +1050,11 @@ class SessionBrain(Brain):
         """The action of a line whose result is what a task is about: when it
         fails, nothing else on the screen shows that."""
         action = cmd.args.get("action") if cmd.verb == "window" else ""
-        return action if action in (*FILE_ACTIONS, "delete_files", "save_as", "record_start", "record_stop") else ""
+        return (
+            action
+            if action in (*FILE_ACTIONS, "rename_file", "delete_files", "save_as", "record_start", "record_stop")
+            else ""
+        )
 
     def _makes_up_for(self, cmd, action) -> bool:
         """May this line, which worked, have done what the refused one did not?"""
@@ -1178,7 +1214,7 @@ class SessionBrain(Brain):
         if cmd.verb != "window":
             return None
         action, text = cmd.args.get("action"), str(cmd.args.get("text") or "")
-        named_files = action == "delete_files" or action in FILE_ACTIONS and " > " in text
+        named_files = action in ("delete_files", "rename_file") or action in FILE_ACTIONS and " > " in text
         if (named_files or action == "empty_bin") and any(
             s.state == OK and s.cmd.raw == cmd.raw for s in self.job.steps
         ):
@@ -1186,7 +1222,7 @@ class SessionBrain(Brain):
                 "Windows did exactly this already in this request, and checked it. It is not done twice: go on with "
                 "what is left of the request, or write done if nothing is left"
             )
-        if action == "delete_files":
+        if action == "delete_files" and not (self.job.found and text == self.job.found[0]):
             name = re.sub(r"\.\w{1,5}$", "", text.rpartition("/")[2].strip())
             heard = " ".join((self.task, *self.answers))
             said = {stem(w) for w in (*split(heard).folded, *clean(heard).folded)}
@@ -1197,6 +1233,19 @@ class SessionBrain(Brain):
                     "it, and write nothing else"
                 )
         return None
+
+    @staticmethod
+    def _picks_a_file(cmd) -> bool:
+        """A line that works on one file: by its name, or by a double click."""
+        text = str(cmd.args.get("text") or "")
+        if cmd.verb == "open":
+            return "/" in text and "://" not in text and " new folder " not in text
+        action = cmd.args.get("action") if cmd.verb == "window" else ""
+        return (
+            cmd.verb == "double"
+            or action in ("select_file", "delete_files", "rename_file")
+            or (action in FILE_ACTIONS and " > " in text)
+        )
 
     def _text_is_missing(self) -> bool:
         """ "اكتب في المفكرة", and no words to write: 0.9.18 wrote a greeting
@@ -1241,6 +1290,22 @@ class SessionBrain(Brain):
         if not said or named.inside(where, said):
             return None
         return f'the user said where it goes: "{said[-1]}". Write that folder in the line, not "{where}"'
+
+    def _closes_by_hand(self, cmd) -> str | None:
+        """0.9.18: "close the window about X" was a press on a cross, which
+        closed another window. Windows closes the one that is named, and looks
+        that this one is gone."""
+        if cmd.verb == "press":
+            by_hand = set(cmd.args["keys"]) == {"option", "f4"}
+        else:
+            el = command_element(cmd) if cmd.verb == "el_press" else None
+            by_hand = bool(el) and any(CLOSE_NAMES.match(n) for n in element_names(el))
+        if not by_hand or not closes_a_window(self.task):
+            return None
+        return (
+            'a cross or a key closes whatever is there, which may be another window. Write window close "NAME" with '
+            "that window's title as the list of open windows names it"
+        )
 
     def _opens_by_name(self, cmd) -> str | None:
         """A named file is opened by its name, which Windows finds, before
@@ -1299,7 +1364,7 @@ class SessionBrain(Brain):
             if is_arabic(self.task) and not is_arabic(text) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4:
                 self._told_language = True
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
-        if (why := self._other_numbers(cmd) or self._opens_by_name(cmd)) is not None:
+        if (why := self._other_numbers(cmd) or self._opens_by_name(cmd) or self._closes_by_hand(cmd)) is not None:
             return why
         if (
             cmd.verb == "el_press"
@@ -1417,6 +1482,12 @@ class SessionBrain(Brain):
                 if not named.same_folder(to, line.rpartition(" > ")[2]):
                     # Moved to where it was already, and called done (0.9.9).
                     return f'the user said where it goes: "{to}". Write that folder in the line'
+        if self.job.found is None and named.about_latest(clean(self.task)) and self._picks_a_file(cmd):
+            return (
+                "which file is the newest is Windows' to say, not yours to read off the screen. Write window "
+                'latest_file "FOLDER/KIND" first ("Files/screenshot", "Downloads/pdf", "Pictures/image"; kinds: file, '
+                "image, screenshot, video, audio, document, pdf, word, excel): its answer is the exact name to use"
+            )
         if cmd.verb == "drag" and files.moves_files(words) and not {"اسحب", "drag"} & set(words):
             return (
                 "a drag drops a file wherever it lands. Select the file with one press, then write window move_files "

@@ -60,19 +60,6 @@ def at(monkeypatch):
     return fix
 
 
-def test_a_time_as_it_is_said(at):
-    at(2026, 12, 25, 20, 0)
-    say = lambda *w: clock.spoken_time(datetime(*w), True)  # noqa: E731
-    assert say(2026, 12, 25, 13, 2, 56) == "1:02 ظهراً"
-    assert say(2026, 12, 25, 3, 58) == "3:58 صباحاً"
-    assert say(2026, 12, 25, 0, 5) == "12:05 صباحاً"
-    assert say(2026, 12, 25, 12, 0) == "12:00 ظهراً"
-    assert say(2026, 12, 24, 16, 30) == "أمس 4:30 عصراً"
-    assert say(2026, 12, 20, 22, 0) == "الأحد 20 ديسمبر 10:00 مساءً"
-    assert say(2025, 12, 29, 9, 5) == "الاثنين 29 ديسمبر 2025 9:05 صباحاً"
-    assert clock.spoken_time(datetime(2026, 12, 24, 13, 2), False) == "yesterday at 1:02 PM"
-
-
 def test_now_as_it_is_said(at):
     at(2026, 12, 25, 3, 58)
     assert clock.spoken_now(True) == "الساعة 3:58 صباحاً."

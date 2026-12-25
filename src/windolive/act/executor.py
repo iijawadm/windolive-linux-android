@@ -50,6 +50,9 @@ class ExecResult:
     copied: bool | None = None
     # A key that opens a window, and the client saw that window come.
     window_came: bool = False
+    # `window latest_file`: the file's name, as the lines write it, and its
+    # own time (seconds since 1970).
+    found: tuple[str, float] | None = None
 
 
 class Executor:

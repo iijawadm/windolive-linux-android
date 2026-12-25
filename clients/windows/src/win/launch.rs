@@ -15,8 +15,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Videos, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
-    SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+    FOLDERID_Pictures, FOLDERID_Screenshots, FOLDERID_Videos, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -405,6 +405,20 @@ pub fn make_folder(place: &Path, name: &str) -> Result<&'static str, String> {
 
 pub(super) fn known_folder(f: KnownFolder) -> Result<HSTRING, String> {
     let id = match f {
+        KnownFolder::OneDrive => {
+            // Windows names a folder for it whether anyone signed in or not;
+            // the account itself tells.
+            return ["Personal", "Business1"]
+                .iter()
+                .filter_map(|a| {
+                    let key = format!(r"Software\Microsoft\OneDrive\Accounts\{a}");
+                    reg_text(HKEY_CURRENT_USER, &key, "UserFolder")
+                })
+                .find(|p| Path::new(p).is_dir())
+                .map(HSTRING::from)
+                .ok_or("onedrive_off: no OneDrive account is set up on this computer".into());
+        }
+        KnownFolder::Screenshots => &FOLDERID_Screenshots,
         KnownFolder::Downloads => &FOLDERID_Downloads,
         KnownFolder::Documents => &FOLDERID_Documents,
         KnownFolder::Desktop => &FOLDERID_Desktop,
@@ -414,7 +428,10 @@ pub(super) fn known_folder(f: KnownFolder) -> Result<HSTRING, String> {
     };
     // SAFETY: the returned string is copied, then freed by the PWSTR's owner below.
     unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| format!("open: folder: {e}"))?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| match f {
+            KnownFolder::Screenshots => "files_folder: Windows has no folder of screenshots yet".to_string(),
+            _ => format!("open: folder: {e}"),
+        })?;
         let s = p.to_hstring();
         CoTaskMemFree(Some(p.0 as _));
         Ok(s)

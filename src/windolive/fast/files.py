@@ -44,6 +44,8 @@ _PLACES = {
     "Pictures": "مجلد الصور|pictures folder",
     "Music": "مجلد الموسيقى|music folder",
     "Videos": "مجلد الفيديو|مجلد الفيديوهات|videos folder",
+    "Screenshots": "مجلد لقطات الشاشه|لقطات الشاشه|مجلد اللقطات|سكرين شوتس|screenshots|screenshots folder",
+    "OneDrive": "ون درايف|الون درايف|وان درايف|onedrive|one drive",
 }
 _PLACE = {tuple(fold(w) for w in said.split()): name for name, all_ in _PLACES.items() for said in all_.split("|")}
 
@@ -112,7 +114,9 @@ _GONE_SAYS = _f("لقيته لقيتها لقيت اشوفه اشوفها شاي
 def where_is_it(f: list[str], last_lines) -> bool:
     """ "وينه؟", "مش موجود", "ما لقيته" right after files were moved."""
     if not any(
-        str(x).startswith(("window move_files", "window copy_files", "window show_moved", "window record_stop"))
+        str(x).startswith(
+            ("window move_files", "window copy_files", "window rename_file", "window show_moved", "window record_stop")
+        )
         for x in last_lines
     ):
         return False

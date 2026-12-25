@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use super::{probe, window};
+use super::{probe, shell, window};
 use crate::launch;
 
 const OPENS: Duration = Duration::from_secs(6);
@@ -41,8 +41,8 @@ fn process(h: HWND) -> u32 {
     pid
 }
 
-/// The visible control `id` of class `kind` inside `dialog`.
-fn control(dialog: HWND, id: i32, kind: &str) -> Option<HWND> {
+/// Everything inside `parent`.
+fn children(parent: HWND) -> Vec<HWND> {
     unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
         // SAFETY: `all` is the vector below, alive during the call.
         unsafe { (*(all.0 as *mut Vec<HWND>)).push(h) };
@@ -51,9 +51,59 @@ fn control(dialog: HWND, id: i32, kind: &str) -> Option<HWND> {
     let mut all: Vec<HWND> = Vec::new();
     // SAFETY: the callback only runs during this call.
     unsafe {
-        let _ = EnumChildWindows(Some(dialog), Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
-        all.into_iter()
-            .find(|h| GetDlgCtrlID(*h) == id && class(*h) == kind && IsWindowVisible(*h).as_bool())
+        let _ = EnumChildWindows(Some(parent), Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
+    }
+    all
+}
+
+fn shown(h: HWND) -> bool {
+    // SAFETY: a plain read; a stale handle is not visible.
+    unsafe { IsWindowVisible(h) }.as_bool()
+}
+
+/// The visible control `id` of class `kind` inside `dialog`.
+fn control(dialog: HWND, id: i32, kind: &str) -> Option<HWND> {
+    children(dialog)
+        .into_iter()
+        // SAFETY: a plain read of a window listed a moment ago.
+        .find(|h| unsafe { GetDlgCtrlID(*h) } == id && class(*h) == kind && shown(*h))
+}
+
+/// The text of a control of another program, on one line.
+fn text_of(h: HWND) -> String {
+    let mut text = [0u16; 300];
+    let mut n = 0usize;
+    // SAFETY: Windows copies the text between the programs; the buffer
+    // outlives the call, which gives up on a program that hangs.
+    unsafe {
+        SendMessageTimeoutW(
+            h,
+            WM_GETTEXT,
+            WPARAM(text.len()),
+            LPARAM(text.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&mut n),
+        );
+    }
+    let line = String::from_utf16_lossy(text.get(..n).unwrap_or_default());
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The ending of the kind of file that is chosen in the Save as window.
+fn ending(dialog: HWND) -> Option<String> {
+    children(dialog)
+        .into_iter()
+        .filter(|h| class(*h) == "ComboBox" && shown(*h))
+        .find_map(|h| launch::ending_of(&text_of(h)))
+}
+
+/// Close the Save as window as its Cancel does: nothing is saved, and the
+/// document stays open.
+fn cancel(dialog: HWND) {
+    if let Some(cancel) = control(dialog, CANCEL, "Button") {
+        // SAFETY: a click message for the button found a moment ago.
+        let _ = unsafe { PostMessageW(Some(cancel), BM_CLICK, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -109,48 +159,25 @@ fn fill(field: HWND, text: &str) -> bool {
     back == units
 }
 
-/// What a small window of the program says, when one is in front after the
-/// save ("the path does not exist", "replace the file?"): the words of its
-/// labels, so the person hears the reason and not a guess. "" when there is
-/// none. (0.9.13 on a laptop: "saved" was said three times over such a
-/// window.)
-fn says(pid: u32) -> String {
-    unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
-        // SAFETY: `all` is the vector below, alive during the call.
-        unsafe { (*(all.0 as *mut Vec<HWND>)).push(h) };
-        true.into()
-    }
+/// The small window with a question or a reason that the program shows over
+/// its Save as window (`dialog`) or its document after the save.
+fn question(pid: u32, dialog: HWND) -> Option<HWND> {
     let front = probe::hwnd(window::front());
-    if process(front) != pid || class(front) != "#32770" || control(front, NAME, "Edit").is_some() {
-        return String::new();
-    }
-    let mut all: Vec<HWND> = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    // SAFETY: the callback only runs during this call; the buffer outlives
-    // each message, which gives up on a program that hangs.
-    unsafe {
-        let _ = EnumChildWindows(Some(front), Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
-        for h in all {
-            if class(h) != "Static" || !IsWindowVisible(h).as_bool() {
-                continue;
-            }
-            let mut text = [0u16; 300];
-            let mut n = 0usize;
-            SendMessageTimeoutW(
-                h,
-                WM_GETTEXT,
-                WPARAM(text.len()),
-                LPARAM(text.as_mut_ptr() as isize),
-                SMTO_ABORTIFHUNG,
-                500,
-                Some(&mut n),
-            );
-            let line = String::from_utf16_lossy(text.get(..n).unwrap_or_default());
-            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !line.is_empty() {
-                words.push(line);
-            }
-        }
+    (front != dialog && process(front) == pid && class(front) == "#32770" && control(front, NAME, "Edit").is_none())
+        .then_some(front)
+}
+
+/// What that window says ("the path does not exist", "replace the file?"):
+/// its own words, so the person hears the reason and not a guess. (0.9.13 on
+/// a laptop: "saved" was said three times over such a window.) The newer
+/// kind has no labels of its own, and is read as a screen reader does.
+fn says(asks: HWND) -> String {
+    let labels = children(asks)
+        .into_iter()
+        .filter(|h| class(*h) == "Static" && shown(*h));
+    let mut words: Vec<String> = labels.map(text_of).filter(|t| !t.is_empty()).collect();
+    if words.is_empty() {
+        words = shell::texts(asks);
     }
     words.join(" ").chars().take(200).collect()
 }
@@ -258,16 +285,18 @@ pub fn save_as(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let path = dir.join(name);
     // The dialog fills in a name of its own just after it opens.
     std::thread::sleep(Duration::from_millis(250));
     let button = control(dialog, SAVE, "Button").ok_or("save_unseen: the Save as window has no Save button")?;
+    let path = dir.join(launch::with_ending(name, ending(dialog).as_deref()));
+    if path.is_dir() {
+        // Windows would open that folder and save nothing.
+        cancel(dialog);
+        return Err("save_folder: a folder with that name is there".into());
+    }
     if !fill(field, &path.to_string_lossy()) {
-        // Nothing is left half done: the window is closed as Cancel does.
-        if let Some(cancel) = control(dialog, CANCEL, "Button") {
-            // SAFETY: a click message for the button found a moment ago.
-            let _ = unsafe { PostMessageW(Some(cancel), BM_CLICK, WPARAM(0), LPARAM(0)) };
-        }
+        // Nothing is left half done.
+        cancel(dialog);
         return Err("save_unseen: the name could not be written into the Save as window".into());
     }
     // SAFETY: a click message for the button found a moment ago.
@@ -276,11 +305,20 @@ pub fn save_as(
     if window::seen(|| there(&dir, name), WRITES) {
         Ok("save-as")
     } else {
-        let said = says(pid);
-        if said.is_empty() {
-            Err("save_asks: the file is not there yet; the program may be asking something".into())
-        } else {
-            Err(format!("save_asks: the file is not there; the program says: {said}"))
+        if let Some(asks) = question(pid, dialog) {
+            // The person's to answer: it stays as it is.
+            let said = says(asks);
+            return Err(if said.is_empty() {
+                "save_asks: the file is not there yet; the program may be asking something".into()
+            } else {
+                format!("save_asks: the file is not there; the program says: {said}")
+            });
         }
+        if shown(dialog) {
+            // The window this step opened is not left behind.
+            cancel(dialog);
+            return Err("save_not: the Save as window did not save it and was closed; the document is open".into());
+        }
+        Err("save_asks: the file is not there yet; the program may be asking something".into())
     }
 }

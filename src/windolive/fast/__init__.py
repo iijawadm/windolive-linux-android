@@ -86,8 +86,10 @@ def _web_search_here(app: str | None) -> bool:
     return not name or name in _SHELL or _is_browser(app)
 
 
+LATEST = named.LATEST
+
 __all__ = [
-    "ASK", "Match", "NO_NUMBERS", "NUMBERS", "PART", "RUN", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "link", "mine", "own", "match", "named", "nearest", "numbers", "plan",
+    "ASK", "LATEST", "Match", "NO_NUMBERS", "NUMBERS", "PART", "RUN", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "link", "mine", "own", "match", "named", "nearest", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 

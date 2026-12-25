@@ -136,6 +136,10 @@ fn client_payloads_fit_the_spec() {
             device: Some(Device {
                 recording: Some(true),
                 writing: Some(false),
+                found: Some(Found {
+                    name: "Desktop/a.png".into(),
+                    at: 1.5,
+                }),
             }),
         },
     );

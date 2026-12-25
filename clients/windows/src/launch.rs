@@ -35,6 +35,11 @@ pub enum KnownFolder {
     Pictures,
     Music,
     Videos,
+    /// Where Windows keeps its own screenshots: inside Pictures, or wherever
+    /// the user moved it.
+    Screenshots,
+    /// The user's OneDrive, when an account is set up on this PC.
+    OneDrive,
 }
 
 /// Built-in apps reachable by name even without a shortcut (Windows 11's
@@ -287,7 +292,7 @@ fn link(target: &str) -> Option<Result<Launch, String>> {
 
 /// The user's folders: how they are asked for, and what File Explorer calls
 /// them in English and Arabic Windows.
-const FOLDERS: [(KnownFolder, &[&str]); 6] = [
+const FOLDERS: [(KnownFolder, &[&str]); 8] = [
     (
         KnownFolder::Downloads,
         &["downloads", "download", "التنزيلات", "التحميلات"],
@@ -297,6 +302,8 @@ const FOLDERS: [(KnownFolder, &[&str]); 6] = [
     (KnownFolder::Pictures, &["pictures", "photos folder", "مجلد الصور"]),
     (KnownFolder::Music, &["music", "الموسيقي"]),
     (KnownFolder::Videos, &["videos", "الفيديوهات", "مقاطع الفيديو"]),
+    (KnownFolder::Screenshots, &["screenshots", "لقطات الشاشه"]),
+    (KnownFolder::OneDrive, &["onedrive", "one drive", "ون درايف"]),
 ];
 
 /// `Downloads search CV`: the folder (None: all the user's files) and the
@@ -329,6 +336,62 @@ impl From<KnownFolder> for Place {
             inside: Vec::new(),
         }
     }
+}
+
+/// `Downloads/pdf`, `Files/image`: which latest file is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    /// None: in all of the user's folders.
+    pub at: Option<Place>,
+    pub kind: &'static str,
+}
+
+/// The kinds of file a person asks the latest of, by their endings. `file`
+/// is any.
+const LATEST_KINDS: [(&str, &[&str]); 8] = [
+    ("file", &[]),
+    (
+        "image",
+        &["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff"],
+    ),
+    ("video", &["mp4", "mov", "mkv", "avi", "webm", "wmv", "m4v"]),
+    ("audio", &["mp3", "wav", "m4a", "flac", "ogg", "wma", "aac"]),
+    (
+        "document",
+        &[
+            "doc", "docx", "odt", "rtf", "txt", "md", "pdf", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub",
+        ],
+    ),
+    ("pdf", &["pdf"]),
+    ("word", &["doc", "docx"]),
+    ("excel", &["xls", "xlsx", "csv"]),
+];
+
+pub fn latest(target: &str) -> Result<Latest, String> {
+    let (at, kind) = target.rsplit_once('/').unwrap_or(("Files", target));
+    let kind = normalize(kind);
+    let (kind, at) = match kind.as_str() {
+        // The one kind that a place tells, not an ending.
+        "screenshot" if normalize(at) == "files" => ("image", "Screenshots"),
+        "screenshot" => ("image", at),
+        k => (k, at),
+    };
+    let kind = LATEST_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .ok_or("files_place: the latest what? file, image, screenshot, video, audio, document, pdf, word or excel")?
+        .0;
+    let at = (normalize(at) != "files").then(|| place(at)).transpose()?;
+    Ok(Latest { at, kind })
+}
+
+/// Is a file named `name` of this kind? One that is still being downloaded,
+/// and what a program keeps beside an open document, is of none.
+pub fn of_kind(kind: &str, name: &str) -> bool {
+    let ending = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_lowercase());
+    let unfinished = ["crdownload", "part", "partial", "tmp", "download", "opdownload"].contains(&ending.as_str());
+    let kinds = LATEST_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, e)| *e);
+    !unfinished && !name.starts_with("~$") && kinds.is_some_and(|k| k.is_empty() || k.contains(&ending.as_str()))
 }
 
 /// The folder `target` names. The words may be apart by a space as well
@@ -405,7 +468,7 @@ pub fn new_folder(target: &str) -> Option<Result<(Place, &str), String>> {
 }
 
 /// Does Windows take a file or folder with this name?
-fn takes_name(name: &str) -> bool {
+pub fn takes_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
         || (stem.len() == 4
@@ -420,6 +483,29 @@ fn takes_name(name: &str) -> bool {
             .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c)))
 }
 
+/// What the file `old` is called once it is renamed to what was said: its
+/// ending stays, since it says which program opens it.
+pub fn new_name(old: &str, said: &str, folder: bool) -> Result<String, String> {
+    let said = said.trim();
+    let ending = old
+        .rsplit_once('.')
+        .map(|(stem, e)| if stem.is_empty() || folder { "" } else { e })
+        .unwrap_or("");
+    let has_it = said
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| e.eq_ignore_ascii_case(ending));
+    let name = if ending.is_empty() || has_it {
+        said.to_string()
+    } else {
+        format!("{said}.{ending}")
+    };
+    if takes_name(said) && takes_name(&name) {
+        Ok(name)
+    } else {
+        Err(format!("folder_name: Windows takes nothing named {said:?}"))
+    }
+}
+
 /// `Desktop/Report` of `window save_as`: where, and the file's name.
 pub fn save_name(target: &str) -> Result<(Place, &str), String> {
     let (at, name) = target.rsplit_once('/').ok_or("bad_command: a folder and a name")?;
@@ -429,6 +515,32 @@ pub fn save_name(target: &str) -> Result<(Place, &str), String> {
         Ok((at, name))
     } else {
         Err(format!("folder_name: Windows takes no file named {name:?}"))
+    }
+}
+
+/// The ending a Save as window gives a file, from the kind that is chosen in
+/// it: "Text Documents (*.txt)" is `txt`. None when it does not say one.
+pub fn ending_of(kind: &str) -> Option<String> {
+    let (_, after) = kind.rsplit_once("*.")?;
+    // Several, as in "(*.jpg;*.jpeg)": the first is the one it writes.
+    let first = kind.split_once("*.").map_or(after, |(_, rest)| rest);
+    let ending: String = first.chars().take_while(char::is_ascii_alphanumeric).collect();
+    (!ending.is_empty() && !first[ending.len()..].starts_with('*')).then(|| ending.to_ascii_lowercase())
+}
+
+/// The file's whole name in a Save as window: with its ending, so that a
+/// folder of the same name is never what is meant (Windows opened the folder
+/// and saved nothing, 0.9.18). An ending that was said stays.
+pub fn with_ending(name: &str, ending: Option<&str>) -> String {
+    let said = name.rsplit_once('.').is_some_and(|(stem, e)| {
+        !stem.is_empty()
+            && (2..=5).contains(&e.len())
+            && e.chars().all(|c| c.is_ascii_alphanumeric())
+            && e.chars().any(|c| c.is_ascii_alphabetic())
+    });
+    match ending {
+        Some(e) if !said => format!("{name}.{e}"),
+        _ => name.to_string(),
     }
 }
 
@@ -516,15 +628,26 @@ pub fn undoes(events: &[PlannedEvent], held: &[String]) -> bool {
 /// Is `events` the shortcut that opens File Explorer (Win+E), and nothing
 /// else? What it opens is looked for afterwards.
 pub fn opens_explorer(events: &[PlannedEvent], held: &[String]) -> bool {
+    held.is_empty() && matches!(pressed(events)[..], ["cmd" | "win", "e"])
+}
+
+/// Is it the shortcut with which Windows saves a picture of the screen
+/// (Win+PrintScreen)? The file is looked for afterwards.
+pub fn saves_screen(events: &[PlannedEvent], held: &[String]) -> bool {
+    held.is_empty() && matches!(pressed(events)[..], ["cmd" | "win", "printscreen"])
+}
+
+/// The keys `events` presses, in order; none when it is more than keys.
+fn pressed(events: &[PlannedEvent]) -> Vec<&str> {
     let mut down: Vec<&str> = Vec::new();
     for e in events {
         match e {
             PlannedEvent::KeyDown { key } => down.push(key),
             PlannedEvent::KeyUp { .. } => {}
-            _ => return false,
+            _ => return Vec::new(),
         }
     }
-    held.is_empty() && matches!(down[..], ["cmd" | "win", "e"])
+    down
 }
 
 /// File Explorer's own link for a search in `path`. Everything but letters
@@ -1044,8 +1167,14 @@ pub enum WindowAction {
     /// The selected files, to one of the user's folders.
     MoveFiles,
     CopyFiles,
+    RenameFile,
+    RenameBack,
     /// One file or folder, by its name, to the Recycle Bin.
     DeleteFiles,
+    /// The newest file of a kind, by its own time: only its name is told.
+    LatestFile,
+    /// One file, shown selected in its folder and not opened.
+    SelectFile,
     /// Where the last files that were moved or copied are now.
     ShowMoved,
     EmptyBin,
@@ -1093,8 +1222,12 @@ impl WindowAction {
             "mute" => WindowAction::Mute,
             "unmute" => WindowAction::Unmute,
             "move_files" => WindowAction::MoveFiles,
+            "rename_file" => WindowAction::RenameFile,
+            "rename_back" => WindowAction::RenameBack,
             "copy_files" => WindowAction::CopyFiles,
             "delete_files" => WindowAction::DeleteFiles,
+            "latest_file" => WindowAction::LatestFile,
+            "select_file" => WindowAction::SelectFile,
             "empty_bin" => WindowAction::EmptyBin,
             "record_start" => WindowAction::RecordStart,
             "record_stop" => WindowAction::RecordStop,
@@ -1643,6 +1776,73 @@ mod tests {
             web_search_link("a b\" --x&y=ط"),
             "https://www.google.com/search?q=a+b%22+%2D%2Dx%26y%3D%D8%B7"
         );
+    }
+
+    #[test]
+    fn the_latest_file_is_asked_for_by_place_and_kind() {
+        let at = |t: &str| latest(t).unwrap();
+        assert_eq!(
+            at("Files/image"),
+            Latest {
+                at: None,
+                kind: "image"
+            }
+        );
+        assert_eq!(at("Files/screenshot").at, Some(KnownFolder::Screenshots.into()));
+        assert_eq!(at("Downloads/PDF").at, Some(KnownFolder::Downloads.into()));
+        assert_eq!(at("Desktop/Trip/image").at.unwrap().inside, ["Trip"]);
+        assert!(latest("Downloads/thing").is_err());
+        assert!(latest("Desktop/../file").is_err());
+        assert!(of_kind("image", "Screenshot (12).PNG"));
+        assert!(of_kind("file", "setup.exe"));
+        assert!(!of_kind("image", "a.mp4"));
+        for unfinished in ["a.crdownload", "b.part", "~$report.docx"] {
+            assert!(!of_kind("file", unfinished), "{unfinished}");
+        }
+    }
+
+    #[test]
+    fn win_printscreen_is_known_as_the_one_that_saves_a_file() {
+        let press = |keys: &[&str]| -> Vec<PlannedEvent> {
+            keys.iter()
+                .map(|k| PlannedEvent::KeyDown { key: k.to_string() })
+                .collect()
+        };
+        assert!(saves_screen(&press(&["cmd", "printscreen"]), &[]));
+        assert!(!saves_screen(&press(&["printscreen"]), &[]));
+        assert!(!saves_screen(&press(&["cmd", "e"]), &[]));
+        assert!(!saves_screen(&press(&["cmd", "printscreen"]), &["shift".into()]));
+    }
+
+    #[test]
+    fn a_saved_file_gets_the_ending_of_its_kind() {
+        assert_eq!(ending_of("Text Documents (*.txt)").as_deref(), Some("txt"));
+        assert_eq!(ending_of("مستند Word ‏(*.docx)").as_deref(), Some("docx"));
+        assert_eq!(ending_of("JPEG (*.jpg;*.jpeg;*.jpe)").as_deref(), Some("jpg"));
+        for none in ["All files (*.*)", "Word Document", "", "UTF-8"] {
+            assert_eq!(ending_of(none), None, "{none}");
+        }
+        assert_eq!(with_ending("تجربة", Some("txt")), "تجربة.txt");
+        assert_eq!(with_ending("v1.2", Some("txt")), "v1.2.txt");
+        assert_eq!(with_ending("a.PDF", Some("docx")), "a.PDF");
+        assert_eq!(with_ending("تجربة", None), "تجربة");
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_ending() {
+        let to = |old: &str, said: &str| new_name(old, said, false);
+        assert_eq!(to("Report.docx", "Final report"), Ok("Final report.docx".into()));
+        assert_eq!(to("Report.docx", "Final.DOCX"), Ok("Final.DOCX".into()));
+        assert_eq!(to("Report.docx", "v1.2"), Ok("v1.2.docx".into()));
+        assert_eq!(to("notes", "Notes 2"), Ok("Notes 2".into()));
+        assert_eq!(
+            new_name("Trip 1.2", "رحلة", true),
+            Ok("رحلة".into()),
+            "a folder has none"
+        );
+        for bad in ["", "a/b", "a:b", "CON", "x?"] {
+            assert!(to("Report.docx", bad).unwrap_err().starts_with("folder_name"), "{bad}");
+        }
     }
 
     #[test]
