@@ -1402,6 +1402,10 @@ pub fn window_app(w: &OpenWindow) -> String {
     known.into()
 }
 
+/// The name `window close` and its like take for the folder window in front
+/// (src/windolive/commands.py writes it).
+pub const FOLDER_IN_FRONT: &str = "folder in front";
+
 /// The window `name` means; "" is the one in front. A known folder's name
 /// is only ever that folder's window, so `window close "Downloads"` cannot
 /// reach anything else.
@@ -1425,6 +1429,14 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
             .iter()
             .position(|w| !w.minimized)
             .ok_or_else(|| "window_not_found: no window is open".to_string());
+    }
+    if name.trim() == FOLDER_IN_FRONT {
+        // "Close the folder": the window in front, and only when it is one.
+        return windows
+            .iter()
+            .position(|w| !w.minimized)
+            .filter(|i| windows[*i].folder)
+            .ok_or_else(|| "window_not_found: the window in front is not a folder".to_string());
     }
     let want = normalize(name);
     let want = ALIASES
@@ -2145,6 +2157,31 @@ mod tests {
                     .starts_with("window_not_found"),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn the_folder_in_front_is_never_another_window() {
+        use WindowAction::*;
+        let chrome = || win("chrome.exe", "Trip - Google Chrome");
+        let trip = || win("explorer.exe", "Trip - File Explorer");
+        let away = |mut w: OpenWindow| {
+            w.minimized = true;
+            w
+        };
+        for action in [Close, Minimize, Maximize] {
+            let find = |w: &[OpenWindow]| find_window(FOLDER_IN_FRONT, action, w);
+            assert_eq!(find(&[trip(), chrome()]), Ok(0));
+            assert_eq!(find(&[away(chrome()), trip(), trip()]), Ok(1));
+            // A folder behind another window, a minimized one, or none.
+            for w in [
+                vec![chrome(), trip()],
+                vec![away(trip()), chrome()],
+                vec![away(trip())],
+                vec![],
+            ] {
+                assert!(find(&w).unwrap_err().starts_with("window_not_found"));
+            }
         }
     }
 

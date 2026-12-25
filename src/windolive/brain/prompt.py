@@ -80,6 +80,14 @@ How to work:
 - When the task is complete, write done "summary". If you need the user, use say "...".
 """
 
+MENU_PROMPT = """
+The app's fixed commands. Each runs at once and is checked. The user may ask for one in any language and any wording:
+command ID                (the request, or one part of it, is clearly this command: write this line instead of doing it another way)
+suggest ID                (it may be this command and you are not sure: the app asks the user "do you mean ...?"; write nothing after it)
+Use an ID from this list and no other. A request that is about something else, or names an app, a window, a file or a text that the command does not cover, is never linked: do it as usual.
+{menu}
+"""
+
 LANGUAGE_PROMPT = """
 Language: the user speaks {name}. Read the task and what they say in {name}. Command words stay in English exactly as listed above; text you type follows the task as the user said it, and say, done and label text is in {name}.
 """
@@ -366,6 +374,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    menu: str = "",
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -384,6 +393,7 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    menu: the app's fixed commands (fast/catalog.py), acting on Windows only.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -410,7 +420,8 @@ def system_prompt(
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
-    return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
+    commands = MENU_PROMPT.format(menu=menu) if menu else ""
+    return prompt + commands + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
 def build_context(

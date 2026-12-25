@@ -37,6 +37,7 @@ from dataclasses import dataclass, replace
 
 from .. import fast
 from ..audio.utterance import is_stop
+from ..clock import spoken_now
 from ..commands import Command, parse_line, quote
 from ..fast.text import stem
 from . import broker
@@ -122,6 +123,7 @@ class Waiting:
     started: Callable[[dict], None] | None = None
     dropped: Callable[[str], None] | None = None
     request: broker.Request | None = None  # its record at the door
+    linked: tuple[str, bool] | None = None  # the fixed command the voice model says it means (`Session.linked`)
 
 
 # "لا تفتح المفكرة", "الغي طلب المفكرة", "cancel the search": one request is taken back.
@@ -190,12 +192,16 @@ class QueueSession:
         self._advance()
 
     # ------------------------------------------------- the record at the door
-    def _command(self, text: str) -> tuple[tuple[str, ...], bool]:
-        """(the exact command `text` comes down to, is it a direct one)."""
+    def _command(self, text: str, linked=None) -> tuple[tuple[str, ...], bool]:
+        """(the exact command `text` comes down to, is it a direct one).
+        Other words `linked` to the same command come down to the same."""
         if not self.fast_windows() or self.fast_choice is not None:
             return (), False
         front = self.state.get("frontmost_app")
         plan, _ = self._fast_plan(text, front if isinstance(front, str) else None, self.fast_phrases())
+        if plan is None and linked:
+            action, how = self.linked(text, *linked)
+            plan = action if how == fast.RUN and not action.scroll else None
         return (broker.fingerprint(plan.lines), True) if plan is not None else ((), False)
 
     async def _begin(self, r, start):
@@ -276,7 +282,9 @@ class QueueSession:
                     def begin(item=item):
                         if item.plan is not None:
                             return self._run_plan(item.text, item.plan, None, None, False, False)
-                        return self.start(item.text, user=item.user, context=item.context, learn=item.learn)
+                        return self.start(
+                            item.text, user=item.user, context=item.context, learn=item.learn, linked=item.linked
+                        )
 
                     t = await self._begin(r, begin)
                 except Exception as exc:  # noqa: BLE001 - one request that cannot start never blocks the rest
@@ -440,6 +448,16 @@ class QueueSession:
             )
         return None
 
+    def tell_time(self, ar: bool, about: str = "time") -> str:
+        """The PC's own time or date, in the code's words."""
+        self.broker.gave_time()
+        return spoken_now(ar, about)
+
+    def _says_nothing(self, text) -> bool:
+        """ "يلا", "طيب" with nothing of ours waiting for a word."""
+        waits = (self.fast_choice, self.open_question, self.way_left, self.teach_pending, self.numbered)
+        return self.fast_windows() and fast.says_nothing(text) and all(w is None for w in waits)
+
     async def ask(
         self,
         text,
@@ -451,6 +469,8 @@ class QueueSession:
         dropped=None,
         wait=True,
         source=None,
+        linked=None,
+        heard=False,
         **run,
     ) -> dict:
         """Start `text`, or let it wait its turn. The task as `start` gives
@@ -462,18 +482,32 @@ class QueueSession:
         arrives through it. The level is then set in the background.
 
         Every request comes through here, whoever made it (server/broker.py).
+        linked: (command id, sure), what the voice model says the words mean.
+        heard: the voice model passed on what it heard (`Session.doubt`).
         `run`: what an MCP client names besides the words (mode, models)."""
         if not text.strip():
             raise ValueError("empty task")
         source = source or self._source(text, user)
-        command, known = self._command(text)
+        command, known = self._command(text, linked)
         words_only = is_stop(text) or clears_rest(text) or fast.undo.bare(text)
         if not words_only and (settled := await self._at_the_door(text, command, source)) is not None:
             return settled
+        if source != broker.MCP and self._says_nothing(text):
+            log("words that ask for nothing: nothing was started")
+            if heard:
+                return {"nothing": True}
+            return await self._told("وش تبغاني أسوي؟" if arabic(text) else "What shall I do?", nothing=True)
+
+        if source != broker.MCP and (about := fast.own.asks_clock(text)):
+            # Read now, and also while a job runs: it touches nothing.
+            say = self.tell_time(arabic(text), about)
+            return await self._told(say, clock=True)
 
         def go():
             r = self.broker.add(text, source, command, known)
-            return self._begin(r, lambda: self.start(text, user=user, context=context, learn=learn, **run))
+            return self._begin(
+                r, lambda: self.start(text, user=user, context=context, learn=learn, linked=linked, heard=heard, **run)
+            )
 
         if not self.queues() or source == broker.MCP:
             # Another program needs its task at once, so it never waits in the
@@ -529,7 +563,7 @@ class QueueSession:
             return {"queued": place, "count": len(self.waiting), "same": True}
         if len(self.waiting) >= MAX_WAITING:
             raise ValueError(f"busy: {MAX_WAITING} requests are waiting already")
-        item = Waiting(text, user, context, learn, self.request_pointer, started, dropped)
+        item = Waiting(text, user, context, learn, self.request_pointer, started, dropped, linked=linked)
         item.plan = self._meant_now(text)
         item.request = self.broker.add(text, source, command, known)
         self.waiting.append(item)

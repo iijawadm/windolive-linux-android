@@ -73,6 +73,12 @@ class Job:
     # The client asked which one and the request names none: the code puts
     # the question (fast.choices.Choice), never the model.
     asking: object | None = None
+    # A fixed command the planner says the request may mean: the code asks
+    # "do you mean ...?" (fast.catalog.Action).
+    near: object | None = None
+    # The lines of fixed commands that ran because the model said the request
+    # means them (Session.linked). Its words are not learned from that.
+    linked: set[str] = field(default_factory=set)
     # What the request does not say and only the user can ("write": the text).
     # The code asks for it, and nothing is done until they say it.
     missing: str = ""

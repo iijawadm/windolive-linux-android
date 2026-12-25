@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 
 from ..clock import spoken_time
-from ..commands import LEVEL_ACTIONS, Command, parse_line
+from ..commands import FOLDER_IN_FRONT, LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
 from .files import browser_search
 from .mail import is_compose
@@ -300,6 +300,8 @@ def step(line: str | Command, ar: bool) -> str:
         if action in ("save_as", "select_file"):
             name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
+        if name == FOLDER_IN_FRONT:
+            return f"{what} المجلد" if ar else f"{what} the folder"
         if ar:
             return f"{what} «{name}»" if name else f"{what} النافذة"
         return f"{what} “{name}”" if name else f"{what} the window"

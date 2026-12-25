@@ -262,6 +262,9 @@ SEQUENCE = _folded(
 # Verb stems: a word made of "و" + one of these ("وافتح", "وابحث", "وارسله")
 # is a second job ("افتح يوتيوب وابحث عن ..."), so the request is not one
 # fast command (the planner takes it) unless matcher.COMPOUND reads it.
+# "tell me" too short for a stem: whole words only ("وقل لي"), so a name such
+# as "الكتب وقلم" is never cut.
+TELL = _folded({"قل", "قلي"})
 ACTION_STEMS = tuple(
     fold(w)
     for w in (
@@ -1596,6 +1599,31 @@ ACTIONS: tuple[Action, ...] = (
         scroll=-3,
     ),
 )
+
+
+# What the model has to know about a command besides its examples.
+_MENU_NOTES = {
+    "screenshot": "takes a NEW one; the latest or last screenshot is a file that exists, not this",
+    "new_email": "an empty one; a message with a receiver or a text is not this",
+}
+
+
+def menu(scrolls: bool = True) -> str:
+    """ACTIONS as a list for a model: each id with three of its examples. The
+    model links a request in any wording or language to an id, and the code
+    decides what comes of it (plan.py `link`). `scrolls` False leaves out the
+    commands that have no command line."""
+    out = []
+    for a in ACTIONS:
+        if a.scroll and not scrolls:
+            continue
+        arabic = [e for e in a.examples if not e.isascii()]
+        english = [e for e in a.examples if e.isascii()]
+        three = [*english[:1], *arabic[: 3 - len(english[:1])]]
+        three += [e for e in a.examples if e not in three][: 3 - len(three)]
+        note = _MENU_NOTES.get(a.id) or ("only in a web browser" if a.browser_only else "")
+        out.append(f"{a.id}: {' | '.join(three)}" + (f" ({note})" if note else ""))
+    return "\n".join(out)
 
 
 @dataclass(frozen=True)

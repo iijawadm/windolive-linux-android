@@ -117,7 +117,7 @@ def test_the_planner_never_makes_up_the_text(monkeypatch):
         assert not [x for x in ran if x.startswith("type")]
         assert pc.said == ["وش أكتب لك؟"]
         assert pc.s.jobs.get(task(pc).id).outcome == "asked"
-        assert pc.s.open_question[1:] == ("اكتب في المفكرة", "وش أكتب لك؟")
+        assert pc.s.open_question[1:4] == ("اكتب في المفكرة", "وش أكتب لك؟", "text")
 
     play(monkeypatch, script, planner='type "السلام عليكم"\ndone "تمت الكتابة"\n', decider="local")
 

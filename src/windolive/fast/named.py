@@ -19,22 +19,21 @@ from __future__ import annotations
 import re
 
 from . import catalog
-from .files import _BAD, _COPY, _FILE, _MOVE, _PASTE, _PLAYS, _THIS, _f, _place, _without_pronoun
-from .matcher import Words, _second_job
+from .files import _BAD, CALLED, _COPY, _FILE, _MOVE, _PASTE, _PLAYS, _THIS, _f, _place, _without_pronoun
+from .matcher import Words, _second_job, without_open_mark
 from .text import fold, stem
 
-_FOLDER = _f("مجلد المجلد فولدر الفولدر folder")
+FOLDER = _f("مجلد المجلد فولدر الفولدر folder")
 _INTO = _f("الى الي ل لي to into onto")  # these can only say where it goes
 _AT = _f("في ب داخل جوا جوه على علي عند in inside on")
 _FROM = _f("من from")
 _THAT = _f("اللي الي الموجود الموجوده موجود that which")
 _MINE = _f("the my a لي")
-_CALLED = _f("اسمه اسمها باسم بعنوان called named")
 # "ملف الوورد", "ملف pdf": what kind it is, not its name.
 _KIND = _f("الوورد وورد الورد word اكسل الاكسل excel بوربوينت البوربوينت powerpoint pdf النص نصي txt")
 _SEVERAL = _f("ملفات الملفات ملفاتي صور الصور files photos pictures")
 _NEW = _f("جديد جديده new")
-_NAMELESS = _FILE | _THIS | _KIND | _NEW | _FOLDER | _f("كل جميع all الاخير الاخيره last آخر")
+_NAMELESS = _FILE | _THIS | _KIND | _NEW | FOLDER | _f("كل جميع all الاخير الاخيره last آخر")
 MAX_WORDS = 25
 MAX_NAME = 80
 
@@ -58,7 +57,7 @@ def _written(w: Words, i: int, j: int) -> str:
     end = w.spans[j - 1][1]
     while end < len(w.text) and not w.text[end].isspace():
         end += 1  # the signs after the last word
-    return w.text[w.spans[i][0] : end].strip(" .،,؟?!")
+    return without_open_mark(w.text[w.spans[i][0] : end].strip(" .،,؟?!"))
 
 
 def _known(f: list[str]) -> str:
@@ -73,7 +72,7 @@ def folder(w: Words, i: int, j: int, loose: bool = False) -> str:
     `loose`: where only a folder can be meant (the place a file is saved in),
     "ملف التجربة" is one too, as many people call a folder."""
     f = w.folded
-    nouns = _FOLDER | (_f("ملف الملف") if loose else set())
+    nouns = FOLDER | (_f("ملف الملف") if loose else set())
     if place := _known(list(f[i:j])):
         return place
     while i < j and f[i] in _INTO | _AT | _MINE:
@@ -84,7 +83,7 @@ def folder(w: Words, i: int, j: int, loose: bool = False) -> str:
         return place
     if f[i] in nouns or (f[i][:1] in "بل" and f[i][1:].removeprefix("ل") in nouns):
         i += 1
-        if i < j and f[i] in _CALLED:
+        if i < j and f[i] in CALLED:
             i += 1
         if place := _known(list(f[i:j])):
             return place
@@ -140,11 +139,11 @@ def _source(w: Words, i: int, j: int) -> tuple[str, str] | None:
                 j = k - (f[k] in _AT)
                 break
     start = i
-    while i < j - 1 and f[i] in (_FILE | _KIND | _CALLED if i == start else _KIND | _CALLED):
+    while i < j - 1 and f[i] in (_FILE | _KIND | CALLED if i == start else _KIND | CALLED):
         i += 1
     if all(x in _FILE | _THIS | _KIND for x in f[i:j]):
         # "هذا الملف" is the selected one; "مجلد الصور" may be Pictures.
-        if at or not any(x in _THIS or x.startswith("ال") for x in f[i:j]) or f[i - 1] in _FOLDER:
+        if at or not any(x in _THIS or x.startswith("ال") for x in f[i:j]) or f[i - 1] in FOLDER:
             return None
         return "", ""
     name = _name(w, i, j)
@@ -256,7 +255,7 @@ def deletes(w: Words) -> str:
     i, j, at = 1, len(f), ""
     while i < j and f[i] in _MINE:
         i += 1
-    if set(f) & _NO_FILES or (f[0] in _DELETE_A_FILE and not (i < j and f[i] in _FOLDER | _A_FILE)):
+    if set(f) & _NO_FILES or (f[0] in _DELETE_A_FILE and not (i < j and f[i] in FOLDER | _A_FILE)):
         return ""
     if cut := [k for k in range(i, j) if f[k] in _FOR_GOOD]:
         if cut != list(range(cut[0], cut[-1] + 1)):
@@ -290,12 +289,12 @@ def opens(w: Words) -> str:
         i += 1
     if i >= len(f):
         return ""
-    if f[i] in _FOLDER or f[-1] == "folder":
+    if f[i] in FOLDER or f[-1] == "folder":
         place = folder(w, i, len(f))
         return place if "/" in place else ""
     if f[i] not in _A_FILE:
         return ""
-    if f[i].isascii() and not (i + 1 < len(f) and f[i + 1] in _CALLED):
+    if f[i].isascii() and not (i + 1 < len(f) and f[i + 1] in CALLED):
         return ""  # "open file explorer"
     if (what := _source(w, i, len(f))) is None or not what[1]:
         return ""

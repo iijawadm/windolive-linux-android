@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
+    FOLDER_IN_FRONT,
     Command,
     command_element,
     describe_command,
@@ -1720,7 +1721,7 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
 # Closing one of these folders' windows loses nothing: no question.
 FOLDER_WINDOWS = {
     "downloads", "documents", "desktop", "pictures", "music", "videos", "file explorer",
-    "التنزيلات", "المستندات",
+    "التنزيلات", "المستندات", FOLDER_IN_FRONT,
 }  # fmt: skip
 # `window` is not in CHECK_VERBS: it only moves windows about, and its one
 # risky action (close) is a rule (window_closes).

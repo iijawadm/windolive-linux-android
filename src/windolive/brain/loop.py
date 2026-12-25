@@ -1984,6 +1984,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            menu=(menu := self.menu()),
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -2000,7 +2001,13 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            menu=bool(menu),
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -2047,7 +2054,7 @@ class Brain:
             nonlocal n_cmds, done_queued, rejected
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
-            for p in parsed:
+            for p in self.read_as(parsed):
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -2537,6 +2544,16 @@ class Brain:
             return None
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
+
+    def menu(self) -> str:
+        """The app's fixed commands, for the prompt of a planner that may
+        name one of them; "" when there are none here."""
+        return ""
+
+    def read_as(self, parsed: list) -> list:
+        """The lines of a reply as they are to run (`command ID` stands for
+        that command's own lines)."""
+        return parsed
 
     def _owes(self) -> str | None:
         """A step the task is about that Windows refused, and nothing did

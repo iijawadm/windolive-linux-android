@@ -72,6 +72,11 @@ VERBS = {
 } | INK_VERBS
 # Key names every client knows as written (clients/windows/src/keys.rs NAMED).
 CLIENT_KEYS = KEY_CODES.keys() | MEDIA_KEYS | {"win", "ctrl", "alt", "enter", "esc", "backspace"}
+# Lines of a planner that was given the list of fixed commands (fast/catalog.py
+# `menu`): `command ID` says that the request is that one, `suggest ID` that it
+# may be. The brain turns them into command lines or a question
+# (server/dispatch.py); no client ever gets them.
+MENU_VERBS = {"command", "suggest"}
 VERB_ALIASES = {
     "doubleclick": "double",
     "double_click": "double",
@@ -127,6 +132,9 @@ WINDOW_ACTIONS = (
     "hide_icons", "show_icons", "save_as", "teach", "lessons", "settings", "memory", "problems", "show_moved", "bluetooth_on", "bluetooth_off",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
+# `window close "folder in front"`: the folder window in front. The client
+# refuses it (window_not_found) when what is in front is not a folder.
+FOLDER_IN_FRONT = "folder in front"
 FILE_ACTIONS = ("move_files", "copy_files")  # the selected files; the name is where they go
 # "50" | "+10" | "-10" | "up 80" (never lowers) | "down 20" (never raises) |
 # "back" (as it was before the last change)
@@ -468,13 +476,20 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
 
 
 def parse_line(
-    line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
+    line: str,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    index: int = 0,
+    elements=None,
+    menu: bool = False,
 ) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
 
     `elements`: the element table the model was shown this turn (anything
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
+    `menu`: the model was given the fixed commands (MENU_VERBS).
     """
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
@@ -486,6 +501,8 @@ def parse_line(
     rest = m.group(2).strip()
     verb_raw = verb
     verb = VERB_ALIASES.get(verb, verb)
+    if menu and verb in MENU_VERBS and (word := re.fullmatch(r"[\"']?([a-z]+(?:_[a-z]+)*)[\"']?", rest)):
+        return Command(verb, {"id": word.group(1)}, s, index)
     if verb not in VERBS:
         return None
     # A capitalised prose sentence like "Move the mouse to..." has no numbers;
@@ -762,6 +779,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    menu: bool = False  # the model was given the fixed commands
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -794,11 +812,15 @@ class LineParser:
             line = rest
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
+            p = parse_line(
+                line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements, menu=self.menu
+            )
             if isinstance(p, Command):
                 p = grid_to_frame(p, self.width, self.height)
         else:
-            p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
+            p = parse_line(
+                line, width=self.width, height=self.height, index=self.count, elements=self.elements, menu=self.menu
+            )
         if p is None:
             if stripped:
                 self.prose.append(stripped)

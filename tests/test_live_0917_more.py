@@ -66,7 +66,7 @@ def test_another_request_instead_of_an_answer_is_a_new_request(monkeypatch):
     async def script(pc):
         await pc.ask("أظهر سطح المكتب كامل")
         assert await pc.ask("افتح التنزيلات") == ['open "Downloads"']
-        assert pc.s.near_offer is None
+        assert pc.s.open_question is None
 
     play(monkeypatch, script)
 
