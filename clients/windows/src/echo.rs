@@ -161,7 +161,7 @@ impl Echo {
         let whole = self.rest.len() / FRAME * FRAME;
         let mut out = Vec::with_capacity(whole * 2);
         let (mut played, mut clean) = ([0i16; FRAME], [0i16; FRAME]);
-        for heard in self.rest[..whole].chunks_exact(FRAME) {
+        for heard in self.rest.as_chunks::<FRAME>().0 {
             for p in &mut played {
                 *p = self.speaker.pop_front().unwrap_or(0);
             }
@@ -213,7 +213,7 @@ impl Levels {
 }
 
 fn samples(pcm: &[u8]) -> impl Iterator<Item = i16> + '_ {
-    pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]))
+    pcm.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b))
 }
 
 #[cfg(test)]
