@@ -9,7 +9,7 @@ import pytest
 
 from test_fast_flow import play
 from windolive import clock, fast
-from windolive.live.agent import LiveAgent
+from windolive.live.agent import Heard, LiveAgent
 from windolive.server.broker import Broker, tells_time
 
 
@@ -166,9 +166,24 @@ def test_a_time_the_voice_made_up_is_not_played_and_the_code_says_the_right_one(
 
     a = LiveAgent.__new__(LiveAgent)
     a.s, a.backend, a.smart, a.trace = S(), Backend(), True, []
+    a.heard = Heard()
     a.user_text, a.user_spoke_t, a.corrected = "كم الساعة؟", 0.0, False
     assert not a._may_say("الساعة 12:58 صباحاً")
-    a.unsaid = True
+    a.unsaid, a.unsaid_claim = True, a._claim("الساعة 12:58 صباحاً")
     asyncio.run(a._correct())
     assert spoken == [(True, "time")] and "الساعة 3:58 صباحاً" in sent[0]
     assert a._may_say("الساعة 3:58 صباحاً")
+
+
+def test_the_time_is_told_once_when_the_voice_made_one_up():
+    from test_voice_path import answers, live, says
+
+    async def go(agent, sent):
+        agent.smart, agent.has_words = True, True
+        await says(agent, "كم الساعة؟")
+        await answers(agent, "الساعة الحين 12:58 صباحاً.")
+        assert sent == [], "the same question is not run a second time"
+        (note,) = [c.args[0] for c in agent.backend.send_text.call_args_list]
+        assert clock.spoken_now(True)[:8] in note
+
+    live(go, known=("كم الساعة؟",))

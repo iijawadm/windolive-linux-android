@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "queue", "stop"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "queue", "stop", "element.point"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "page-press", "page-focus", "page-insert"],
   "x-draw": {
@@ -442,7 +442,8 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
-        "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
+        "element": {"description": "The element of a sent table that an element line acts on. With the `element.point` capability also on a `click` or `double` line: the control its point is on, when the picture is old or a question was answered since. The client reads the controls again and runs the click only while that control is still under the point, else `stale_target`.",
+                    "type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},

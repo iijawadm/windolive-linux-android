@@ -295,12 +295,17 @@ def diff_box(prev: Picture | None, cur: Picture, threshold: int = 24) -> tuple[f
 
 
 UNSAID_NOTE = (
-    "[Windolive note] Your last sentence was NOT played to the user: it said that something was done, and nothing "
-    "shows that. What is known: {} Tell the user only that, in a few words."
+    "[Windolive note] Your last sentence was NOT played to the user: what it said is done or under way does not fit "
+    "Windolive's own record. What is known: {} Tell the user only that, in a few words."
 )
 CONSENT_NOTE = (
     "[Windolive note] A window is open on the user's screen and the job waits for it: {!r}. Tell the user in one short "
     "sentence to press Yes or No there. A spoken yes does not count; do not delegate it."
+)
+
+CONSENT_CLOSED_NOTE = (
+    "[Windolive note] That window is closed: the user answered it, or it ran out of time. Do not ask for a Yes or No "
+    "again. Wait for the note that says how the job ended."
 )
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -682,7 +687,10 @@ class LiveAgent:
         # result nobody recorded (server/broker.py `backs`) is not played.
         self.has_words = False  # this voice model sends the words of what it says
         self.unsaid = False  # the rest of this reply is dropped
-        self.held_claim: str | None = None  # what the sentence that was held back claimed
+        self.unsaid_claim = ""  # the kind of result it claimed
+        # The note about an open yes/no window: waiting to go out, or sent.
+        self.consent_note: asyncio.Task | None = None
+        self.consent_told = False
         self.corrected = False  # told once since the user last spoke
         self.user_spoke_t = 0.0  # on the broker's clock
 
@@ -934,7 +942,7 @@ class LiveAgent:
                 return
             self.agent_text += ev.text
             if not self._may_say(self.agent_text):
-                self.unsaid = True
+                self.unsaid, self.unsaid_claim = True, self._claim(self.agent_text) or ""
                 self._voice_ended(self.voice.drop())
                 self.agent_text = ""
                 return
@@ -1005,11 +1013,16 @@ class LiveAgent:
         answers of its own steps."""
         if not self.smart:
             return True
-        door, claim = getattr(self.s, "broker", None), claimed(text)
-        if claim is None and tells_time(text, bool(fast.own.asks_clock(self.user_text or self.heard.text))):
-            claim = "clock"
-        self.held_claim = claim
+        door, claim = getattr(self.s, "broker", None), self._claim(text)
         return door is None or claim is None or door.backs(claim, self.user_spoke_t)
+
+    def _claim(self, text: str) -> str | None:
+        """What the voice says as a fact that only the code knows: a result
+        ("done", "closed", ...) or the time here ("clock")."""
+        if (claim := claimed(text)) is not None:
+            return claim
+        asked = fast.own.asks_clock(self.user_text or self.heard.text) is not None
+        return "clock" if tells_time(text, asked) else None
 
     def _voice_ended(self, how: str) -> None:
         if how:
@@ -1022,12 +1035,19 @@ class LiveAgent:
             return
         self.unsaid = False
         ar = any(is_arabic(w) for w in (self.user_text or self.heard.text).split())
-        if self.held_claim == "clock":
+        door, since = self.s.broker, self.user_spoke_t
+        if self.unsaid_claim == "clock":
             known = self.s.tell_time(ar, fast.own.asks_clock(self.user_text or self.heard.text) or "time")
+            self.heard.looked = self.heard.n  # their question has its answer: `_run_unsent` gives no second one
         else:
-            known = self.s.broker.standing(ar)
+            known = door.standing(ar, since)
         self.trace.append({"t": round(self.s.clock.now(), 3), "unsaid": True})
-        print("Live: a sentence that claimed a result nobody recorded was not played", file=sys.stderr, flush=True)
+        # Kinds only, never what was said: this line reaches the app's log.
+        print(
+            f"voice check: a sentence was not played (claim: {self.unsaid_claim}; record: {door.stand(since)})",
+            file=sys.stderr,
+            flush=True,
+        )
         if self.corrected:
             await self.s.emit("say", text=known)
             return
@@ -1041,11 +1061,39 @@ class LiveAgent:
             await self._until_quiet()
             if self.s.broker.consent is not None and not self.closed:
                 self.spoke = self.hush = False
+                self.consent_told = True
                 await self.backend.send_text(CONSENT_NOTE.format(question[:300]))
 
-        note = asyncio.create_task(tell())
+        self.consent_told = False
+        self.consent_note = self._note(tell())
+
+    def consent_closed(self) -> None:
+        """The window is gone. A note about it that has not gone out never
+        does; one that has is taken back, and "press Yes", if the voice has
+        not begun to say it, is not heard."""
+        note, self.consent_note = self.consent_note, None
+        if not self.consent_told:
+            if note is not None:
+                note.cancel()
+            return
+        self.consent_told = False
+        self.hush = self.working_on is not None and not self.spoke
+
+        async def tell():
+            await self._until_quiet()
+            # Another window may be up by now, or the job over: then its own
+            # note is the one that counts.
+            if self.s.broker.consent is None and self.working_on is not None and not self.closed:
+                self.hush = True  # an answer to this note is not for the user
+                await self.backend.send_text(CONSENT_CLOSED_NOTE)
+
+        self._note(tell())
+
+    def _note(self, telling) -> asyncio.Task:
+        note = asyncio.create_task(telling)
         self.notes.add(note)  # not a tool: a barge-in or a stop has nothing to cancel in it
         note.add_done_callback(self.notes.discard)
+        return note
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no

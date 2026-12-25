@@ -360,10 +360,11 @@ def why(error: str, reason: str, ar: bool) -> str:
     return _REFUSED[i] if "not confirmed" in reason else _BLOCKED[i]
 
 
-def _steps(lines, ar: bool) -> list[str]:
+def steps(lines, ar: bool) -> list[str]:
+    """What these lines do, each kind once, at most four."""
     out = []
     for x in lines:
-        if str(x).startswith(("wait ", "done", "say ")):
+        if (x.raw if isinstance(x, Command) else str(x)).startswith(("wait ", "done", "say ")):
             continue
         try:
             out.append(step(x, ar))
@@ -376,7 +377,7 @@ def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
     """What a job that stopped half way had done, and what it had not: the
     person is never left to guess where it stopped. `rest_unknown`: the
     steps after the stop were never planned (a model's job)."""
-    before, after = _steps(done, ar), _steps(left, ar)
+    before, after = steps(done, ar), steps(left, ar)
     text = ""
     if before:
         text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."

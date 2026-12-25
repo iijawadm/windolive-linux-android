@@ -206,7 +206,8 @@ def test_the_session_says_what_it_knows_for_sure(monkeypatch):
     async def script(pc):
         knows = pc.s.fast_knows
         assert knows("افتح المفكرة") and knows("علي الصوت")
-        assert not knows("وش الوقت الحين") and not knows("") and not knows("لا تفتح المفكرة")
+        assert knows("وش الوقت الحين"), "0.9.19: read from the PC's own clock, by the code"
+        assert not knows("وش أخبار الطقس") and not knows("") and not knows("لا تفتح المفكرة")
         assert not knows("خلاص وقف التسجيل"), "no recording is known to run"
         pc.recording = True
         await pc.ask("افتح المفكرة")
