@@ -322,7 +322,10 @@ def test_direct_pixel_click_on_send_asks_with_the_local_decider():
             await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
             await asyncio.sleep(0.05)
             await _refused(ws, asyncio.create_task(s.call("act", lines=["click 19 68"])), "click 19 68")
-            await ws.send(frame(18))  # the client's next picture, taken with the question gone
+            # The client's next picture, taken with the question gone. Windows
+            # counts in steps of 16 ms: one in the same step is no proof.
+            await asyncio.sleep(0.05)
+            await ws.send(frame(18))
             # A harmless target still runs without asking.
             work = asyncio.create_task(s.call("act", lines=["click 105 18"]))
             c = (await until(ws, "computer.commands"))["cmds"][0]

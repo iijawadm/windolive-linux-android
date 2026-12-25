@@ -135,17 +135,22 @@ FRESH_S = 1.5  # a picture this young needs no second look
 AFTER_ANSWER_S = 3.0  # the client sends about a picture a second: time for its question to leave the screen
 
 
-def _lines(p: np.ndarray, faint: int = STANDS_OUT // 3) -> np.ndarray:
+def _lines(p: np.ndarray, faint: int) -> np.ndarray:
     """Where a thin line runs straight across half the place or more: a
     control's frame, never a letter. By rows; transpose for the other way."""
     off = np.zeros(p.shape[:2], bool)
     height, width = off.shape
     across = np.ones((height, width), bool)
-    for step in (-FRAME_WIDTH, FRAME_WIDTH):
-        beside = np.arange(height) + step
-        inside = (beside >= 0) & (beside < height)
-        far = np.abs(p[inside] - p[beside[inside]]).max(axis=2) > faint
-        across[inside] &= far  # past the edge of the place nothing is known
+    for side in (-1, 1):
+        # Another color within the frame's width, whichever row shows it: a
+        # letter just inside can have the frame's own shade in one of them.
+        far = np.zeros((height, width), bool)
+        for step in range(1, FRAME_WIDTH + 1):
+            beside = np.arange(height) + side * step
+            inside = (beside >= 0) & (beside < height)
+            far[inside] |= np.abs(p[inside] - p[beside[inside]]).max(axis=2) > faint
+        far[~inside] = True  # past the edge of the place nothing is known
+        across &= far
     run = width // 2
     for y in np.flatnonzero(across.sum(axis=1) >= run):
         edges = np.flatnonzero(np.diff(np.concatenate(([0], across[y].view(np.int8), [0]))))
@@ -155,19 +160,45 @@ def _lines(p: np.ndarray, faint: int = STANDS_OUT // 3) -> np.ndarray:
     return off
 
 
+def _blurred(lines: np.ndarray) -> np.ndarray:
+    """Scaling down and JPEG spread a line's color into the rows beside it."""
+    wide = lines.copy()
+    for step in range(1, FRAME_WIDTH):
+        wide[step:] |= lines[:-step]
+        wide[:-step] |= lines[step:]
+    return wide
+
+
 def _frame(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The lines of a control's frame that stand in both pictures. The pointer
     and the focus give them another color, and they are the same round every
     button: they tell nothing. A line in only one of the two still counts."""
-    turned = [p.transpose(1, 0, 2) for p in (a, b)]
-    return (_lines(a) & _lines(b)) | (_lines(turned[0]) & _lines(turned[1])).T
+
+    def both(a, b):
+        # At rest, and scaled down, a frame can be all but gone: seen in one
+        # picture, a trace of it at the same spot in the other is enough.
+        (a_clear, a_trace), (b_clear, b_trace) = (
+            [_blurred(_lines(p, faint)) for faint in (STANDS_OUT // 3, STANDS_OUT // 6)] for p in (a, b)
+        )
+        return a_clear & b_trace | a_trace & b_clear
+
+    return both(a, b) | both(a.transpose(1, 0, 2), b.transpose(1, 0, 2)).T
 
 
-def difference_at(a: Picture, b: Picture) -> tuple[float, float]:
-    """How `b` differs from `a`: (the shade its ground moved by, the part of
-    the two drawings that both have, 1 when only a text cursor came or went)."""
+def difference_at(a: Picture, b: Picture, box: tuple[int, int, int, int] | None = None) -> tuple[float, float]:
+    """How `b` differs from `a` inside `box`, or as a whole: (the shade its
+    ground moved by, the part of the two drawings that both have, 1 when only
+    a text cursor came or went)."""
     if a.size != b.size or not a.pixels.size:
         return 255.0, 0.0
+    left, top, right, bottom = box or (0, 0, a.width, a.height)
+    # A frame can stand on the very edge of the place: it is looked for in a
+    # little more than the place.
+    x, y = max(0, left - FRAME_WIDTH), max(0, top - FRAME_WIDTH)
+    wide = (x, y, min(a.width, right + FRAME_WIDTH), min(a.height, bottom + FRAME_WIDTH))
+    frame = _frame(*(p.crop(wide).pixels.astype(np.float32) for p in (a, b)))
+    frame = frame[top - y : bottom - y, left - x : right - x]
+    a, b = (p.crop((left, top, right, bottom)) for p in (a, b))
     # Each pixel as its distance from the ground it is on.
     shown = [p.pixels.astype(np.float32) for p in (a, b)]
     grounds = [np.median(p, axis=(0, 1)) for p in shown]
@@ -177,7 +208,7 @@ def difference_at(a: Picture, b: Picture) -> tuple[float, float]:
     same_color = np.abs(shown[1] - shown[0]).max(axis=2) <= STANDS_OUT
     # The window round a control keeps its color when the control turns: it
     # only seems to stand out from the new ground.
-    drawn = (then & still | (then | still) & ~same_color) & ~_frame(*shown)
+    drawn = (then & still | (then | still) & ~same_color) & ~frame
     changed = drawn & ~same_color & (np.abs(now - was).max(axis=2) > STANDS_OUT)
     columns = np.flatnonzero(changed.any(axis=0))
     if changed.mean() <= SPECKS or columns[-1] - columns[0] < CURSOR_WIDTH:
@@ -185,8 +216,8 @@ def difference_at(a: Picture, b: Picture) -> tuple[float, float]:
     return tint, 1.0 - float(changed.sum() / drawn.sum())
 
 
-def same_place(a: Picture, b: Picture) -> bool:
-    tint, kept = difference_at(a, b)
+def same_place(a: Picture, b: Picture, box: tuple[int, int, int, int] | None = None) -> bool:
+    tint, kept = difference_at(a, b, box)
     return tint <= TINT and kept >= KEPT
 
 
@@ -212,7 +243,7 @@ def changed_at(cmd, frame, latest) -> bool:
         min(frame.width, max(x, u) + REACH_X + 1),
         min(frame.height, max(y, v) + REACH_Y + 1),
     )
-    return not same_place(Picture.from_jpeg(frame.jpeg).crop(box), Picture.from_jpeg(latest.jpeg).crop(box))
+    return not same_place(Picture.from_jpeg(frame.jpeg), Picture.from_jpeg(latest.jpeg), box)
 
 
 def needs_a_look(cmd, frame, now, answered=None) -> bool:
