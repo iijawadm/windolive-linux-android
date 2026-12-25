@@ -255,6 +255,8 @@ def step(line: str | Command, ar: bool) -> str:
     return "الضغط على الشاشة" if ar else "click on the screen"
 
 
+# A request for which nothing ran, whatever the model says about it.
+NOTHING_DONE = ("ما سويت شي على الجهاز لهذا الطلب.", "Nothing was done on the PC for this.")
 # Said after a direct command whose result nothing could check.
 UNPROVEN = {
     "differs": (

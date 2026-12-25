@@ -228,3 +228,10 @@ def test_a_link_the_code_refuses_goes_back_to_the_planner(monkeypatch):
 
     built = play(monkeypatch, script, planner=["command make_coffee\n", "window desktop\ndone\n", "done\n"])
     assert "no command with that id" in str(built[1])
+
+
+def test_a_linked_setting_is_what_the_user_asked_for(monkeypatch):
+    async def script(pc):
+        assert await pc.ask("sube el volumen un poco") == ["press volumeup"] * 5
+
+    play(monkeypatch, script, planner="command volume_up\ndone\n")

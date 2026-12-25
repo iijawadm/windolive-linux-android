@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from . import catalog, named
+from . import plan as _plan
 from .matcher import clean
 from .text import fold
 
@@ -33,6 +34,7 @@ _CHANGES = _f("عدل عدلي بدل بدله غير غيره صحح صلح ا�
 _IN_IT = _f("فيها فيه عليها عليه داخلها داخله")
 _FILE = _f("ملف الملف ملفي مستند المستند مستندي وثيقه الوثيقه file document")
 _NEW = _f("جديد جديده فاضي فاضيه فارغ فارغه new blank empty")
+_MAKES = _f("سوي انشئ اعمل new create make")  # a page to write on
 # Steps on the page he is looking at.
 _ON_THE_PAGE = _f(
     "اضغط اضغطي اختر اختار اختاري حدد حط عبي عب دخل انزل اطلع الصفحه صفحه press click choose select fill set page"
@@ -72,6 +74,55 @@ def new_page(text: str) -> bool:
     if (before | set(words[at + 1 : at + 4])) & _FILE:
         return False  # a file he has
     return not near & _IN_IT or bool(before & catalog.OPEN_VERBS)
+
+
+_WHERE = _f("في فى ب على داخل in into inside on at")
+_FOR_ME = _f("لي لنا me please")
+# What can be written in, without being a program's name.
+_SPOTS = (
+    _FILE
+    | _NEW
+    | _f(
+        "برنامج البرنامج تطبيق التطبيق صفحه الصفحه ورقه الورقه مربع المربع خانه الخانه حقل الحقل البحث الكتابه النص "
+        "اللي قدامي المفتوح المفتوحه page app program box field window the a this هذا هذه هذي"
+    )
+)
+
+
+def _only_where(rest: list[str]) -> bool:
+    """Do the words after "write" say at most where, and not what?"""
+    rest = [w for w in rest if w not in _FOR_ME]
+    if not rest or all(w in _IN_IT | _HERE for w in rest):
+        return True
+    if rest[0] in _WHERE:
+        rest = rest[1:]
+    elif len(rest[0]) >= 5 and rest[0].startswith(("بال", "عال")):
+        rest = [rest[0][1:], *rest[1:]]
+    else:
+        return False
+    names = [w for w in rest if w not in _SPOTS]
+    return bool(rest) and (not names or _plan.is_app(names))
+
+
+def asks_to_write(text: str) -> bool:
+    return _said(text)[1] is not None
+
+
+def lacks_text(text: str) -> bool:
+    """Is something to be written, and nobody said what ("اكتب في المفكرة",
+    "افتح المفكرة واكتب")? Not when an earlier part of the request brings it
+    ("انسخ السعر واكتب في المفكرة"), and never of quoted words."""
+    if any(q in text for q in '"“”«»'):
+        return False
+    pieces = [clean(p).folded for p in _plan.parts(text)]
+    for i, words in enumerate(pieces):
+        if not words or not named._WRITE.match(words[0]):
+            if words and words[0] in catalog.OPEN_VERBS | _CLEARS | _MAKES:
+                continue
+            return False
+        after = pieces[i + 1] if i + 1 < len(pieces) else None
+        return _only_where(words[1:]) and (after is None or bool(after) and _plan.starts_a_job(after))
+    return False
 
 
 def clears_and_writes(text: str) -> bool:

@@ -252,6 +252,11 @@ def _named(words: list[str]) -> catalog.App | None:
     return None
 
 
+def is_app(words: list[str]) -> bool:
+    """Are these folded words the name of a program or folder it knows?"""
+    return _named(words) is not None
+
+
 def match_all_but(w: Words, key: str) -> Plan | None:
     """ "صغر كل النوافذ إلا كروم": all of them away, then that one in front,
     opened when it was not open."""
@@ -340,6 +345,14 @@ def match_current(w: Words, key: str) -> Plan | None:
     return Plan((f"window {action}",), LABELS[action], "window", action, key, clears_target=action == "close")
 
 
+_EXPLORER = {" ".join(_stems(fold(n).split())) for n in ("مستكشف الملفات", "المستكشف", "file explorer", "explorer")}
+
+
+def action_of(word: str) -> str:
+    """The `window` action a folded verb stands for ("اغلق": "close"), or ""."""
+    return _VERBS.get(word, "")
+
+
 def match_window(w: Words, key: str) -> Plan | None:
     """`window ACTION "Name"` for a known app or folder said by name."""
     f = w.folded
@@ -384,6 +397,9 @@ def match_window(w: Words, key: str) -> Plan | None:
         and not (rest and (rest[0] in _LINKS or rest[0].startswith(("ل", "عال"))))
     ):
         return None  # "ارجع" alone is "back"
+    if " ".join(_stems(x for x in rest if x not in _OBJECTS)) in _EXPLORER:
+        # A folder's window, known by its kind: its title is the folder's name.
+        return _window(action, Target("File Explorer", 'open "File Explorer"'), key)
     app = _named(rest)
     t = target_of(app) if app else None
     if t is None:
@@ -1304,13 +1320,15 @@ JOB_VERBS = (
 )
 
 
-def _starts_a_job(word: str) -> bool:
-    """Is this a command's own verb ("افتح", "سكرها", "قل لي")?"""
+def starts_a_job(words: list[str]) -> bool:
+    """Do these folded words begin with a command's own verb ("افتح",
+    "سكرها", "قل لي")?"""
+    first = (words or [""])[0]
     return (
-        word in JOB_VERBS
-        or _pronoun(word) in JOB_VERBS
-        or word in catalog.TELL
-        or any(word.startswith(s) for s in catalog.ACTION_STEMS)
+        first in JOB_VERBS
+        or _pronoun(first) in JOB_VERBS
+        or first in catalog.TELL
+        or any(first.startswith(s) for s in catalog.ACTION_STEMS)
     )
 
 
@@ -1326,7 +1344,7 @@ def parts(text: str) -> list[str]:
             word = first[0]
             if not word.startswith("ال") and stem("و" + word) in _APPS:
                 continue  # "وورد", "واتساب": the و is the name's own
-            if _starts_a_job(word):
+            if starts_a_job([word]):
                 out.append(piece[start : m.start()])
                 start = m.end()
             elif stem(word) in _APPS or fold(word).startswith("ال"):
@@ -1397,11 +1415,7 @@ def jobs(text: str) -> list[str]:
     if any(q in text for q in '"“”«»'):
         return []
     out = parts(split(text).text)
-
-    def starts(piece: str) -> bool:
-        return _starts_a_job((clean(piece).folded or [""])[0])
-
-    return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
+    return out if 2 <= len(out) <= 12 and all(starts_a_job(clean(p).folded) for p in out) else []
 
 
 def plan(

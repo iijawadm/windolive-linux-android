@@ -48,6 +48,8 @@ class ExecResult:
     typed: str | None = None
     # A copy or a cut: whether the clipboard took new content (observed.copied).
     copied: bool | None = None
+    # A key that opens a window, and the client saw that window come.
+    window_came: bool = False
 
 
 class Executor:

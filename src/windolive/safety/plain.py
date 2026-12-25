@@ -151,6 +151,15 @@ def rewrite_question(request: str) -> str:
     return f"Do all of it: “{said}”? What is written there now is cleared."
 
 
+def close_all_question(names: list[str], request: str) -> str:
+    """One question for several windows, each by its name."""
+    each = "، " if arabic(request) else ", "
+    said = each.join(f"«{clean(n, 60)}»" if arabic(request) else f"“{clean(n, 60)}”" for n in names)
+    if arabic(request):
+        return f"أقفل هذي النوافذ كلها ({len(names)}): {said}؟"
+    return f"Close all {len(names)} of these windows: {said}?"
+
+
 def question(
     cmd: Command,
     reason: str = "",

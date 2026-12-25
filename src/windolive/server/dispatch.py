@@ -32,12 +32,12 @@ from ..commands import (
     parse_line,
     quote,
 )
-from ..elements import _clean_text
-from ..fast import buttons, choices, figures, files, mail, named, place, speak
+from ..elements import OPEN_CHARS, _clean_text
+from ..fast import ask_what, buttons, choices, figures, files, lacks_object, levels, mail, named, place, speak, undo
 from ..fast.catalog import menu as fixed_commands
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
-from ..fast.plan import ASK, closes_as_said, finishes, jobs, longer_name, named_browser
+from ..fast.plan import ASK, closes_as_said, finishes, jobs, longer_name, named_browser, parts
 from ..fast.speak import REPEATED
 from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
@@ -148,6 +148,7 @@ def _reported_name(name: str) -> str:
 
 # What one yes covers for the rest of its request (Session.said_yes).
 REWRITE = "clear it and write"
+TOGETHER = "close them all"
 LIST_FIELD = "the focused element is combobox"
 FIELD_ROLES = frozenset({"field", "combobox"})
 
@@ -179,6 +180,8 @@ class WireGate(SafetyGate):
         self.unanswered = False  # the last question ran out of time
         # The lines a fast command runs: the request itself said them.
         self.asked_for: frozenset[str] = frozenset()
+        # Windows that are closed after one question naming them all.
+        self.together: tuple[str, ...] = ()
         self.held = session.held
         self.line = session.typed_line
 
@@ -212,6 +215,8 @@ class WireGate(SafetyGate):
         task = s.tasks.get(s.current) if s.current is not None else None
         if task is not None and self._rewrites(cmd, verdict):
             return plain.rewrite_question(task.title)
+        if task is not None and cmd.raw in self.together:
+            return plain.close_all_question([parse_line(x).args["text"] for x in self.together], task.title)
         return plain.question(
             cmd,
             verdict.reason,
@@ -251,6 +256,8 @@ class WireGate(SafetyGate):
         if approved is True and s.current is not None:
             if self._rewrites(cmd, verdict):
                 s.said_yes.add((s.current, REWRITE))
+            elif cmd.raw in self.together:
+                s.said_yes.add((s.current, TOGETHER))
             elif verdict.reason.startswith(LIST_FIELD):
                 s.said_yes.add((s.current, verdict.reason))
         return approved is True
@@ -304,6 +311,12 @@ class WireGate(SafetyGate):
 
     def _ordered_verdict(self, cmd, v):
         v = super()._ordered_verdict(cmd, v)
+        if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.together:
+            if (self.s.current, TOGETHER) not in self.s.said_yes:
+                return v  # the first of them: the question names them all
+            return Verdict("allow", "the user said yes to closing them all", v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and window_closes(cmd) and self._folder_window(cmd):
+            return Verdict("allow", "closing a folder's window loses nothing", v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and window_closes(cmd) and (cmd.raw in self.asked_for or self._told_to_close(cmd)):
             # "Close Chrome" is the yes. The window is asked to close as its X
             # does (never killed), so an app with unsaved work still asks.
@@ -316,6 +329,14 @@ class WireGate(SafetyGate):
             if REWRITE in yes and self._rewrites(cmd, v):
                 return Verdict("allow", "the user said yes to the whole request", v.risk, v.decision_ms, v.backend)
         return v
+
+    def _folder_window(self, cmd) -> bool:
+        """Is it a File Explorer window, by the client's own list of the open
+        windows? The name alone cannot tell: a program may have the same."""
+        name = " ".join(str(cmd.args.get("text") or "").split()).casefold()[:OPEN_CHARS]
+        table = getattr(getattr(self.s, "planning", None), "elements", None)
+        named = [w for w in getattr(table, "open", ()) if name and w["title"].casefold() == name]
+        return bool(named) and all(w["app"] == "File Explorer" for w in named)
 
     def _told_to_close(self, cmd) -> bool:
         """The model writes it, but the request itself says "close Edge"."""
@@ -511,6 +532,8 @@ class WireSink(Executor):
             # How the text came out, never the text: without it a half-written
             # line could not be explained from the log (0.9.17).
             log(f"typed text ({len(cmd.args['text'])} characters) read back: {result.typed}")
+        if cmd.verb == "press" and isinstance(observed, dict) and observed.get("via") == "explorer-open":
+            result.window_came = True
         if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
             result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -630,6 +653,7 @@ TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
 CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
+SWITCH_ROLES = frozenset({"button", "checkbox", "menuitem"})
 NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
@@ -698,6 +722,8 @@ class SessionBrain(Brain):
         # (earlier request, Windolive's question) this request may be the
         # answer to: names in them were put before the user too.
         self.answers = ("", "")
+        self.meanings = ""  # what the user's own words in this request stand for («ذاكرتي»), or a lesson's next step
+        self._told_open = False
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
@@ -714,8 +740,8 @@ class SessionBrain(Brain):
 
     @property
     def refusals(self) -> list[Command]:
-        """Every line of this brain that the client or the gate turned down."""
-        return [s.cmd for s in self.job.refusals(self._by)]
+        """The lines of this brain that were turned down and never made up for."""
+        return self.job.never_done(self._by)
 
     @property
     def _did(self) -> list[Command]:
@@ -1040,10 +1066,18 @@ class SessionBrain(Brain):
         if how == ASK or p.verb == "suggest":
             self.job.near = action
             return []
-        self.job.linked = True
+        self.job.linked.update(action.lines)
         return [parse_line(line, index=p.index) for line in action.lines]
 
+    def _press_is_all(self):
+        return not self.on_windows() or buttons.only_a_press(clean(self.task).folded) and not jobs(self.task)
+
+    def _did_nothing(self):
+        return self.on_windows() and self._planned and not self.job.acted()
+
     def _asks(self):
+        if self.job.missing:
+            return ask_what(self.job.missing, any(is_arabic(w) for w in self.task.split()))
         if self.job.asking is not None:
             return choices.question(self.job.asking)
         return self.executor.s.near_words(self.task, self.job.near) if self.job.near is not None else None
@@ -1130,8 +1164,16 @@ class SessionBrain(Brain):
         2. A delete goes only to a name the user said (or that Windolive
            put before them in its question): never to one the model chose.
         3. A text that was written is not written a second time beside itself.
+        4. A text that nobody gave is not made up: the user is asked for it.
+        5. A setting of the PC that the request does not name stays as it is.
+        6. What is made, saved or moved goes to the place the request names.
         """
+        if (why := self._other_setting(cmd) or self._other_folder(cmd)) is not None:
+            return why
         if cmd.verb in ("type", "el_type"):
+            if self._text_is_missing():
+                self.job.missing = "write"
+                return "the user did not say what to write, and is asked for it now"
             return self._written_already(cmd)
         if cmd.verb != "window":
             return None
@@ -1155,6 +1197,67 @@ class SessionBrain(Brain):
                     "it, and write nothing else"
                 )
         return None
+
+    def _text_is_missing(self) -> bool:
+        """ "اكتب في المفكرة", and no words to write: 0.9.18 wrote a greeting
+        of its own and called it done. The question before may hold them
+        ("اكتب مرحبا" ... "وين أكتبه؟" ... "اكتبه في المفكرة")."""
+        if lacks_object(self.task) != "write":
+            return False
+        before = self.answers[0]
+        return not (before and place.asks_to_write(before) and lacks_object(before) is None)
+
+    def _heard(self) -> list[str]:
+        """The words this request rests on: its own, those of the question it
+        answers, and what the user's own words in it stand for."""
+        return clean(" ".join((self.task, *self.answers, self.meanings))).folded
+
+    def _other_setting(self, cmd) -> str | None:
+        what = None
+        if cmd.verb == "window":
+            what = levels.changes(action=str(cmd.args.get("action") or ""))
+        elif cmd.verb == "press":
+            what = levels.changes(keys=cmd.args["keys"])
+        elif cmd.verb == "el_press" and (el := command_element(cmd)) and el.get("role") in SWITCH_ROLES:
+            # A row of the Settings app's own list only shows its page.
+            what = next((w for n in element_names(el) if (w := levels.changes(switch=n))), None)
+        if what is None or cmd.raw in self.job.linked or levels.names(self._heard(), what):
+            return None
+        return (
+            f"it changes the PC's {what}, and the user did not speak of that. Leave the settings nobody asked about "
+            "as they are, and go on with what was asked"
+        )
+
+    def _other_folder(self, cmd) -> str | None:
+        """A new folder or a saved file, put where the user did not say."""
+        text = str(cmd.args.get("text") or "")
+        if cmd.verb == "open" and undo.NEW_FOLDER in text:
+            where = text.partition(undo.NEW_FOLDER)[0]
+        elif cmd.verb == "window" and cmd.args.get("action") == "save_as" and "/" in text:
+            where = text.rpartition("/")[0]
+        else:
+            return None
+        said = named.places(clean(self.task))
+        if not said or named.inside(where, said):
+            return None
+        return f'the user said where it goes: "{said[-1]}". Write that folder in the line, not "{where}"'
+
+    def _opens_by_name(self, cmd) -> str | None:
+        """A named file is opened by its name, which Windows finds, before
+        anything is clicked by its looks. Said once: what the user means may
+        be inside the window in front."""
+        if cmd.verb not in ("click", "double") or self._told_open or is_browser(self.frontmost_app()):
+            return None
+        if any(s.cmd.verb == "open" for s in self.job.steps):
+            return None
+        name = next((n for part in parts(self.task) if (n := named.one_to_open(clean(part)))), "")
+        if not name:
+            return None
+        self._told_open = True
+        return (
+            f"the user named what to open. Write open {quote(name)}: Windows finds it by its name, wherever it is. Only "
+            "if that fails, or it is something inside the window in front, click it"
+        )
 
     def _written_already(self, cmd) -> str | None:
         """0.9.17: asked to look at what it had written, a weak model wrote
@@ -1196,7 +1299,7 @@ class SessionBrain(Brain):
             if is_arabic(self.task) and not is_arabic(text) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4:
                 self._told_language = True
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
-        if (why := self._other_numbers(cmd)) is not None:
+        if (why := self._other_numbers(cmd) or self._opens_by_name(cmd)) is not None:
             return why
         if (
             cmd.verb == "el_press"

@@ -513,13 +513,62 @@ fn open_profile(b: &'static Browser, asked: Option<&str>) -> Result<Option<&'sta
     };
     let Some(exe) = browser_exe(b) else { return Ok(None) };
     // `dir` is one of the browser's own folders, letters and digits only.
-    shell_open(
+    let via = shell_open(
         &HSTRING::from(exe),
         &format!("--profile-directory=\"{dir}\""),
         "open-app",
         b.name,
-    )
-    .map(Some)
+    )?;
+    let front = window::front();
+    let came = via != "open-starting"
+        && window::list()
+            .iter()
+            .any(|(h, w)| *h == front && w.exe.eq_ignore_ascii_case(b.exe));
+    *PROFILE_OF.lock().unwrap_or_else(|p| p.into_inner()) = came.then_some((front, dir));
+    Ok(Some(via))
+}
+
+/// The window of the profile opened last, and its folder. Nothing on a
+/// browser's window says whose profile it is.
+static PROFILE_OF: Mutex<Option<(isize, String)>> = Mutex::new(None);
+
+/// `open TARGET` for a web page, when the window in front is that browser on
+/// a new, empty page: the window, and the address to go to in it. Opening
+/// the browser and then searching left the empty page beside the search
+/// (0.9.18). A page with something on it is left alone.
+pub fn in_blank_page(target: &str) -> Option<(isize, String)> {
+    let (head, url) = launch::web_page(target)?;
+    let (h, w) = window::list().into_iter().next()?;
+    if h != window::front() || w.minimized || !launch::blank_page(&w.title) {
+        return None;
+    }
+    let (name, profile) = launch::split_profile(&head);
+    let b = if launch::is_any_browser(name) {
+        launch::browser_by_prog_id(&default_browser_id()?)?
+    } else {
+        launch::browser_named(name)?
+    };
+    if !w.exe.eq_ignore_ascii_case(b.exe) {
+        return None;
+    }
+    if profile.is_some() {
+        let all = local_state(b).map(|s| launch::profiles(&s)).unwrap_or_default();
+        let asked = launch::pick_profile(b, &all, profile, true).ok()?;
+        let known = PROFILE_OF.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // Whose window it is has to be known, not guessed.
+        if let Some(dir) = asked
+            && known != Some((h, dir))
+        {
+            return None;
+        }
+    }
+    Some((h, url))
+}
+
+/// Has the page in window `h` something on it now? Waited for as long as a
+/// link's page is.
+pub fn page_came(h: isize) -> bool {
+    window::seen(|| !launch::blank_page(&probe::title(h)), LINK_SEEN_WAIT)
 }
 
 /// `url` in the browser `head` names ("Edge", "Chrome profile Work"): a new

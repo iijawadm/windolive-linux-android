@@ -217,11 +217,20 @@ pub fn forward_progress(log: fn(&str)) {
     let _ = FORWARD.set(log);
 }
 
-/// A line worth the app's log while the brain runs.
+/// A line worth the app's log while the brain runs. How each request ended
+/// is one ("request 3 (voice): done in 1.2 s"): it holds no words of anyone.
 pub fn is_progress(line: &str) -> bool {
-    ["planner:", "live step:", "live check:", "timing:", "model call failed"]
-        .iter()
-        .any(|p| line.starts_with(p))
+    [
+        "planner:",
+        "live step:",
+        "live check:",
+        "timing:",
+        "model call failed",
+        "request ",
+        "typed text (",
+    ]
+    .iter()
+    .any(|p| line.starts_with(p))
 }
 
 fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>>) -> JoinHandle<()> {
@@ -351,6 +360,13 @@ mod tests {
 
     fn free_addr() -> SocketAddr {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    }
+
+    #[test]
+    fn how_a_request_ended_reaches_the_log() {
+        assert!(is_progress("request 3 (voice): unchecked in 4.1 s"));
+        assert!(is_progress("typed text (12 characters) read back: seen"));
+        assert!(!is_progress("Requests are off") && !is_progress("model says request 3"));
     }
 
     #[test]

@@ -146,6 +146,8 @@ def proof(cmd: Command, res) -> str:
         return UNSEEN if getattr(res, "opened_starting", False) else SEEN
     if cmd.verb == "press" and set(cmd.args["keys"]) & SHOWS_NOTHING:
         return SEEN  # a media or volume key: it cannot miss, and no screen shows it
+    if cmd.verb == "press" and getattr(res, "window_came", False):
+        return SEEN
     if cmd.verb == "press" and getattr(res, "copied", None) is not None:
         return SEEN if res.copied else NOT_COPIED
     return UNSEEN if cmd.verb in _HANDS else SEEN
@@ -160,8 +162,14 @@ LOOK_BEFORE_DONE = (
 # A press that changed the screen proves nothing where a file is saved: the
 # change can be the program's "the path does not exist" (0.9.13, "saved" said
 # three times over that window). The model looks at the result itself.
-# Only the order to save: "اختر عدم الحفظ" / "don't save" is a button to press.
-SAVES = re.compile(r"(?<![\u0600-\u06ff])و?ت?(?:[اإ]حفظ|تحفظ|حفظ(?=ي|ه|ها|\s))|(?<!n't )(?<!not )\bsave\b", re.I)
+# Only the order to save, wherever it stands in the sentence ("... واضغط حفظ",
+# "اضغط زر الحفظ"): "اختر عدم الحفظ", "لا تحفظ" and "don't save" are not one.
+SAVES = re.compile(
+    r"(?<![\u0600-\u06ff])(?<!عدم )(?<!لا )(?<!ما )(?<!بدون )(?<!غير )و?ت?(?:[اإ]حفظ|تحفظ|حفظ(?=ي|ه|ها|\s|[^\w]|$))"
+    r"|(?:[اإ]?ضغط\w*|دوس\w*|[اإ]نقر\w*|زر)\s+(?:على\s+|في\s+)?(?:زر\s+)?الحفظ(?!\w)"
+    r"|(?<!n't )(?<!not )\bsave\b",
+    re.I,
+)
 # Lines that can miss: the click lands beside its target, the text goes to
 # another field. `open` and `window` are checked by the client itself.
 CAN_MISS = frozenset({"click", "double", "drag", "type", "el_press", "el_type", "el_focus"})
@@ -2553,6 +2561,15 @@ class Brain:
         the client checked the result itself: no model has to look again."""
         return None
 
+    def _press_is_all(self) -> bool:
+        """Did the user ask for one press and nothing else?"""
+        return True
+
+    def _did_nothing(self) -> bool:
+        """Did no line of this request do anything on the PC? A brain without
+        a record of the request cannot tell."""
+        return False
+
     def _shown_done(self) -> bool:
         """Does anything but the model's word show that the request was done?
         Asked only when no decider can judge the screen (the offline one has
@@ -2833,8 +2850,12 @@ class Brain:
                     # the screen answered: a dialog closed, a page changed. No
                     # model has to look again (0.9.10: the weaker model used
                     # its extra look to reopen the program it had just closed).
+                    # That a press was answered is all of the request only when
+                    # a press was all of it (0.9.18: "select the latest
+                    # screenshot" was "done" after any press).
                     self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
-                    blind = offline = False
+                    blind = False
+                    offline = not self._press_is_all()
                 if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
@@ -2900,7 +2921,9 @@ class Brain:
                 # The offline decider answers 0.5 to every step_done, which
                 # is no opinion (0.9.17: "saved", with no save line at all).
                 # Then only the record of the request can show that it is done.
-                result.unseen = offline and not self._shown_done()
+                # And a request for which nothing ran was not done, whoever
+                # judged the screen (0.9.18: "done" for a tick in the app's own list).
+                result.unseen = (offline and not self._shown_done()) or self._did_nothing()
                 break
             # Let the screen react before the next observation.
             await self._settle()

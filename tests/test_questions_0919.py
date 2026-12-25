@@ -45,11 +45,36 @@ def test_the_next_words_are_the_text_word_for_word(monkeypatch):
         await pc.ask("اكتب")
         assert asked_what_to_write(pc) and "وش أكتب" in pc.said[-1]
         await pc.ask("مرحباً، هذا اختبار")
-        assert pc.s.tasks.recent(1)[0].title == "اكتب: مرحباً، هذا اختبار"
+        assert pc.s.tasks.recent(1)[0].title == "اكتب: «مرحباً، هذا اختبار»"
         assert pc.s.open_question is None
 
     built = play(monkeypatch, script, planner='done "ok"\n')
-    assert len(built) >= 1 and "اكتب: مرحباً، هذا اختبار" in str(built[0])
+    assert len(built) >= 1 and "اكتب: «مرحباً، هذا اختبار»" in str(built[0])
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["مرحبا", "ذكرني بعد ساعة أسكر الباب", "افتح الباب وبعدين سكر النافذة", "اجتماع الساعة 5, thanks"],
+)
+def test_the_whole_request_goes_to_the_planner_with_the_words_as_text(monkeypatch, words):
+    async def script(pc):
+        await pc.ask("اكتب في المفكرة")
+        assert asked_what_to_write(pc)
+        lines = await pc.ask(words)
+        assert lines == ['open "Notepad"', f'type "{words}"'], pc.said
+
+    built = play(monkeypatch, script, planner=f'open "Notepad"\ntype "{words}"\ndone "ok"\n')
+    assert f"اكتب في المفكرة: «{words}»" in str(built[0])
+
+
+def test_the_planner_that_would_make_up_a_text_ends_in_the_same_question(monkeypatch):
+    async def script(pc):
+        s = pc.s
+        monkeypatch.setattr(s, "_near_question", lambda *a: None)
+        await pc.ask("اكتب في المفكرة")
+        assert asked_what_to_write(pc)
+
+    play(monkeypatch, script, planner='open "Notepad"\ntype "السلام عليكم"\ndone "ok"\n')
 
 
 def test_a_known_command_runs_instead_and_ends_the_question(monkeypatch):

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..commands import MUTATING, Command
+from ..fast.text import fold, words
 
 OK = "ok"  # the client ran it and reported no error
 FAILED = "failed"  # the client refused it or could not do it
@@ -41,6 +42,22 @@ class Step:
         return str(self.cmd.args.get("text") or "")
 
 
+_POINTS = frozenset({"click", "double", "el_press"})
+
+
+def _makes_up(refused: Step, later: Step) -> bool:
+    if later.cmd.raw == refused.cmd.raw:
+        return True
+    if refused.cmd.verb in _POINTS and later.cmd.verb in _POINTS:
+        return True  # it was aimed at again
+    if (refused.cmd.verb, refused.action) != (later.cmd.verb, later.action):
+        return False
+    if refused.cmd.verb not in ("open", "window"):
+        return False
+    a, b = ({fold(w) for w in words(s.target)} for s in (refused, later))
+    return bool(a & b) if a else bool(refused.action)
+
+
 @dataclass
 class Job:
     id: int = 0  # the task's id; 0 for lines that belong to no task
@@ -56,7 +73,12 @@ class Job:
     # A fixed command the planner says the request may mean: the code asks
     # "do you mean ...?" (fast.catalog.Action).
     near: object | None = None
-    linked: bool = False  # a fixed command ran because the model said so: its words are not learned from that
+    # The lines of fixed commands that ran because the model said the request
+    # means them (Session.linked). Its words are not learned from that.
+    linked: set[str] = field(default_factory=set)
+    # What the request does not say and only the user can ("write": the text).
+    # The code asks for it, and nothing is done until they say it.
+    missing: str = ""
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read
@@ -84,6 +106,17 @@ class Job:
         """The lines the client or the gate turned down."""
         return [s for s in self.steps if s.state in (FAILED, DENIED) and by in (None, s.by)]
 
+    def never_done(self, by: int | None = None) -> list[Command]:
+        """The refused lines that nothing made up for: the same line, or the
+        same act on the same thing by another of its names, did not work
+        later (0.9.18: closed at the second try, and "it was not closed")."""
+        left = []
+        for i, s in enumerate(self.steps):
+            if s.state in (FAILED, DENIED) and by in (None, s.by):
+                if not any(t.state == OK and _makes_up(s, t) for t in self.steps[i + 1 :]):
+                    left.append(s.cmd)
+        return left
+
     def last_refusal(self, by: int | None = None) -> Step | None:
         """The newest line that did not run because the client, the gate or
         the code's own repeat guard said no."""
@@ -95,6 +128,11 @@ class Job:
         """The names a `window ACTION "NAME"` line worked on, in order."""
         return [s.target for s in self.steps if s.state == OK and s.action == action and s.target]
 
+    def acted(self) -> list[Step]:
+        """The lines that did something on the PC; a note, or a tick in
+        Windolive's own list, is none."""
+        return [s for s in self.worked() if s.cmd.verb in MUTATING - {"note"}]
+
     def shown_done(self, parts: int = 1, saves: bool = False) -> bool:
         """Does the record itself show that the request was done? `parts`:
         how many jobs its words hold; `saves`: they ask for a file to be
@@ -102,7 +140,7 @@ class Job:
         keys and clicks are not, and a window brought to the front, a wait or
         words on the screen show nothing about the request."""
         did = [s for s in self.worked() if s.cmd.verb in MUTATING - {"copy", "scroll"} and s.action != "front"]
-        if len(did) < max(1, parts) or self.owed is not None:
+        if len(did) < max(1, parts) or self.owed is not None or self.missing:
             return False
         if saves and not any(s.action == "save_as" for s in did):
             return False
