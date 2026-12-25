@@ -139,11 +139,11 @@ def unchecked(b, result, ar: bool) -> str:
 def composed(b, ar: bool) -> str:
     """What was written, when its words are not the user's own ("write a poem
     about the sea"): only they can tell whether it is what they meant."""
-    said = {fast.text.fold(w) for w in fast.words(" ".join((b.task, *b.answers)))}
     for s in reversed(b.job.worked()):
         if s.cmd.verb not in ("type", "el_type"):
             continue
         text = " ".join(s.cmd.args["text"].split())
+        said = {fast.text.fold(w) for w in fast.words(" ".join((b.task, *b.answers)))}
         if {fast.text.fold(w) for w in fast.words(text)} <= said:
             return ""
         text = text if len(text) <= MAX_WROTE else text[:MAX_WROTE].rstrip() + "..."
