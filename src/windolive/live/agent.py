@@ -38,6 +38,7 @@ from ..server.broker import claimed
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .memory import Memory, MemoryError_
+from .voice_out import VoiceOut
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Windolive, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -72,11 +73,9 @@ Answer in the language the user speaks (Arabic when they speak Arabic). Work in 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
-OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
 # the client starts playing a little after the audio arrives here.
 PLAYBACK_SLACK_S = 1.0
-NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 STILL_RECORDING = (
@@ -260,7 +259,6 @@ def diff_box(prev: Picture | None, cur: Picture, threshold: int = 24) -> tuple[f
     return frac, full
 
 
-HOLD_S = 1.5  # the voice is held at most this long for its own words to arrive
 UNSAID_NOTE = (
     "[Windolive note] Your last sentence was NOT played to the user: it said that something was done, and nothing "
     "shows that. What is known: {} Tell the user only that, in a few words."
@@ -623,7 +621,8 @@ class LiveAgent:
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
-        self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        # The way of its sound to the speaker (voice_out.py).
+        self.voice = VoiceOut(lambda pcm: self.s.emit_media(3, pcm), lambda: self.s.clock.now())
         self.replying = False  # the model is in the middle of a spoken reply
         self.last_reply = ""  # what the voice said last, whole
         self.user_talking = False
@@ -631,11 +630,8 @@ class LiveAgent:
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
         self.heard_stop = False
-        # The gate between the voice and the user: its sound waits until the
-        # words of it are known, and a sentence that claims a result nobody
-        # recorded (server/broker.py `backs`) is not played.
-        self.held_voice: list[bytes] = []
-        self.held_t = 0.0  # when the first held piece came
+        # The gate between the voice and the user: a sentence that claims a
+        # result nobody recorded (server/broker.py `backs`) is not played.
         self.has_words = False  # this voice model sends the words of what it says
         self.unsaid = False  # the rest of this reply is dropped
         self.corrected = False  # told once since the user last spoke
@@ -697,6 +693,7 @@ class LiveAgent:
         except Exception:  # noqa: BLE001
             pass
         self.cancel_tools()
+        self.voice.close()
         for note in list(self.notes):
             note.cancel()
         # A provider disconnect initiates shutdown from the event loop task itself.
@@ -882,11 +879,11 @@ class LiveAgent:
             self.agent_text += ev.text
             if not self._may_say(self.agent_text):
                 self.unsaid = True
-                self.held_voice.clear()
+                self._voice_ended(self.voice.drop())
                 self.agent_text = ""
                 return
             self.spoke = True
-            await self._play_held()
+            await self.voice.words_came()
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
@@ -894,11 +891,7 @@ class LiveAgent:
                 if self.hush or self.unsaid:
                     return
                 self.spoke = True
-                if not self.held_voice:
-                    self.held_t = s.clock.now()
-                self.held_voice.append(ev.audio)
-                if not self.smart or not self.has_words or s.clock.now() - self.held_t > HOLD_S:
-                    await self._play_held()
+                await self.voice.push(ev.audio, checked=self.smart and self.has_words)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
@@ -916,14 +909,13 @@ class LiveAgent:
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
-            self.held_voice.clear()
+            self._voice_ended(self.voice.silenced())
             self.replying = self.unsaid = False
-            self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             self.replying = False
-            await self._play_held()
+            self._voice_ended(await self.voice.finish())
             await self._correct()
             if self.working_on is not None and self.spoke:
                 self.hush = True
@@ -953,12 +945,9 @@ class LiveAgent:
         door, claim = getattr(self.s, "broker", None), claimed(text)
         return door is None or claim is None or door.backs(claim, self.user_spoke_t)
 
-    async def _play_held(self) -> None:
-        held, self.held_voice = self.held_voice, []
-        now = self.s.clock.now()
-        for audio in held:
-            self.playing_until = max(now, self.playing_until) + len(audio) / 2 / OUT_RATE
-            await self.s.emit_media(3, audio)
+    def _voice_ended(self, how: str) -> None:
+        if how:
+            print(how, file=sys.stderr, flush=True)  # "timing:" lines reach the app's log
 
     async def _correct(self) -> None:
         """A sentence was held back: the voice is told what is known, once
@@ -1000,8 +989,8 @@ class LiveAgent:
             if not task.done():
                 self._barged.add(cid)
                 task.cancel()
-        if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
-            self.playing_until = NOT_PLAYING
+        if s.clock.now() < self.voice.until + PLAYBACK_SLACK_S:
+            self._voice_ended(self.voice.silenced())
             self.agent_text = ""
             self.metrics.interrupts += 1
             self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
@@ -1013,7 +1002,7 @@ class LiveAgent:
         voice, and refuse its tool calls until the user speaks again."""
         s = self.s
         self.heard_stop = True
-        self.playing_until = NOT_PLAYING
+        self._voice_ended(self.voice.silenced())
         self.agent_text = ""
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
