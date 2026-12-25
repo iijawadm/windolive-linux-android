@@ -1868,6 +1868,20 @@ APPS: tuple[App, ...] = (
         ("المستندات", "مستنداتي", "الدوكيومنتس", "مجلد المستندات", "documents", "my documents"),
     ),
     App("مجلد الصور", _open("Pictures"), ("مجلد الصور", "صوري", "pictures", "my pictures", "pictures folder")),
+    App(
+        "مجلد لقطات الشاشة",
+        _open("Screenshots"),
+        (
+            "لقطات الشاشه",
+            "مجلد لقطات الشاشه",
+            "مجلد اللقطات",
+            "مجلد screenshots",
+            "screenshots",
+            "screenshots folder",
+            "my screenshots",
+        ),
+    ),
+    App("ون درايف", _open("OneDrive"), ("ون درايف", "وان درايف", "مجلد ون درايف", "onedrive", "one drive")),
     App("مجلد الفيديو", _open("Videos"), ("مجلد الفيديوهات", "الفيديوهات", "فيديوهاتي", "videos", "my videos")),
     App("مجلد الموسيقى", _open("Music"), ("مجلد الموسيقى", "مجلد الاغاني", "music folder", "my music")),
     # Every place of Windows people ask for by name (launch.rs resolves it).

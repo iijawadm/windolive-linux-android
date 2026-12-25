@@ -87,6 +87,9 @@ class Plan:
     # ("do you mean ...?" was confirmed): these words, and the command they
     # mean. Kept as a lesson once it has worked.
     means: tuple[str, str] | None = None
+    # The lines rest on the newest file of this kind (named.LATEST stands for
+    # it), and the person hears which one it was.
+    latest: str = ""
 
 
 # ------------------------------------------------------------------ words
@@ -614,6 +617,21 @@ def match_level(w: Words, key: str, about: str | None = None) -> Plan | None:
 
 def match_pc(w: Words, key: str) -> Plan | None:
     """The selected files, the Recycle Bin, a recording: see files.py."""
+    if (asked := named.latest(w)) is not None and not files.last_recording(w.folded):
+        do, what, to = asked
+        lines = [f"window latest_file {quote(what)}"]
+        if do == "open":
+            lines.append(f'open "{named.LATEST}"')
+        elif do:
+            lines.append(f'window {do} "{named.LATEST}{f" > {to}" if to else ""}"')
+        verb = {"open": "فتح ", "select_file": "تحديد ", "delete_files": "حذف ", "copy_files": "نسخ ", "": ""}
+        said = f"{verb.get(do, 'نقل ')}{named.latest_label(what, True)}"
+        return Plan(tuple(lines), said, kind="files", id=do or "latest_file", key=key, latest=what)
+    if to := named.screenshot_to(w):
+        shot = next(a for a in catalog.ACTIONS if a.id == "screenshot")
+        move = f'window move_files "{named.LATEST} > {to}"'
+        lines = (*shot.lines, 'window latest_file "Files/screenshot"', move)
+        return Plan(lines, f"لقطة شاشة في {to}", kind="files", id="screenshot_to", key=key)
     if (put := files.place_files(w.folded)) is not None:
         action, place = put
         said = ("نسخ" if action == "copy_files" else "نقل") + f" الملف المحدد إلى {place}"
@@ -624,6 +642,11 @@ def match_pc(w: Words, key: str) -> Plan | None:
         what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
         said = f"{'نسخ' if action == 'copy_files' else 'نقل'} {what} إلى {place.removeprefix('Files/')}"
         return Plan((f"window {action} {quote(line)}",), said, kind="files", id=action, key=key)
+    if line := named.renames(w):
+        what, _, new = line.rpartition(" > ")
+        what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
+        said = f"تغيير اسم {what} إلى «{new}»"
+        return Plan((f"window rename_file {quote(line)}",), said, kind="files", id="rename_file", key=key)
     if what := named.deletes(w):
         said = f"حذف «{what.rpartition('/')[2]}» (إلى سلة المحذوفات)"
         return Plan((f"window delete_files {quote(what)}",), said, kind="files", id="delete_files", key=key)
@@ -1013,6 +1036,27 @@ def closes_as_said(text: str, name: str) -> bool:
     return False
 
 
+_A_WINDOW = _f("نافذه النافذه نوافذ النوافذ شباك برنامج البرنامج تطبيق التطبيق window windows app program")
+# Something inside a window: a page's own message, a tab. Its cross is pressed.
+_IN_A_WINDOW = _f(
+    "تبويب التبويب تاب صفحه الصفحه اعلان الاعلان الاعلانات منبثقه المنبثقه رساله الرساله اشعار الاشعار تنبيه التنبيه "
+    "tab page ad ads popup pop dialog message banner notification"
+)
+
+
+def closes_a_window(text: str) -> bool:
+    """Does the request, or a part of it, close a window or a program?"""
+    for piece in parts(split(text).text):
+        w = drop_place(clean(piece))
+        if not w.folded or set(w.folded) & _IN_A_WINDOW or guarded(piece, w) is not None:
+            continue
+        if action_of(w.folded[0]) == "close":
+            known = match_window(w, "")
+            if set(w.folded) & _A_WINDOW or known is not None and known.id == "close":
+                return True
+    return False
+
+
 def longer_name(folded: list[str], opened: str) -> str | None:
     """The user said "كلاود كود" and the line names "Claude": the program they
     said, when its name only starts with the one in the line."""
@@ -1069,8 +1113,12 @@ def finishes(text: str, action: str) -> bool:
         # One file, said another way. "أ وب" are two, and so is "الملفات".
         one_job = not any(x.startswith("و") for x in w.folded) and not set(w.folded) & (named._SEVERAL | _EVERY)
         return one_job and files.moves_files(w.folded) and guarded(text, w) is None
+    if (asked := named.latest(w)) is not None:
+        return asked[0] == action
     if action == "delete_files":
         return bool(named.deletes(w))
+    if action == "rename_file":
+        return bool(named.renames(w))
     if action in ("record_start", "record_stop"):
         return files.records(w.folded) == action
     return len(w) <= 5 and _VERBS.get(w.folded[0]) == action and guarded(text, w) is None
@@ -1177,7 +1225,8 @@ def one(
         w = w.take(0, len(w) - 1)
     whole, w = w, drop_place(w)
     key = key_of(text)
-    if ("?" not in text and "؟" not in text or guarded(text, w) != "question") and (p := match_pc(whole, key)):
+    asks = ("?" in text or "؟" in text) and guarded(text, w) == "question"
+    if (not asks or (named.latest(whole) or ("open",))[0] == "") and (p := match_pc(whole, key)):
         return p, "ok"  # "قص الملف وحطه على سطح المكتب" is one job
     if p := match_browser_search(whole, key):
         return p, "ok"

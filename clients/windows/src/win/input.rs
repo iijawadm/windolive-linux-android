@@ -533,6 +533,7 @@ impl Input for WinInput {
         Some(Device {
             recording: Some(super::film::on()),
             writing: Some(super::window::writing()),
+            found: super::files::found(),
         })
     }
 
@@ -569,7 +570,11 @@ impl Input for WinInput {
             WindowAction::MoveFiles | WindowAction::CopyFiles => {
                 return super::files::send(name, action == WindowAction::CopyFiles);
             }
+            WindowAction::RenameFile => return super::files::rename(name),
+            WindowAction::RenameBack => return super::files::rename_back(),
             WindowAction::DeleteFiles => return super::files::delete(name),
+            WindowAction::LatestFile => return super::files::latest(name),
+            WindowAction::SelectFile => return super::files::select(name),
             WindowAction::ShowMoved => return super::files::show_moved(),
             WindowAction::BluetoothOn | WindowAction::BluetoothOff => {
                 return super::radio::bluetooth(action == WindowAction::BluetoothOn);
@@ -621,6 +626,9 @@ impl Input for WinInput {
             ),
             Mode::Drive if target.is_none() && crate::launch::opens_explorer(events, &self.held.names()) => {
                 self.open_explorer(events)
+            }
+            Mode::Drive if target.is_none() && crate::launch::saves_screen(events, &self.held.names()) => {
+                super::files::screenshot(|| self.drive(events, None))
             }
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),

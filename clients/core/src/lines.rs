@@ -156,7 +156,7 @@ impl Level {
 }
 
 /// What `window` can do to a window.
-pub const WINDOW_ACTIONS: [&str; 37] = [
+pub const WINDOW_ACTIONS: [&str; 41] = [
     "minimize",
     "maximize",
     "restore",
@@ -179,7 +179,11 @@ pub const WINDOW_ACTIONS: [&str; 37] = [
     "unmute",
     "move_files",
     "copy_files",
+    "rename_file",
+    "rename_back",
     "delete_files",
+    "latest_file",
+    "select_file",
     "empty_bin",
     "record_start",
     "record_stop",
@@ -476,12 +480,25 @@ pub fn parse(line: &str) -> Result<Line, String> {
             {
                 return Err("save_as needs a folder and a name: \"Desktop/Report\"".into());
             }
-            if action == "delete_files"
+            if matches!(action.as_str(), "delete_files" | "latest_file" | "select_file")
                 && !name
                     .rsplit_once('/')
                     .is_some_and(|(at, n)| !at.trim().is_empty() && !n.trim().is_empty())
             {
-                return Err("delete_files needs a folder and a name: \"Desktop/Old report\"".into());
+                return Err(format!("{action} needs a folder and a name: \"Desktop/Old report\""));
+            }
+            if action == "rename_file"
+                && !match name.rsplit_once(" > ") {
+                    Some((what, new)) => {
+                        !new.trim().is_empty()
+                            && what
+                                .rsplit_once('/')
+                                .is_some_and(|(at, n)| !at.trim().is_empty() && !n.trim().is_empty())
+                    }
+                    None => !name.trim().is_empty() && !name.contains(['/', '>']),
+                }
+            {
+                return Err("rename_file needs a folder, a name and the new name: \"Desktop/Old > New\"".into());
             }
             if matches!(action.as_str(), "move_files" | "copy_files") && name.trim().is_empty() {
                 return Err(format!("{action} needs a folder: \"Desktop\""));
@@ -731,6 +748,14 @@ mod tests {
         assert!(parse("window delete_files").is_err());
         assert!(parse(r#"window delete_files "Desktop""#).is_err());
         assert_eq!(parse("window hide_icons"), w("hide_icons", ""));
+        assert_eq!(
+            parse(r#"window rename_file "Desktop/تقرير > تقرير نهائي""#),
+            w("rename_file", "Desktop/تقرير > تقرير نهائي")
+        );
+        assert_eq!(parse(r#"window rename_file "Trip""#), w("rename_file", "Trip"));
+        for bad in ["", "Report > Final", "Desktop/Report > ", "Desktop/Report", " > Final"] {
+            assert!(parse(&format!("window rename_file {bad:?}")).is_err(), "{bad}");
+        }
         assert_eq!(
             parse(r#"window save_as "Desktop/قصيدة""#),
             w("save_as", "Desktop/قصيدة")

@@ -47,7 +47,13 @@ pub fn file(want: &str, have: &[String]) -> Result<String, usize> {
 /// A name that was heard, not read: every word said is in the file's name,
 /// one letter off at most ("العلم" and "علم"). Only when one file fits.
 fn near(wanted: &str, have: &[String]) -> Result<String, usize> {
-    let said: Vec<&str> = wanted.split(' ').filter(|w| w.chars().count() > 1).collect();
+    // A number is part of the name however short it is: "Report 2" is never
+    // "Report" (0.9.18). Other single letters are slips of the ear.
+    let number = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+    let said: Vec<&str> = wanted
+        .split(' ')
+        .filter(|w| w.chars().count() > 1 || number(w))
+        .collect();
     // One short word fits too much.
     if said.iter().map(|w| w.chars().count()).sum::<usize>() < 4 {
         return Err(0);
@@ -105,6 +111,7 @@ pub fn normalize(name: &str) -> String {
             'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
             'ة' => 'ه',
             'ى' => 'ي',
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
             c if c.is_alphanumeric() => c,
             _ => ' ',
         })
@@ -343,6 +350,17 @@ mod tests {
         assert_eq!(file("report 2026", &have), Ok(have[2].clone()));
         assert_eq!(file("report 2027", &have), Err(0));
         assert_eq!(file("تقرير", &have), Err(0));
+    }
+
+    #[test]
+    fn a_number_in_a_name_is_part_of_it() {
+        let have = names(&["Report.docx", "تقرير.docx"]);
+        assert_eq!(file("Report 2", &have), Err(0));
+        assert_eq!(file("تقرير 2", &have), Err(0));
+        let have = names(&["Report.docx", "Report 2.docx", "تقرير.docx", "تقرير 2.docx"]);
+        assert_eq!(file("Report 2", &have), Ok(have[1].clone()));
+        assert_eq!(file("تقرير ٢", &have), Ok(have[3].clone()));
+        assert_eq!(file("تقرير", &have), Ok(have[2].clone()));
     }
 
     #[test]

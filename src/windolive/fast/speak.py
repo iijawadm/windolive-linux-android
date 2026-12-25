@@ -7,6 +7,10 @@ and a client's refusal the reason a person needs.
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
+
+from ..clock import spoken_time
 from ..commands import LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
 from .files import browser_search
@@ -23,6 +27,7 @@ _WINDOW = {
     "move_files": ("نقل الملف إلى", "move the file to"),
     "copy_files": ("نسخ الملف إلى", "copy the file to"),
     "save_as": ("حفظ الملف باسم", "save the file as"),
+    "select_file": ("تحديد", "select"),
     "sort_name": ("ترتيب بالاسم", "sort by name"),
     "sort_date": ("ترتيب بالتاريخ", "sort by date"),
     "sort_size": ("ترتيب بالحجم", "sort by size"),
@@ -37,6 +42,7 @@ _WHOLE = {
     "unmute": ("إرجاع الصوت", "turn the sound back on"),
     "volume": ("ضبط الصوت", "set the volume"),
     "brightness": ("ضبط السطوع", "set the brightness"),
+    "rename_back": ("إرجاع الاسم القديم", "give the file its old name back"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
     "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
     "hide_icons": ("إخفاء أيقونات سطح المكتب", "hide the desktop icons"),
@@ -108,6 +114,15 @@ _WHY = {
         "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وحدة وقل لي من جديد",
         "I could not see which file is selected; click it once and tell me again",
     ),
+    "files_no_latest": ("ما فيه ملف من هذا النوع هناك", "there is no file of that kind there"),
+    "onedrive_off": (
+        "ون درايف مو مفعّل على جهازك، فما فتحت شي",
+        "OneDrive is not set up on this computer, so nothing was opened",
+    ),
+    "shot_none": (
+        "ضغطت اختصار اللقطة، بس ويندوز ما حفظ صورة جديدة، يعني ما انحفظت",
+        "I pressed the screenshot keys, but Windows saved no new picture",
+    ),
     "files_missing": (
         "ما لقيت شي بهذا الاسم هناك، وما لمست غيره",
         "nothing there has that name, and nothing else was touched",
@@ -120,6 +135,11 @@ _WHY = {
         "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل مع نوعه",
         "several have that name; say the whole name with its ending",
     ),
+    "files_taken": (
+        "فيه شي بهذا الاسم هناك من قبل، وما استبدلته. قل اسم ثاني",
+        "something there has that name already, and I did not replace it; say another name",
+    ),
+    "files_named": ("اسمه كذا من قبل", "that is its name already"),
     "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
     "files_failed": (
         "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",
@@ -154,6 +174,14 @@ _WHY = {
         "I do not know this program's Save as; bring the document to the front and tell me again",
     ),
     "save_exists": ("فيه ملف بنفس الاسم هناك، وما استبدلته", "a file with that name is there already; it was kept"),
+    "save_folder": (
+        "فيه مجلد بنفس الاسم هناك، فما حفظت شي. وش أسمي الملف؟",
+        "a folder there has that name, so nothing was saved. What shall I call the file?",
+    ),
+    "save_not": (
+        "المستند مفتوح عندك وما انحفظ، وسكّرت نافذة الحفظ",
+        "the document is still open and was not saved; I closed the Save window",
+    ),
     "save_unseen": ("البرنامج ما فتح نافذة الحفظ", "the program did not open its Save window"),
     "save_asks": (
         "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
@@ -216,7 +244,19 @@ def step(line: str | Command, ar: bool) -> str:
             words = clean(found[1])
             return f"البحث عن «{words}»" if ar else f"search for “{words}”"
         name = clean(text.partition(" profile ")[0].removeprefix("https://").removeprefix("www."))
-        if name.startswith(("Files/", "Desktop/", "Downloads/", "Documents/", "Pictures/", "Music/", "Videos/")):
+        if name.startswith(
+            (
+                "Files/",
+                "Desktop/",
+                "Downloads/",
+                "Documents/",
+                "Pictures/",
+                "Music/",
+                "Videos/",
+                "Screenshots/",
+                "OneDrive/",
+            )
+        ):
             name = name.rpartition("/")[2]
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
@@ -232,10 +272,20 @@ def step(line: str | Command, ar: bool) -> str:
             what = what.rpartition("/")[2]
             verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
             return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
+        if action == "rename_file":
+            what, _, new = name.rpartition(" > ")
+            what = what.rpartition("/")[2]
+            if ar:
+                return f"تغيير اسم «{what}» إلى «{new}»" if what else f"تغيير اسم الملف المحدد إلى «{new}»"
+            return f"rename “{what}” to “{new}”" if what else f"rename the selected file to “{new}”"
+        if action == "latest_file":
+            from .named import latest_label
+
+            return f"البحث عن {latest_label(name, True)}" if ar else f"look for {latest_label(name, False)}"
         if action == "delete_files":
             what = clean(str(p.args["text"]).rpartition("/")[2])
             return f"حذف «{what}» (إلى سلة المحذوفات)" if ar else f"delete “{what}” (to the Recycle Bin)"
-        if action == "save_as":
+        if action in ("save_as", "select_file"):
             name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
         if ar:
@@ -251,6 +301,20 @@ def step(line: str | Command, ar: bool) -> str:
     if verb in _VERBS:
         return _VERBS[verb][i]
     return "الضغط على الشاشة" if ar else "click on the screen"
+
+
+def latest_found(what: str, name: str, at: float, ar: bool) -> str:
+    """ "آخر لقطة: Screenshot (12)، اليوم 9:15 صباحاً": the file's own name
+    and time, never what a model read off the screen."""
+    from .named import latest_label
+
+    when = datetime.fromtimestamp(at)
+    time = spoken_time(when, ar)
+    if when.date() == datetime.now().date():
+        time = f"{'اليوم' if ar else 'today'} {time}"
+    file = clean(re.sub(r"\.\w{1,5}$", "", name.rpartition("/")[2]))
+    label = latest_label(what, ar)
+    return f"{label}: {file}، {time}." if ar else f"{label[0].upper()}{label[1:]}: {file}, {time}."
 
 
 # A request for which nothing ran, whatever the model says about it.
