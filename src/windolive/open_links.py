@@ -47,6 +47,17 @@ def _readable(link: str) -> bool:
     return unquote(link).isprintable()
 
 
+def opens_message(name: str) -> bool:
+    """Gmail's compose page with whom a message is for, its subject and its
+    text filled in, and nothing else. Opening it sends nothing: the person
+    reads the message there and presses Send."""
+    rest = name.strip().removeprefix(GMAIL_COMPOSE)
+    if len(rest) == len(name.strip()) or not rest.startswith("&") or "#" in rest or link_error(name) is not None:
+        return False
+    keys = [field.partition("=")[0] for field in rest[1:].split("&")]
+    return set(keys) <= {"to", "su", "body"} and len(keys) == len(set(keys))
+
+
 def link_error(name: str) -> str | None:
     """Plain app and folder names are resolved by the client as before."""
     name = name.strip()

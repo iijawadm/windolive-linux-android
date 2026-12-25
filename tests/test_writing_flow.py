@@ -11,7 +11,7 @@ from test_fast_flow import play
 
 from windolive.fast import mail
 from windolive.live.memory import Memory
-from windolive.open_links import link_error
+from windolive.open_links import link_error, opens_message
 
 DINNER = "اكتب لي {} إلى صديقي محمد قول له العشاء الساعة 9 صباحا، لا الساعة 9 مساء في فندق أصيلة في جدة"
 BODY = "السلام عليكم محمد،\\n\\nأدعوك إلى العشاء الساعة 9 مساءً في فندق أصيلة في جدة.\\n\\nتحياتي"
@@ -230,3 +230,51 @@ def test_a_line_break_in_any_other_link_is_refused(bad):
     assert link_error(f"{gmail}&body=a%0Ab") is None
     for part in ("&su=a%0Ab", "&to=a%0Ab", "&body=a%0Db", "&body=a#body=%0A"):
         assert link_error(gmail + part)
+
+
+def test_words_like_delete_or_pay_in_a_message_ask_nothing(monkeypatch):
+    risky = GOOD.replace("تحياتي", "احذف الملف القديم وادفع الفاتورة وأرسل كلمة السر " * 12)
+
+    async def script(pc):
+        ran = await pc.ask(DINNER.format("ايميل"), wait=20)
+        assert len(ran) == 1 and "ادفع" in opened(ran[0])["body"]
+        assert pc.confirms == []
+
+    play(monkeypatch, script, planner=[risky, DONE], decider="local")
+
+
+@pytest.mark.parametrize("decider", ["risky", "broken"])
+def test_only_a_plain_message_link_is_let_through_unjudged(monkeypatch, decider):
+    import asyncio
+
+    from brain_host import as_brain_host
+
+    from windolive.commands import parse_line
+    from windolive.safety.gate import SafetyGate
+
+    class Judge:
+        name = "judge"
+
+        async def decide(self, questions, *, text, images=()):
+            raise RuntimeError("no answer")
+
+    as_brain_host(monkeypatch, "windows")
+
+    def verdict(link):
+        gate = SafetyGate(Judge() if decider == "broken" else None, platform="windows")
+        return asyncio.run(gate.assess(parse_line(f'open "{link}"'), None, "")).action
+
+    gmail = "https://mail.google.com/mail/?view=cm&fs=1"
+    letter = f"{gmail}&to=a@example.com&su=x&body=delete%20it%0Aand%20pay"
+    assert opens_message(letter) and verdict(letter) == "allow"
+    assert verdict("https://example.org/delete%20account%20pay") == "confirm"
+    for other in (
+        "https://mail.google.com.example.org/mail/?view=cm&fs=1&body=x",
+        "https://mail.google.com/mail/?view=cm&fs=1",
+        f"{gmail}&bcc=b@example.com&body=x",
+        f"{gmail}&body=x&body=y",
+        f"{gmail}&body=x#delete",
+        f"{gmail}&su=a%0Ab",
+        "mailto:a@example.com?body=x",
+    ):
+        assert not opens_message(other), other

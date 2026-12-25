@@ -75,6 +75,7 @@ from ..commands import (
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..open_links import opens_message
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -2352,6 +2353,11 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            if self.platform == "windows" and cmd.verb == "open" and opens_message(cmd.args["text"]):
+                # Its words are the message's, not what the line does: "delete"
+                # or "pay" in a letter is no risk. The person sends it (his
+                # choice, 2026-12-25). Any other link is judged below.
+                return Verdict("allow", "opens a message for the user to send", None, 0.0, "rule")
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             # Off ("ask only before risky steps"), Return still asks after
