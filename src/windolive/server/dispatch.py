@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -45,6 +46,7 @@ from ..instant import is_browser
 from ..picture import Picture
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
+from ..decide.local import risky
 from ..safety import plain
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, has_line_break, presses_return, window_closes
 from ..tasks.routines import Recording
@@ -201,6 +203,9 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k, spellings=False) or k)
 
 
+# A question that comes from the words of the request, not from what the line does.
+BY_WORDS = "risk "
+CLEARS_TEXT = re.compile(r'menuitem "(?:delete|حذف|مسح)(?:\s.*)?"', re.IGNORECASE)
 # What one yes covers for the rest of its request (Session.said_yes).
 REWRITE = "clear it and write"
 TOGETHER = "close them all"
@@ -304,6 +309,10 @@ class WireGate(SafetyGate):
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         asked = self.question(cmd, verdict)
+        # Why, for the app's log: the rule or the score, never the names or
+        # the text in it.
+        why = re.sub(r'"[^"]*"?', '"..."', verdict.reason)[:120]
+        log(f"consent: asked for {cmd.verb} ({why})")
         with s.waiting_for_user(), s.consent_open(asked):
             approved = await s.request(
                 key,
@@ -339,6 +348,10 @@ class WireGate(SafetyGate):
         page = s.writing is True
         el = command_element(cmd)
         role = str(el.get("role") or "") if el else ""
+        if page and v.reason.startswith(BY_WORDS) and self._stays_on_the_page(cmd, v.target):
+            # Only the word "clear" in the request made it ask (0.9.18: a
+            # click into the text, then a second question for the delete).
+            return True
         if cmd.verb in ("el_press", "el_focus"):
             return role in FIELD_ROLES or role == "document" and s.writing is not False
         if cmd.verb in ("type", "el_type"):
@@ -354,6 +367,26 @@ class WireGate(SafetyGate):
                 return False
             return page or self._in_a_field()
         return False
+
+    @staticmethod
+    def _stays_on_the_page(cmd, target: str) -> bool:
+        """A click or a key inside the writing program in front, on nothing
+        that sends, pays or deletes by its name; its menu's own "Delete"
+        clears the text that is selected."""
+        if cmd.verb == "press":
+            return not presses_return(cmd)
+        return cmd.verb in ("click", "double", "drag", "el_press", "el_focus") and (
+            not risky(target) or bool(CLEARS_TEXT.fullmatch(target))
+        )
+
+    def _harmless_sum(self, cmd, v) -> bool:
+        """A key or a sum that goes into the Calculator: it sends, pays and
+        deletes nothing, whatever word the request has in it."""
+        if not v.reason.startswith(BY_WORDS) or not CALCULATOR.search(str(self.s.state.get("frontmost_app") or "")):
+            return False
+        if cmd.verb == "press":
+            return len(cmd.args["keys"]) == 1 and not self.held_keys()
+        return cmd.verb in ("type", "el_type") and figures.keys_of(cmd.args["text"]) is not None
 
     def _in_a_field(self) -> bool:
         """The last thing this request put the keys into is a text box."""
@@ -377,6 +410,8 @@ class WireGate(SafetyGate):
 
     def _ordered_verdict(self, cmd, v):
         v = super()._ordered_verdict(cmd, v)
+        if v.action == "confirm" and self._harmless_sum(cmd, v):
+            return Verdict("allow", "a sum in the Calculator", v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.together:
             if (self.s.current, TOGETHER) not in self.s.said_yes:
                 return v  # the first of them: the question names them all
@@ -773,6 +808,13 @@ TWICE = frozenset(
 )
 CLOSE_NAMES = re.compile(r"\s*(?:close|[إا]غلاق|[أا]غلق|×|✕)(?:\s|$)", re.IGNORECASE)
 CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
+# The Calculator's own names for its display and for the keys of a sum: the
+# same in every language of Windows.
+DISPLAY_IDS = frozenset({"CalculatorResults", "CalculatorAlwaysOnTopResults"})
+SUM_KEY_IDS = re.compile(r"(?:num\d|plus|minus|multiply|divide|equal|decimalSeparator)Button", re.IGNORECASE)
+CLEAR_KEY_IDS = re.compile(r"clear(?:Entry)?Button|backSpaceButton", re.IGNORECASE)
+CLEARS_DISPLAY = ({"escape"}, {"delete"}, {"forwarddelete"})
+READ_WAITS_S = (0.15, 0.3, 0.6)  # the display changes a moment after the last key
 SWITCH_ROLES = frozenset({"button", "checkbox", "menuitem"})
 NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
@@ -835,7 +877,8 @@ class SessionBrain(Brain):
         self._again = 0
         self._told_language = False
         self._told_type_into = False
-        self._told_calculator = False
+        self._told_keys = False
+        self._read = None  # the last sum whose result was read, never twice
         self._blank_looks = 0  # turns in a row on a page that gives no text
         self._told_numbers = False
         self._planned = False  # a model writes the lines
@@ -1446,6 +1489,134 @@ class SessionBrain(Brain):
                     return None
         return None
 
+    def _in_calculator(self) -> bool:
+        return bool(CALCULATOR.search(self.frontmost_app() or ""))
+
+    def _sum_by_hand(self, cmd) -> str | None:
+        """A sum goes into the Calculator once, whole, as typed keys. 0.9.17:
+        "press #5" for the digit 5 pressed the memory key that had number 5 in
+        the list. 0.9.18: 12*7= was typed, then pressed again key by key over
+        the right answer."""
+        if not self._in_calculator():
+            return None
+        asked = figures.asked_sum(self.task)
+        if asked is None and len(figures.numbers(self.task)) < 2:
+            return None
+        write = f'type "{asked[0]}="' if asked else 'type "25*4=" (with the user\'s numbers)'
+        by_key = (
+            "a number after # is a place in the list, never the digit on the key. Write the whole sum in one line "
+            f"instead: {write}, then read the result"
+        )
+        if cmd.verb in ("el_press", "click", "double"):
+            el = command_element(cmd) or (self._hit(cmd.args["x"], cmd.args["y"]) if "x" in cmd.args else None) or {}
+            key = str(el.get("id") or "")
+            if SUM_KEY_IDS.fullmatch(key):
+                return by_key
+            if cmd.verb != "el_press" or CLEAR_KEY_IDS.fullmatch(key) or self._told_keys:
+                return None
+            self._told_keys = True  # a key whose job nobody knows: said once
+            return by_key
+        if (
+            cmd.verb == "press"
+            and asked
+            and len(cmd.args["keys"]) == 1
+            and re.fullmatch(r"[\d+*/.-]", cmd.args["keys"][0])
+        ):
+            return f"write the whole sum in one line: {write}"
+        if cmd.verb not in ("type", "el_type"):
+            return None
+        text = cmd.args["text"].strip()
+        keys = figures.keys_of(text)
+        if asked and re.fullmatch(r"[\d\s.,+*/=×÷−-]+", text) and (keys != asked[0] or not text.endswith("=")):
+            return f"the user's sum is {asked[0]}. Write it whole, in one line: {write}"
+        if keys and self._on_display(keys):
+            return (
+                f"{keys}= is in the Calculator already, and a second time would change the result. Read what it shows "
+                "and tell the user"
+            )
+        return None
+
+    def _on_display(self, keys: str) -> bool:
+        """Is this sum the last thing written, and nothing cleared it since?"""
+        for step in reversed(self.job.worked()):
+            line = step.cmd
+            if line.verb in ("type", "el_type"):
+                return figures.keys_of(line.args["text"]) == keys
+            if line.verb == "press" and set(line.args["keys"]) in CLEARS_DISPLAY:
+                return False
+            if line.verb == "el_press" and CLEAR_KEY_IDS.fullmatch(str((command_element(line) or {}).get("id") or "")):
+                return False
+        return False
+
+    async def _read_result(self) -> str | None:
+        """A sum was written into the Calculator: the code reads the display
+        and works the sum out itself. The same number ends a request that was
+        only the sum; any other number is never told as the answer."""
+        step = next((s for s in reversed(self.job.worked()) if s.cmd.verb in MUTATING), None)
+        if step is None or step is self._read or step.cmd.verb not in ("type", "el_type") or not self._in_calculator():
+            return None
+        if not self.on_windows() or (keys := figures.keys_of(step.cmd.args["text"])) is None:
+            return None
+        again, self._read = self._read is not None, step
+        asked = figures.asked_sum(self.task)
+        right = figures.worked_out(asked[0] if asked else keys)
+        self.job.sum, self.job.display = keys, ""
+        shows = None
+        for wait in READ_WAITS_S if right is not None else ():
+            await asyncio.sleep(wait)
+            if (shows := await self._display()) is not None and figures.same(shows, right):
+                break
+        if shows is None:
+            log("calculator: the display could not be read")
+            self.feedback.append(
+                f"{keys}= is written, and the Calculator's display could not be read as text. Do not write it again: "
+                "tell the user what the screenshot shows."
+            )
+            return None
+        self.job.display = figures.plain(shows)
+        if figures.same(shows, right):
+            log("calculator: the display and the worked-out result are the same")
+            self._read = self.job.proved(step)
+            if asked and asked[1]:
+                ar = any(is_arabic(w) for w in self.task.split())
+                return f"الجواب {self.job.display}" if ar else f"The answer is {self.job.display}"
+            self.feedback.append(
+                f"The Calculator shows {self.job.display}, and that is right. Leave the Calculator as it is and go on "
+                "with the rest of the task."
+            )
+            return None
+        log("calculator: the display and the worked-out result differ")
+        if not again:
+            self._done_summary = None  # one more try, from an empty display
+        self.feedback.append(
+            f"The Calculator shows {self.job.display}, but {asked[0] if asked else keys} is {figures.plain(right)}. "
+            + (
+                "It was written twice: do not write it again, and tell the user with say that the result could not be "
+                "confirmed."
+                if again
+                else f'Something was there before it. Write press escape, then type "{asked[0] if asked else keys}=".'
+            )
+        )
+        return None
+
+    async def _display(self):
+        """The number on the Calculator's display, from Windows' own text."""
+        ask = getattr(self.executor.s, "ax_reply", None)
+        reply = await ask(1.2) if ask is not None else None
+        for el in (reply or {}).get("elements") or ():
+            if isinstance(el, dict) and el.get("id") in DISPLAY_IDS:
+                return figures.shown(str(el.get("title") or ""))
+        return None
+
+    def _wrong_result(self):
+        """A sum whose answer the code did not find on the display."""
+        if not self.job.sum:
+            return False
+        last = next(
+            (s for s in reversed(self.job.worked()) if figures.keys_of(str(s.cmd.args.get("text") or ""))), None
+        )
+        return last is None or last.proof != SEEN
+
     def _better_way(self, cmd) -> str | None:
         """Why this line is surely not what the user asked for, and what is;
         None for every other line."""
@@ -1462,19 +1633,8 @@ class SessionBrain(Brain):
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
         if (why := self._other_numbers(cmd) or self._opens_by_name(cmd) or self._closes_by_hand(cmd)) is not None:
             return why
-        if (
-            cmd.verb == "el_press"
-            and not self._told_calculator
-            and CALCULATOR.search(self.frontmost_app() or "")
-            and len(figures.numbers(self.task)) >= 2
-        ):
-            # 0.9.17: "press #5" for the digit 5 pressed the memory key that
-            # had number 5 in the list.
-            self._told_calculator = True
-            return (
-                "a number after # is a place in the list, never the digit on the key. Write the whole sum in one line "
-                'instead: type "25*4=" (with the user\'s numbers), then read the result'
-            )
+        if (why := self._sum_by_hand(cmd)) is not None:
+            return why
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
             if keys == {"cmd", "x"} and not POWER_WORDS & set(words):

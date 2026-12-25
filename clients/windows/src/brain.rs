@@ -230,6 +230,8 @@ pub fn is_progress(line: &str) -> bool {
         "typed text (",
         "not sent:",
         "voice check:",
+        "consent:",
+        "calculator:",
     ]
     .iter()
     .any(|p| line.starts_with(p))

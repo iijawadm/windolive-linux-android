@@ -9,7 +9,7 @@ direct command, a second try, the planner that takes over).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..commands import MUTATING, Command
 from ..fast.text import fold, words
@@ -78,6 +78,10 @@ class Job:
     # The newest file Windows found for this request: its name as the lines
     # write it, and its own time (`window latest_file`).
     found: tuple[str, float] | None = None
+    # A sum written into the Calculator: its keys ("12*7"), and what the
+    # display showed after them ("" when it could not be read).
+    sum: str = ""
+    display: str = ""
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read
@@ -122,6 +126,12 @@ class Job:
         return next(
             (s for s in reversed(self.steps) if s.state in (FAILED, DENIED, REFUSED) and by in (None, s.by)), None
         )
+
+    def proved(self, step: Step) -> Step:
+        """The code itself read the result of this line, and it is right."""
+        at = next(i for i, s in enumerate(self.steps) if s is step)
+        self.steps[at] = replace(step, proof="seen")
+        return self.steps[at]
 
     def done_on(self, action: str) -> list[str]:
         """The names a `window ACTION "NAME"` line worked on, in order."""

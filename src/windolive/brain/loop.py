@@ -2546,6 +2546,11 @@ class Brain:
         the client checked the result itself: no model has to look again."""
         return None
 
+    async def _read_result(self) -> str | None:
+        """The answer the user asked for, when the lines of this turn brought
+        it and the code read it and knows that it is right."""
+        return None
+
     def _press_is_all(self) -> bool:
         """Did the user ask for one press and nothing else?"""
         return True
@@ -2553,6 +2558,10 @@ class Brain:
     def _did_nothing(self) -> bool:
         """Did no line of this request do anything on the PC? A brain without
         a record of the request cannot tell."""
+        return False
+
+    def _wrong_result(self) -> bool:
+        """Is there a result that the code could check, and did not find right?"""
         return False
 
     def _shown_done(self) -> bool:
@@ -2811,6 +2820,10 @@ class Brain:
                 self._log("done_check", ok=True, reason="the client checked the only step")
                 result.status, result.summary = "done", did
                 break
+            if not self.cfg.dry_run and (told := await self._read_result()) is not None:
+                self._log("done_check", ok=True, reason="the code read the result and worked it out itself")
+                result.status, result.summary = "done", told
+                break
             if self._done_summary is not None and not self.cfg.dry_run and (owed := self._owes()) is not None:
                 self._log("done_check", ok=False, reason="done after its step failed")
                 if told_owed or turn >= self.cfg.max_turns:
@@ -2912,7 +2925,7 @@ class Brain:
                 # Then only the record of the request can show that it is done.
                 # And a request for which nothing ran was not done, whoever
                 # judged the screen (0.9.18: "done" for a tick in the app's own list).
-                result.unseen = (offline and not self._shown_done()) or self._did_nothing()
+                result.unseen = (offline and not self._shown_done()) or self._did_nothing() or self._wrong_result()
                 break
             # Let the screen react before the next observation.
             await self._settle()

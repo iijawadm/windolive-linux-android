@@ -1,8 +1,10 @@
 """What went wrong on his PC with 0.9.18 (25 December 2026), one test each."""
 
+import asyncio
 from datetime import datetime
 
 import pytest
+from brain_host import as_brain_host
 from test_fast_flow import play
 from test_numbers import button, ready
 
@@ -10,6 +12,9 @@ from windolive import fast
 from windolive.brain.loop import SAVES
 from windolive.clock import spoken_time
 from windolive.commands import parse_line
+from windolive.decide.local import LocalDecider
+from windolive.fast import figures
+from windolive.safety.gate import SafetyGate, Verdict
 from windolive.server import broker
 from windolive.server.broker import Broker
 from windolive.server.dispatch import found_file
@@ -666,3 +671,157 @@ def test_a_document_that_was_not_saved_is_said_to_be_open(monkeypatch):
         assert "ما انحفظ" in " ".join(pc.said + pc.problems)
 
     play(monkeypatch, script, errors={line: "save_not: the window did not save it"})
+
+
+# ------------------------------------------------------ consent by the button
+def key(title, id="", role="button", **more):
+    return dict(role=role, title=title, x=0, y=0, w=9, h=9, **({"id": id} if id else {}), **more)
+
+
+@pytest.mark.parametrize(
+    "el, asks",
+    [
+        (key("مسح", "clearButton"), False),
+        (key("سبعة", "num7Button"), False),
+        (key("Clear"), False),
+        (key("حذف"), True),
+        (key("Send"), True),
+        (key("ادفع الآن"), True),
+        (key("OK"), True),  # what it agrees to is not on it
+        (key("", "button_7"), True),  # an id is no name
+        (key("Notes", role="document"), True),
+    ],
+)
+def test_a_button_is_judged_by_its_own_name(monkeypatch, el, asks):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(platform="windows", decider=LocalDecider(), mode="mutating")
+    v = asyncio.run(
+        gate.assess(parse_line("click 5 5"), None, "Task: امسح الحاسبة واكتب 12 ضرب 7", "", [el]),
+    )
+    assert (v.action == "confirm") is asks, v.reason
+
+
+def test_clear_and_write_is_one_question_also_when_the_first_step_is_a_click(monkeypatch):
+    async def script(pc):
+        pc.writing = True
+        pc.observed['type "صباح الخير"'] = {"typed": "seen"}
+        await pc.ask("امسح الكلام اللي في المفكرة واكتب صباح الخير", wait=20)
+        assert 'type "صباح الخير"' in pc.lines
+        assert len(pc.confirms) == 1 and "صباح الخير" in pc.confirms[0]["question"]
+
+    clear = 'window front "Notepad"\nclick 60 60\npress ctrl+home\npress ctrl+a\npress forwarddelete\ntype "صباح الخير"\ndone "تم"\n'
+    play(monkeypatch, script, planner=clear, decider="local")
+
+
+def test_that_yes_covers_no_send_and_no_file(monkeypatch):
+    async def script(pc):
+        s = pc.s
+        s.current = s.tasks.add("امسح الكلام واكتب مرحبا", activate=True).id
+        s.writing = True
+        s.said_yes.add((s.current, "clear it and write"))
+        gate = s.brain().gate
+
+        def asks(line, reason="risk 1.00 >= 0.6", target=""):
+            v = Verdict("confirm", reason)
+            v.target = target
+            return gate.ordered_verdict(parse_line(line, width=800, height=600), v).action == "confirm"
+
+        assert not asks("click 10 10") and not asks("click 10 10", target='menuitem "Delete"')
+        assert asks("click 10 10", target='button "Send"')
+        assert asks('window delete_files "Desktop/x"') and asks("press return")
+        assert asks("click 10 10", reason='target is button "Delete" in dialog "Delete the file?"')
+
+    play(monkeypatch, script, planner='done "x"\n', decider="local")
+
+
+# ---------------------------------------------------------------- calculator
+def last_job(pc):
+    return list(pc.s.jobs._by_id.values())[-1]
+
+
+def calculator(shows):
+    return [key(f"العرض هو {shows}", "CalculatorResults", role="text"), key("سبعة", "num7Button")]
+
+
+SUM = "امسح الآلة الحاسبة واكتب 12 ضرب 7 يساوي"
+
+
+def test_a_sum_is_written_once_read_and_compared(monkeypatch):
+    async def script(pc):
+        pc.screen, pc.frame = calculator("84"), [800, 600]
+        pc.s.state["frontmost_app"] = "الحاسبة"
+        await pc.ask(SUM, wait=20)
+        assert pc.lines == ["press escape", 'type "12*7="'], "it ends at the right answer"
+        assert pc.confirms == []
+        job = last_job(pc)
+        assert (job.outcome, job.summary) == ("done", "الجواب 84")
+
+    again = ['press escape\ntype "12*7="\n', 'press #2\npress #2\ndone "الجواب 24"\n']
+    play(monkeypatch, script, planner=again, decider="local")
+
+
+def test_another_number_on_the_display_is_never_the_answer(monkeypatch):
+    async def script(pc):
+        pc.screen, pc.frame = calculator("24"), [800, 600]
+        pc.s.state["frontmost_app"] = "Calculator"
+        await pc.ask("احسب 12 ضرب 7", wait=20)
+        assert pc.lines.count('type "12*7="') <= 2
+        job = last_job(pc)
+        assert job.outcome != "done", job
+
+    replies = ['type "12*7="\n', 'press escape\ntype "12*7="\n', 'done "الجواب 24"\n', 'done "الجواب 24"\n']
+    play(monkeypatch, script, planner=replies, decider="local")
+
+
+def test_a_display_nobody_can_read_is_said_to_be_unchecked(monkeypatch):
+    async def script(pc):
+        pc.s.state["frontmost_app"] = "Calculator"
+        await pc.ask("احسب 12 ضرب 7", wait=20)
+        assert pc.lines[:1] == ['type "12*7="'] and len([x for x in pc.lines if "12*7" in x]) == 1
+        assert last_job(pc).outcome == "unchecked"
+
+    play(monkeypatch, script, planner=['type "12*7="\n', 'done "الجواب 84"\n'], decider="local")
+
+
+def test_the_sum_is_the_one_he_said(monkeypatch):
+    async def script(pc):
+        b = pc.s.brain(planning=True)
+        b.task = SUM
+        pc.s.state["frontmost_app"] = "Calculator"
+        assert "12*7=" in b._better_way(parse_line('type "12*2="'))
+        assert "12*7=" in b._better_way(parse_line('type "12"'))
+        assert "12*7=" in b._better_way(parse_line("press 7"))
+        assert b._better_way(parse_line('type "12*7="')) is None
+        assert b._better_way(parse_line("press escape")) is None
+
+    play(monkeypatch, script, planner="done")
+
+
+@pytest.mark.parametrize(
+    "said, keys, whole, comes_to",
+    [
+        ("احسب 12 ضرب 7", "12*7", True, "84"),
+        ("افتح الآلة الحاسبة واحسب خمسة زائد ثلاثة", "5+3", True, "8"),
+        ("احسب خمسة وعشرين تقسيم على 5", "25/5", True, "5"),
+        ("100 على 4 واكتب الناتج في المفكرة", "100/4", False, "25"),
+        ("what is 2 + 3 * 4", "2+3*4", True, "14"),
+        ("احسب ١٢٫٥ × ٢", "12.5*2", True, "25"),
+        ("احسب 5 ناقص 12", "5-12", True, "-7"),
+    ],
+)
+def test_a_sum_is_read_from_the_request(said, keys, whole, comes_to):
+    assert figures.asked_sum(said) == (keys, whole)
+    assert figures.plain(figures.worked_out(keys)) == comes_to
+
+
+@pytest.mark.parametrize("said", ["احجز رحلة 5 يناير", "احسب 12 في 7 و 5 زائد 3", "افتح الحاسبة"])
+def test_what_is_no_single_sum(said):
+    assert figures.asked_sum(said) is None
+
+
+@pytest.mark.parametrize(
+    "text, n",
+    [("Display is 1,234.5", 1234.5), ("العرض هو \u200e-7", -7), ("Cannot divide by zero", None), ("1.2E+15", None)],
+)
+def test_the_display_is_read_as_a_number(text, n):
+    assert figures.shown(text) == n
