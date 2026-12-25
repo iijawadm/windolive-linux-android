@@ -298,3 +298,8 @@ def test_google_words_are_whole_when_the_reply_ends():
     # A provider that says so itself is believed, once.
     told = {"serverContent": {"inputTranscription": {"text": "x", "finished": True}}}
     assert go(told, done) == [("x", False)]
+
+
+def test_eeh_is_a_yes_and_with_a_question_mark_it_is_what():
+    assert fast.is_yes("إيه") and fast.is_yes("ايه نعم")
+    assert not fast.is_yes("إيه؟") and not fast.is_yes_or_no("ايه?") and not fast.is_yes("ايه ده")

@@ -259,15 +259,17 @@ def meant(text: str) -> str | None:
 
 _YES_NO = frozenset(
     fold(w)
-    for w in "نعم ايوه ايوا اي أجل اجل موافق اوكي اوك تمام اكيد لا لأ yes yeah yep ok okay sure approve no nope".split()
+    for w in "نعم ايوه ايوا ايه اي أجل اجل موافق اوكي اوك تمام اكيد لا لأ yes yeah yep ok okay sure approve no nope".split()
 )
 _NO = frozenset(fold(w) for w in "لا لأ no nope".split())
 _WITH_IT = frozenset(fold(w) for w in "اضغط اضغطي سوي سويها يلا على زر press click it go ahead please".split())
 
 
 def is_yes_or_no(text: str) -> bool:
-    """Is `text` nothing but a yes or a no ("نعم", "ايوه موافق", "اضغط نعم")?"""
+    """Is `text` nothing but a yes or a no ("نعم", "ايوه موافق", "اضغط نعم")? «إيه؟» with its question mark is "what?"."""
     w = words(text[:80]) if isinstance(text, str) else []
+    if "ايه" in w and re.search("[?؟]", text):
+        return False
     return 0 < len(w) <= 4 and any(x in _YES_NO for x in w) and all(x in _YES_NO or x in _WITH_IT for x in w)
 
 
