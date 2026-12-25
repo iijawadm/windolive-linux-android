@@ -897,6 +897,10 @@ def test_four_turns_with_nothing_new_stop_it_and_go_on_picks_it_up(monkeypatch):
         assert len(pc.said) == 1 and pc.said[0].startswith("وقفت"), pc.said
         first = last_job(pc)
         assert first.outcome == "asked"
+        # The app's next typed request is a new session: the question goes with it.
+        short = pc.s.hand_over()
+        pc.s.paused_job = None
+        pc.s.take_over(short)
         await pc.ask("كمل", wait=60)
         assert last_job(pc) is first, "one record, one job"
         assert pc.lines[-1].startswith("window front") or "window front" in " ".join(pc.lines)
