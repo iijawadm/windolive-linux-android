@@ -572,6 +572,7 @@ class Session(QueueSession, FastSession):
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
         self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
+        self.channel_offer = None  # (brain clock, request): "WhatsApp or email?" was asked for this message
         self.near_offer = None  # (brain clock, request, action id | ""): a "do you mean ...?" that waits
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
@@ -1469,6 +1470,7 @@ class Session(QueueSession, FastSession):
         if key is None and provider is None and self.fast_windows():
             # "الشغل" -> "افتح كروم بروفايل العمل", when the user taught it.
             text = self.fast_phrases().meaning(fast.key_of(text)) or text
+            text = self.channel_answered(text) or text
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1662,6 +1664,7 @@ class Session(QueueSession, FastSession):
                                 f"The task has {len(several)} parts: {listed}. Do each one exactly once, in this "
                                 "order. When one is done go to the next, and write done only after the last."
                             )
+                        self.prepare_writing(b, request)
                         result = await b.run(request)
                         b, result, code_asked = await self.settle_choice(b, t, result)
                     else:
@@ -1678,6 +1681,7 @@ class Session(QueueSession, FastSession):
                 finally:
                     self.planning = None
             b.job.end("unchecked" if result.unseen else result.status, result.summary or "")
+            letter = await self.letter_opened(b, arabic(t.title))
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1708,7 +1712,8 @@ class Session(QueueSession, FastSession):
                 self.unseen.add(t.id)
             if result.status in ("done", "asked"):
                 told = result.summary or result.status
-                self.tasks.note(unchecked(b, result, arabic(t.title)) if result.unseen else told, t.id)
+                note = unchecked(b, result, arabic(t.title)) if result.unseen else told
+                self.tasks.note(note + letter, t.id)
                 if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
                     self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
@@ -1726,7 +1731,7 @@ class Session(QueueSession, FastSession):
                     message = (message.rstrip(". ") + "." + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
-                self.tasks.note(failure_note(result, message), t.id)
+                self.tasks.note(failure_note(result, message) + letter, t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
@@ -1756,6 +1761,22 @@ class Session(QueueSession, FastSession):
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    async def letter_opened(self, b, ar) -> str:
+        """After a planner task: what the person has to hear about the
+        message it wrote, said on the screen and returned for the voice. ""
+        when there is none, or nothing to add."""
+        letter, note = b.job.mail, ""
+        if letter is not None:
+            note = mail_note(letter)
+            if not b.cfg.dry_run:
+                self.mail_opened(letter)
+            if told := fast.mail.told(letter, ar):
+                await self.emit("say", text=told)
+        if b.job.look:
+            await self.emit("say", text=b.job.look)
+            note += f" [Tell the user this, in these words: «{b.job.look}»]"
+        return note
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""

@@ -52,7 +52,12 @@ The only exception is an anonymous version count, off until you say yes
   sent, and the page's Clear button deletes it.
 - **My memory.** What you tell it to remember ("when I say X I mean Y", your
   preferred browser) is kept in `my-memory.json` in the same folder, shown on
-  the "My memory" page, where you can edit and delete each entry.
+  the "My memory" page, where you can edit and delete each entry. While Memory
+  is on, what Windolive remembers about you (`memory.json`: your people, your
+  style, your preferences) goes to the AI model you picked with your spoken
+  requests, and with requests to write a text (an email, a reply, a report).
+  An email address you keep for a person is not sent with the request: your PC
+  fills it in. It can be seen in the screenshot once the message is open.
 - **Names of open windows.** In full-screen mode with real control, the titles
   of the windows that are open go to the AI model you picked together with the
   screenshot, so it can switch to the right one. When Windolive is limited to
