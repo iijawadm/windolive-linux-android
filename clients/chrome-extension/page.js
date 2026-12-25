@@ -209,7 +209,7 @@
     }
     if (m.do === "insert") {
       const text = String(m.text || "");
-      const editable = el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && role === "field");
+      const editable = el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && (role === "field" || role === "combobox"));
       if (!editable) return { ok: false, error: "bad_command: element takes no text" };
       if (el.readOnly) return { ok: false, error: "bad_command: the field is read-only" };
       const before = el.isContentEditable ? el.innerText : el.value;

@@ -458,6 +458,8 @@ fn drive_clicks_and_types_into_the_fixture_with_sendinput() {
     use windows::core::w;
 
     win::init().unwrap();
+    // As in the app: longer than a second, a line needs the hooks.
+    let _monitor = win::monitor::Monitor::start().unwrap();
     let fx = fixture();
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {

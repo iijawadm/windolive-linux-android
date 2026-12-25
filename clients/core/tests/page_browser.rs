@@ -204,6 +204,15 @@ fn a_real_page_is_read_filled_and_pressed_through_the_extension() {
         act("اسم المسافر", "field", AxAction::Insert("سامي".into())),
         Ok("page-insert")
     );
+    // A box with a list of suggestions takes text as any other; a list alone does not.
+    assert_eq!(
+        act("المطار", "combobox", AxAction::Insert("تبوك".into())),
+        Ok("page-insert")
+    );
+    assert_eq!(
+        act("الدرجة", "combobox", AxAction::Insert("x".into())).unwrap_err(),
+        "bad_command: element takes no text"
+    );
     assert_eq!(
         act("مقفل", "button", AxAction::Press).unwrap_err(),
         "bad_command: the element is turned off"

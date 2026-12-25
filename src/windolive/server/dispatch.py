@@ -34,6 +34,7 @@ from ..commands import (
     command_element,
     describe_command,
     element_describe,
+    element_name,
     element_names,
     parse_line,
     quote,
@@ -857,7 +858,8 @@ RECOVERY_HINTS |= {
     "save_unseen": "the program did not open its Save as window. Look at the screen for what is in the way.",
     "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
     "user answers that. Never say it was saved.",
-    "field_no_text": "this field does not take text that way. Press it once, then write a plain type line.",
+    "field_no_text": "this field does not take text that way. Press it once, press ctrl+a if it has other text, then "
+    "write a plain type line.",
     "type_not_taken": "the program in front answers but did not take the text, or the rest of it: no place to write "
     "in was ready. Look at the new screenshot. If no page or box is open for the text, open or press it first. Then "
     "write only what is not there yet.",
@@ -882,6 +884,8 @@ ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("o
 TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
+ONE_LINE_H = 90  # pixels: a taller box is a message or a note, not a field with one value
+ADDRESS_BAR = re.compile(r"address and search|شريط العن|العناوين", re.IGNORECASE)  # a press selects all of it
 CLOSE_NAMES = re.compile(r"\s*(?:close|[إا]غلاق|[أا]غلق|×|✕)(?:\s|$)", re.IGNORECASE)
 CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
 # The Calculator's own names for its display and for the keys of a sum: the
@@ -966,6 +970,7 @@ class SessionBrain(Brain):
         self.answers = ("", "")
         self.meanings = ""  # what the user's own words in this request stand for («ذاكرتي»), or a lesson's next step
         self._told_open = False
+        self._box: dict | None = None  # the text box the last line put the keyboard into
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
@@ -1371,6 +1376,7 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self.job.just_ran = self._once(cmd)
+            self._box = self._box_pressed(cmd, frame)
             if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
                 s.last_picture = (s.clock.now(),)
             if (found := self.last_result[1].found) is not None:
@@ -1695,6 +1701,36 @@ class SessionBrain(Brain):
                     return None
         return None
 
+    def _box_pressed(self, cmd, frame) -> dict | None:
+        """The text box this line puts the keyboard into, as this turn's list
+        shows it; None when it is no box or nobody can tell."""
+        el = command_element(cmd)
+        if el is None and (at := self._control_at(cmd, frame)) is not None:
+            el = self.table.get(at["n"])
+        return el if el is not None and el.get("role") in FIELD_ROLES else None
+
+    def _beside_other_text(self, cmd) -> str | None:
+        """0.9.19: "change the destination to Tabuk" wrote تبوك beside the جدة
+        that stood in the box, ten times over. Text goes in where the box has
+        text already only when the user asks to add to it. Only a box of one
+        line or two: a page, a message or a note is written on."""
+        if cmd.verb not in ("type", "el_type"):
+            return None
+        el = self._box if cmd.verb == "type" else command_element(cmd)
+        if el is None or el.get("role") not in FIELD_ROLES or el["h"] > ONE_LINE_H:
+            return None
+        names = {fold(str(el.get(k) or "")) for k in ("title", "label", "placeholder")}
+        has, text = str(el.get("value") or "").strip(), cmd.args["text"].strip()
+        if not has or fold(has) in names or ADDRESS_BAR.search(element_name(el)) or place.goes_on(self.task):
+            return None
+        if fold(has) == fold(text):
+            return "the box holds exactly this text already. Go on with the next step"
+        focus = "" if cmd.verb == "type" else f"press #{cmd.args['el']}, then "
+        return (
+            f"the box has other text in it, {quote(has[:60])}, and this would be written beside it. In the same reply "
+            f"write {focus}press ctrl+a, then type the text: it takes the old one's place"
+        )
+
     def _in_calculator(self) -> bool:
         return bool(CALCULATOR.search(self.frontmost_app() or ""))
 
@@ -1839,8 +1875,15 @@ class SessionBrain(Brain):
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
         if (why := self._other_numbers(cmd) or self._opens_by_name(cmd) or self._closes_by_hand(cmd)) is not None:
             return why
-        if (why := self._sum_by_hand(cmd)) is not None:
+        if (why := self._sum_by_hand(cmd) or self._beside_other_text(cmd)) is not None:
             return why
+        if (
+            cmd.verb == "window"
+            and cmd.args.get("action") == "maximize"
+            or cmd.verb == "press"
+            and cmd.args["keys"] == ["f11"]
+        ) and files.about_a_video(words):
+            return files.VIDEO_SCREEN
         if (
             self.job.writing == writing.MESSAGE
             and cmd.verb in ("type", "el_type")

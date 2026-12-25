@@ -171,7 +171,7 @@ def recordings_folder(f: list[str]) -> bool:
 
 
 _EMPTY = _f("فرغ فرغي فرغلي افرغ تفرغ افراغ تفريغ فضي فض تفضي نظف نظفي تنظيف امسح empty clear")
-_BIN = _f("سله السله الزباله المهملات المحذوفات القمامه بن recycle bin trash the my لي هذي هذه")
+_BIN = _f("مجلدات ملفات محتويات سله السله الزباله المهملات المحذوفات القمامه بن recycle bin trash the my لي هذي هذه")
 _BIN_NAMES = _f("سله السله المهملات المحذوفات القمامه bin trash")
 
 
@@ -188,6 +188,20 @@ _OPEN = _f("افتح افتحي افتحلي فتح تفتح open")
 _RECORDING = _f("تسجيل التسجيل بتسجيل recording")
 _SCREEN = _f("شاشه الشاشه شاشتي screen")
 _VIDEO = _f("فيديو الفيديو video")
+_PLAYED = _VIDEO | _f("للفيديو بالفيديو مقطع المقطع clip")
+# 0.9.19: "كبر شاشة الفيديو" pressed F11 and made the window bigger, and the
+# video stayed as it was.
+VIDEO_SCREEN = (
+    "the user means the video, and that makes only the window bigger. The player has its own full screen button "
+    '("Full screen", "ملء الشاشة"): press it by its number in the list. On YouTube, press f does the same once the '
+    "player was pressed"
+)
+
+
+def about_a_video(folded: list[str]) -> bool:
+    return bool(set(folded) & _PLAYED)
+
+
 _EXTRA = _f("لي الان الحين دحين هلا من a the my of now")
 # "بأداة القصاصة", "وحدد الشاشة كاملة": Windolive's own recorder takes the
 # whole screen, which is what these ask for (the Snipping Tool's recorder

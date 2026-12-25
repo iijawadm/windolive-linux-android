@@ -347,7 +347,7 @@ def test_the_request_sent_again_after_the_question_is_the_yes(monkeypatch, again
         assert pc.s.open_question is None
         assert pc.s.tasks.recent(1)[0].title == HEARD
 
-    assert len(play(monkeypatch, script, planner='done "ok"\n')) == 1
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
 
 
 def test_a_copy_sent_before_the_question_was_spoken_is_no_yes(monkeypatch):
@@ -368,7 +368,7 @@ def test_a_yes_with_the_request_in_other_words_runs_those_words(monkeypatch):
         await hears(pc, "أيوه، المحادثة الصوتية")
         assert pc.s.tasks.recent(1)[0].title == "المحادثة الصوتية"
 
-    assert len(play(monkeypatch, script, planner='done "ok"\n')) == 1
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
 
 
 def test_other_side_talk_after_the_question_is_asked_about_itself(monkeypatch):
@@ -388,7 +388,7 @@ def test_an_answer_to_do_you_mean_is_never_asked_whether_it_was_meant(monkeypatc
         await hears(pc, HEARD)
         assert not any("تقصدني" in s for s in pc.said)
 
-    assert len(play(monkeypatch, script, planner='done "ok"\n')) == 1
+    assert len(play(monkeypatch, script, planner='say "هذي هي"\ndone "ok"\n')) == 1
 
 
 @pytest.mark.parametrize(
