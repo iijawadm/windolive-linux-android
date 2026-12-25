@@ -544,6 +544,9 @@ pub struct MicGate {
     open_until: Option<std::time::Instant>,
     /// Loud sound heard while the agent talks, not yet long enough.
     loud: Vec<u8>,
+    /// What was not sent since the agent began to talk: bytes, the loudest
+    /// piece and the last one (RMS).
+    unsent: (usize, f64, f64),
 }
 
 /// What to do with the microphone's sound: `send` goes to the brain;
@@ -571,6 +574,13 @@ impl MicGate {
             heard.send = std::mem::take(&mut self.loud);
             heard.send.extend(pcm);
         } else if deaf || rms(&pcm) < BARGE_IN_RMS {
+            let level = rms(&pcm);
+            let (bytes, loudest, _) = self.unsent;
+            self.unsent = (
+                bytes + self.loud.len() + pcm.len(),
+                loudest.max(rms(&self.loud)).max(level),
+                level,
+            );
             self.loud.clear();
         } else {
             self.loud.extend(pcm);
@@ -581,6 +591,19 @@ impl MicGate {
             }
         }
         heard
+    }
+
+    /// For the log, once the agent is quiet: how much sound was kept out
+    /// while it talked, and how loud. The words of a person who spoke then,
+    /// too low to break in, are in it as well as the agent's own echo.
+    pub fn unsent_line(&mut self) -> Option<String> {
+        let (bytes, loudest, last) = std::mem::take(&mut self.unsent);
+        (bytes > 0).then(|| {
+            format!(
+                "microphone: {:.1} s not sent while the agent talked (loudest {loudest:.0}, at the end {last:.0}; {BARGE_IN_RMS:.0} breaks in)",
+                pcm_duration(bytes).as_secs_f64()
+            )
+        })
     }
 }
 
@@ -1846,6 +1869,10 @@ mod tests {
         // The agent stops while the person starts: nothing is lost.
         assert_eq!(say(&mut g, &loud, true, false, 6000), (0, false));
         assert_eq!(say(&mut g, &loud, false, false, 6100), (2 * one, false));
+        // The log says how much was kept out (seven pieces of 100 ms), once.
+        let line = g.unsent_line().unwrap();
+        assert!(line.starts_with("microphone: 0.7 s not sent"), "{line}");
+        assert_eq!(g.unsent_line(), None);
         assert_eq!(pcm_duration(48_000), std::time::Duration::from_secs(1));
     }
     #[test]
