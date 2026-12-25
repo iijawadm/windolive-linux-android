@@ -27,7 +27,7 @@ from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import LONG_SECONDS, LONG_TURNS, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock, local_now
@@ -392,6 +392,7 @@ def failure_note(result, message: str) -> str:
     return message
 
 
+TURN_GRACE_S = 60.0  # the last turn of a long job may still end
 LIVE_RESTARTS, LIVE_RESTART_WINDOW_S = 2, 300.0  # a dropped conversation comes back by itself this often
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
@@ -603,6 +604,7 @@ class Session(QueueSession, FastSession):
         self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
+        self.paused_job = None  # (brain clock, request, Job): it stopped by itself and can go on
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
         self.switch_told = None  # (brain clock,): when the user was told another model took over
         # What direct commands did, newest last, each with whether and how it
@@ -1372,6 +1374,7 @@ class Session(QueueSession, FastSession):
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        long = planning and self.long_jobs()
         b = SessionBrain(
             provider=model or self.planner_provider(provider or cfg.provider),
             decider=decision,
@@ -1389,8 +1392,9 @@ class Session(QueueSession, FastSession):
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
-                max_turns=cfg.turns_for(self.mode),
-                max_seconds=cfg.max_seconds,
+                max_turns=LONG_TURNS if long else cfg.turns_for(self.mode),
+                max_seconds=LONG_SECONDS if long else cfg.max_seconds,
+                goes_on=long,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
@@ -1527,10 +1531,15 @@ class Session(QueueSession, FastSession):
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        resumed = None
+        if routine is None and key is None and provider is None and (left := self.goes_on_with(text)) is not None:
+            resumed, reply = left
+            if reply:
+                return self.start_reply(text, reply, user=user)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        if routine is None and key is None and provider is None and resumed is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1569,6 +1578,10 @@ class Session(QueueSession, FastSession):
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+        if resumed is not None:
+            self.resumes[t.id], job = resumed
+            b.hints.append(self.go_on_hint(self.jobs.go_on(t.id, job)))
+            learn = False  # "go on" is no phrase for this job
         if context.strip():
             self.task_context[t.id] = context.strip()
         if (user if learn is None else learn) and key is None and routine is None and provider is None:
@@ -1686,13 +1699,20 @@ class Session(QueueSession, FastSession):
         text, self.broker.unsaid = self.broker.unsaid or "", None
         return text
 
+    def long_jobs(self) -> bool:
+        """Do jobs here go on while they get somewhere, and ask before they
+        take longer (config.py)? Not where the user set limits of their own."""
+        return self.mode == "drive" and self.fast_windows() and not self.cfg.own_limits()
+
     async def plan(self, b, t, routine=None):
         candidate = None
         code_asked = False
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with self.limited(self.cfg.max_seconds):
+            # A long job stops between two turns by itself (Brain.run); this
+            # limit is for a turn that never ends.
+            async with self.limited(b.cfg.max_seconds + (TURN_GRACE_S if b.cfg.goes_on else 0)):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 b.job = self.jobs.of(t.id, t.title)
@@ -1722,6 +1742,9 @@ class Session(QueueSession, FastSession):
                             )
                         result = await b.run(request)
                         b, result, code_asked = await self.settle_choice(b, t, result)
+                        if result.status == "asked" and b.job.paused:
+                            code_asked = True
+                            await self.ask_to_go_on(t, b, request, result.summary)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:

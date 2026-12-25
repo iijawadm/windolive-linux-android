@@ -267,11 +267,10 @@ class Broker:
             if state == DONE and (steps := speak.steps(self.last_ended().steps, ar)):
                 known = f"{known[:-1]}: {('، ' if ar else ', ').join(steps)}."
         else:
-            known = _NOTHING[i]
+            known = speak.NOTHING_DONE[i]
         return known if state == stand else f"{_BEFORE[i]} {known}"
 
 
-_NOTHING = ("ما سويت شي على الجهاز لهذا الطلب.", "Nothing was done on the PC for this.")
 _BEFORE = (
     "ما بدأ طلب جديد من بعد آخر كلامك. اللي قبله:",
     "No new request began since the user last spoke. The one before it:",
