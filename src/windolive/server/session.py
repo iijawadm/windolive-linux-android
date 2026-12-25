@@ -26,19 +26,19 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
-from ..commands import MUTATING, PIXELS
+from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock, local_now
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, parse_line, quote
 from ..decide import Question, get_decider
 from ..picture import Picture, jpeg_size
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import TypedLine
+from ..safety.gate import TypedLine, window_closes
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore, FrontElements
@@ -46,7 +46,7 @@ from ..fast import speak
 from ..types import Frame
 from .fast_session import RESUMES, FastRun, FastSession, arabic
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from .broker import CONSENT, MCP, SPOKEN, UNCHECKED, Broker
+from .broker import CONSENT, MCP, SPOKEN, UNCHECKED, Broker, claimed
 from .job import Job, Jobs
 from . import routines
 from .queue_session import QueueSession
@@ -62,6 +62,7 @@ WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+MAX_WROTE = 300  # of a text Windolive worded, told back to the user
 
 
 class LiveStartError(ValueError):
@@ -119,13 +120,35 @@ def unchecked(b, result, ar: bool) -> str:
     code says what is known; the model's sentence is kept as a report, because
     it can hold what the user asked for (a price, a name), never as a result."""
     report = " ".join((result.summary or " ".join(b.said[-2:])).replace("[", "(").replace("]", ")").split())[:200]
-    if not any(s.cmd.verb in MUTATING - {"note"} for s in b.job.worked()):
+    if not b.job.acted():
+        if claimed(report):
+            return (
+                f"{speak.NOTHING_DONE[0 if ar else 1]} [NOTHING was done on the PC for this request, and nobody else "
+                "did it. Tell the user exactly that.]"
+            )
         return (
             f"{report or result.status} [NOTHING was done on the PC for this request: this is only what the operator "
             "read on the screen. Never say that anything was opened, written, saved or changed.]"
         )
     known = speak.UNPROVEN["unseen"][0 if ar else 1]
+    if wrote := composed(b, ar):
+        known = f"{known} {wrote}"
     return known + (f" [The operator's own words, which nobody checked: {report}]" if report else "")
+
+
+def composed(b, ar: bool) -> str:
+    """What was written, when its words are not the user's own ("write a poem
+    about the sea"): only they can tell whether it is what they meant."""
+    said = {fast.text.fold(w) for w in fast.words(" ".join((b.task, *b.answers)))}
+    for s in reversed(b.job.worked()):
+        if s.cmd.verb not in ("type", "el_type"):
+            continue
+        text = " ".join(s.cmd.args["text"].split())
+        if {fast.text.fold(w) for w in fast.words(text)} <= said:
+            return ""
+        text = text if len(text) <= MAX_WROTE else text[:MAX_WROTE].rstrip() + "..."
+        return f"كتبت: «{text}»" if ar else f"I wrote: “{text}”"
+    return ""
 
 
 def worked(b) -> list[str]:
@@ -1392,6 +1415,7 @@ class Session(QueueSession, FastSession):
             # "today", "in an hour": the brain runs on the user's own PC.
             b.hints.append(f"The user's clock now: {local_now()}")
         if planning and not guide and (hint := self.mine_hint_once()):
+            b.meanings = hint
             b.hints.append(hint)
             b.private_hints.append(hint)
         if planning and not guide and (hint := self.question_hint()):
@@ -1674,6 +1698,7 @@ class Session(QueueSession, FastSession):
                             b.job = self.jobs.of(t.id, t.title)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
+                            b.meanings = hint  # its next step may be a switch the request does not name
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
@@ -1708,6 +1733,8 @@ class Session(QueueSession, FastSession):
                 self.unseen.add(t.id)
             if result.status in ("done", "asked"):
                 told = result.summary or result.status
+                if result.status == "done" and self.fast_windows() and (wrote := composed(b, arabic(t.title))):
+                    told = f"{told} {wrote}"
                 self.tasks.note(unchecked(b, result, arabic(t.title)) if result.unseen else told, t.id)
                 if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
@@ -1949,6 +1976,8 @@ class Session(QueueSession, FastSession):
                     lines = await self.numbered_lines(b, run, frame)
                 if run is not None and not shown:
                     b.gate.asked_for = frozenset(lines)
+                    if run.plan.kind == "close_all":
+                        b.gate.together = tuple(x for x in lines if window_closes(parse_line(x)) is not None)
                 lost = None
                 if shown:
                     at, lost = await self.run_way(b, run.plan.label, list(lines), arabic(t.title))

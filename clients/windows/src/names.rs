@@ -19,7 +19,7 @@ pub enum Pick {
 
 /// At most this many choices are read out.
 const MAX_CHOICES: usize = 8;
-const MAX_CHOICE_CHARS: usize = 60;
+const MAX_CHOICE_CHARS: usize = windolive_client_core::lines::MAX_OPEN_CHARS;
 /// Fewer consonants than this say too little ("كود" would be any "code").
 const MIN_SOUNDS: usize = 3;
 
@@ -290,6 +290,22 @@ pub fn pick(want: &str, have: &[String]) -> Pick {
     distinct.first().map_or(Pick::None, |(i, _)| Pick::One(*i))
 }
 
+/// A name as a list of names shows it: one line, without the list's own `|`.
+fn one_line(name: &str) -> String {
+    let plain = name.replace(|c: char| c == '|' || c.is_control(), " ");
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Is `given` this `title` as a list showed it: with its `|` taken out, or
+/// cut at its end? A long title comes back from the brain that way, and it
+/// means that one window. Shorter than the shortest cut (the list of open
+/// windows, 48), the words are a person's and are matched as such.
+pub fn as_listed(given: &str, title: &str) -> bool {
+    const CUT: usize = 40;
+    let (given, shown) = (one_line(given), one_line(title));
+    given == shown && title.contains('|') || given.chars().count() >= CUT && shown.starts_with(&given)
+}
+
 /// `choose_app: Claude | Claude Dev`: the refusal that names the choices, for
 /// the brain to ask the person.
 pub fn choose(code: &str, names: &[String]) -> String {
@@ -297,12 +313,8 @@ pub fn choose(code: &str, names: &[String]) -> String {
         .iter()
         .take(MAX_CHOICES)
         .map(|n| {
-            let one: String = n
-                .chars()
-                .map(|c| if c == '|' || c.is_control() { ' ' } else { c })
-                .take(MAX_CHOICE_CHARS)
-                .collect();
-            one.split_whitespace().collect::<Vec<_>>().join(" ")
+            let one: String = one_line(n).chars().take(MAX_CHOICE_CHARS).collect();
+            one.trim_end().to_string()
         })
         .collect();
     format!("{code}: {}", list.join(" | "))

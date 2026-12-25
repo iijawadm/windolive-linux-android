@@ -241,6 +241,11 @@ def _named(words: list[str]) -> catalog.App | None:
     return None
 
 
+def is_app(words: list[str]) -> bool:
+    """Are these folded words the name of a program or folder it knows?"""
+    return _named(words) is not None
+
+
 def match_all_but(w: Words, key: str) -> Plan | None:
     """ "صغر كل النوافذ إلا كروم": all of them away, then that one in front,
     opened when it was not open."""
@@ -308,6 +313,14 @@ def _window(action: str, target: Target, key: str, *, tries=False, fallback=()) 
     )
 
 
+_EXPLORER = {" ".join(_stems(fold(n).split())) for n in ("مستكشف الملفات", "المستكشف", "file explorer", "explorer")}
+
+
+def action_of(word: str) -> str:
+    """The `window` action a folded verb stands for ("اغلق": "close"), or ""."""
+    return _VERBS.get(word, "")
+
+
 def match_window(w: Words, key: str) -> Plan | None:
     """`window ACTION "Name"` for a known app or folder said by name."""
     f = w.folded
@@ -352,6 +365,9 @@ def match_window(w: Words, key: str) -> Plan | None:
         and not (rest and (rest[0] in _LINKS or rest[0].startswith(("ل", "عال"))))
     ):
         return None  # "ارجع" alone is "back"
+    if " ".join(_stems(x for x in rest if x not in _OBJECTS)) in _EXPLORER:
+        # A folder's window, known by its kind: its title is the folder's name.
+        return _window(action, Target("File Explorer", 'open "File Explorer"'), key)
     app = _named(rest)
     t = target_of(app) if app else None
     if t is None:
@@ -1318,6 +1334,12 @@ def _moves_what_was_opened(piece: str, before: tuple[str, ...]) -> Plan | None:
     return Plan((line,), said, kind="files", id=put[0])
 
 
+def starts_a_job(words: list[str]) -> bool:
+    """Do these folded words begin with a command's own verb?"""
+    first = (words or [""])[0]
+    return first in JOB_VERBS or _pronoun(first) in JOB_VERBS or any(first.startswith(s) for s in catalog.ACTION_STEMS)
+
+
 def jobs(text: str) -> list[str]:
     """The separate commands of a request that goes to the planner, [] when it
     is one: only parts that each start with a command's own verb count, so a
@@ -1325,13 +1347,7 @@ def jobs(text: str) -> list[str]:
     if any(q in text for q in '"“”«»'):
         return []
     out = parts(split(text).text)
-
-    def starts(piece: str) -> bool:
-        first = (clean(piece).folded or [""])[0]
-        verbs = JOB_VERBS
-        return first in verbs or _pronoun(first) in verbs or any(first.startswith(s) for s in catalog.ACTION_STEMS)
-
-    return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
+    return out if 2 <= len(out) <= 12 and all(starts_a_job(clean(p).folded) for p in out) else []
 
 
 def plan(

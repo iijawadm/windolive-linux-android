@@ -513,6 +513,20 @@ pub fn undoes(events: &[PlannedEvent], held: &[String]) -> bool {
     false
 }
 
+/// Is `events` the shortcut that opens File Explorer (Win+E), and nothing
+/// else? What it opens is looked for afterwards.
+pub fn opens_explorer(events: &[PlannedEvent], held: &[String]) -> bool {
+    let mut down: Vec<&str> = Vec::new();
+    for e in events {
+        match e {
+            PlannedEvent::KeyDown { key } => down.push(key),
+            PlannedEvent::KeyUp { .. } => {}
+            _ => return false,
+        }
+    }
+    held.is_empty() && matches!(down[..], ["cmd" | "win", "e"])
+}
+
 /// File Explorer's own link for a search in `path`. Everything but letters
 /// and digits is encoded, so the words can add nothing to the link.
 pub fn search_link(path: &str, words: &str) -> String {
@@ -852,6 +866,40 @@ pub fn browser_page(target: &str) -> Option<Result<(&str, String), String>> {
     })
 }
 
+/// The web page `target` opens, and the browser it names ("browser": the one
+/// that opens links). None for anything that is not a page.
+pub fn web_page(target: &str) -> Option<(String, String)> {
+    if let Some(page) = browser_page(target) {
+        return page.ok().map(|(head, url)| (head.to_string(), url));
+    }
+    match direct(target) {
+        Some(Ok(Launch::Link(url))) if url.starts_with("https://") || url.starts_with("http://") => {
+            Some(("browser".into(), url))
+        }
+        _ => None,
+    }
+}
+
+/// What browsers call a page with nothing on it yet, in the title of its
+/// window ("New Tab - Google Chrome", "New tab - Personal - Microsoft Edge").
+const BLANK_PAGES: [&str; 6] = [
+    "new tab",
+    "علامة تبويب جديدة",
+    "تبويب جديد",
+    "صفحة تبويب جديدة",
+    "untitled",
+    "about:blank",
+];
+
+/// Is this window's page new and empty? By the page's name alone, which
+/// comes first: a page that says more than that has something on it.
+pub fn blank_page(title: &str) -> bool {
+    let page = title.split(" - ").next().unwrap_or(title).trim().to_lowercase();
+    // Edge counts its other tabs there: "New tab and 2 more pages".
+    let page = page.split(" and ").next().unwrap_or("").trim();
+    title.contains(" - ") && BLANK_PAGES.contains(&page)
+}
+
 /// The web search for `words`. Every byte but plain letters and digits is
 /// encoded, so nothing in it can end the link or start another argument.
 pub fn web_search_link(words: &str) -> String {
@@ -1148,7 +1196,11 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
     let host = INSIDE.iter().find(|(n, ..)| same(&want, n)).map(|(_, h, _)| *h);
     let all =
         |f: &dyn Fn(&OpenWindow) -> bool| -> Vec<usize> { (0..windows.len()).filter(|i| f(&windows[*i])).collect() };
-    let mut hits = if is_any_browser(name) {
+    let listed = all(&|w| crate::names::as_listed(name, &w.title));
+    let mut hits = if !listed.is_empty() {
+        // One of the titles this app named itself, picked by the person.
+        listed
+    } else if is_any_browser(name) {
         // "the browser", whichever it is.
         all(&|w| BROWSER_EXES.contains(&w.exe.to_lowercase().trim_end_matches(".exe")))
     } else if let Some(f) = folder(&want) {
@@ -1582,6 +1634,69 @@ mod tests {
     }
 
     #[test]
+    fn a_new_page_is_told_by_its_name_alone() {
+        for t in [
+            "New Tab - Google Chrome",
+            "علامة تبويب جديدة - Google Chrome",
+            "New tab - Personal - Microsoft\u{200b} Edge",
+            "New tab and 2 more pages - Personal - Microsoft\u{200b} Edge",
+        ] {
+            assert!(blank_page(t), "{t}");
+        }
+        for t in [
+            "New tab design - Search - Google Chrome",
+            "Riyadh weather - Google Chrome",
+            "New Tab",
+            "New Incognito tab - Google Chrome",
+        ] {
+            assert!(!blank_page(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_page_names_its_browser() {
+        let (head, url) = web_page("Chrome search a b").unwrap();
+        assert_eq!((head.as_str(), url.ends_with("?q=a+b")), ("Chrome", true));
+        assert_eq!(web_page("https://example.com/x").unwrap().0, "browser");
+        for not in ["Chrome", "Word", "ms-settings:", "Downloads"] {
+            assert!(web_page(not).is_none(), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_picked_from_the_question_is_that_window() {
+        let long = "Weather in Riyadh this week and the days after it - Search | News - Google Chrome";
+        // As the list of open windows shows it to the planner (48 characters).
+        let cut: String = long.chars().take(48).collect();
+        let open = [
+            win("chrome.exe", long),
+            win("chrome.exe", "Weather in Jeddah - Search - Google Chrome"),
+        ];
+        let asked = find_window("Chrome", WindowAction::Close, &open).unwrap_err();
+        let first = asked
+            .strip_prefix("choose_window: ")
+            .unwrap()
+            .split(" | ")
+            .next()
+            .unwrap();
+        assert!(first.len() > 60, "the whole name is asked about: {first}");
+        assert_eq!(find_window(first, WindowAction::Close, &open), Ok(0));
+        assert_eq!(find_window(&cut, WindowAction::Close, &open), Ok(0));
+        // Two that start the same are still a question, never a guess.
+        let twins = [
+            win("chrome.exe", &format!("{long} 1")),
+            win("chrome.exe", &format!("{long} 2")),
+        ];
+        assert!(
+            find_window(&cut, WindowAction::Close, &twins)
+                .unwrap_err()
+                .starts_with("choose_window")
+        );
+        // A few words of a page's title are no title: its browser stays open.
+        assert!(find_window("Weather in Riyadh", WindowAction::Close, &open).is_err());
+    }
+
+    #[test]
     fn closing_a_program_never_closes_the_browser_showing_its_page() {
         let tab = [
             win("chrome.exe", "Chatty - Google Chrome"),
@@ -1788,6 +1903,11 @@ mod tests {
         assert!(!undoes(&[down("control"), down("c")], &[]));
         assert!(!undoes(&[down("control"), up("control"), down("z")], &[]));
         assert!(!undoes(&[PlannedEvent::Unicode { text: "z".into() }], &[]));
+        let win_e = [down("cmd"), down("e"), up("e"), up("cmd")];
+        assert!(opens_explorer(&win_e, &[]));
+        assert!(!opens_explorer(&win_e, &["shift".into()]), "another shortcut");
+        assert!(!opens_explorer(&[down("cmd"), down("d"), up("d"), up("cmd")], &[]));
+        assert!(!opens_explorer(&[down("e"), up("e")], &[]));
     }
 
     #[test]

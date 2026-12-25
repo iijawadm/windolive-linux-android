@@ -106,6 +106,27 @@ def folder(w: Words, i: int, j: int, loose: bool = False) -> str:
     return f"{root}/{name}" if name else ""
 
 
+def places(w: Words) -> list[str]:
+    """Every folder the request names as a place ("على سطح المكتب", "في مجلد
+    الرحلة"), as the lines write it."""
+    f, out = w.folded, []
+    for i in range(len(f)):
+        glued = len(f[i]) > 3 and f[i][0] in "بل"
+        if not (f[i] in _AT | _INTO or glued):
+            continue
+        for j in range(min(len(f), i + 6), i, -1):
+            if found := folder(w, i, j):
+                out.append(found)
+                break
+    return list(dict.fromkeys(out))
+
+
+def inside(written: str, said: list[str]) -> bool:
+    """Is the folder a line writes one of those, or in one of them?"""
+    path = written.strip().lower()
+    return any(same_folder(p, written) or path.startswith(p.lower() + "/") for p in said)
+
+
 def _source(w: Words, i: int, j: int) -> tuple[str, str] | None:
     """(folder or "", name or "") of the thing to move; "" is what is
     selected. None: it cannot be told."""
@@ -236,6 +257,24 @@ def opens(w: Words) -> str:
     if (what := _source(w, i, len(f))) is None or not what[1]:
         return ""
     return f"{what[0] or 'Files'}/{what[1]}"
+
+
+_DOCUMENT = _f(
+    "ملاحظه الملاحظه ملاحظات تقرير التقرير مستند المستند صوره الصوره فيديو الفيديو فاتوره الفاتوره عرض العرض جدول الجدول "
+    "كتاب الكتاب درس الدرس note report document photo picture video invoice presentation spreadsheet"
+)
+
+
+def one_to_open(w: Words) -> str:
+    """The file or folder that a part of a longer request opens by its name
+    ("افتح ملاحظة 1 واقرأ اللي فيها"), as `open` takes it, else ""."""
+    f = w.folded
+    end = next((k for k in range(2, len(f)) if f[k].startswith("و") and not f[k].startswith("وال")), len(f))
+    if found := opens(w.take(0, end)):
+        return found
+    if f and f[0] in catalog.OPEN_VERBS and end >= 3 and f[1] in _DOCUMENT and (name := _name(w, 1, end)):
+        return f"Files/{name}"
+    return ""
 
 
 def same_folder(said: str, written: str) -> bool:

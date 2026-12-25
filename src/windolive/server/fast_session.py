@@ -595,10 +595,7 @@ class FastSession:
             return None  # these words may answer that question
         ar = arabic(said)
         if (verb := fast.lacks_object(text)) is not None:
-            if verb == "open":
-                q = "وش أفتح لك؟" if ar else "What shall I open?"
-            else:
-                q = "وش أكتب لك؟" if ar else "What shall I write?"
+            q = fast.ask_what(verb, ar)
             self.near_offer = (self.clock.now(), said, "")
         else:
             key = fast.key_of(text)
@@ -666,6 +663,17 @@ class FastSession:
             return None
         if fast.choices.is_cancel(text):
             return "تمام، ما سويت شي." if arabic(c.text) or arabic(text) else "OK, nothing was opened."
+        if fast.choices.wants_all(c, text):
+            # One question with their names on the screen, then all of them.
+            return fast.Plan(
+                (*(fast.choices.line_for(c, o) for o in c.options), *c.rest),
+                "إغلاق النوافذ كلها" if arabic(c.text) or arabic(text) else "close all the windows",
+                kind="close_all",
+                id="close_all",
+                clears_target=True,
+                request=c.text,
+                resume=not self.answer_finishes(c, c.line),
+            )
         option = fast.choices.answer(c, text)
         if option is None:
             return None
@@ -721,6 +729,12 @@ class FastSession:
 
         for resumed in range(3):
             choice, b.job.asking = b.job.asking, None
+            if result.status == "asked" and b.job.missing:
+                # Something only the user can say (Job.missing).
+                self.asked.add(t.id)
+                self.note_question(t.title, result.summary)
+                await self.emit("say", text=result.summary)
+                return b, result, True
             if result.status != "asked" or choice is None:
                 return b, result, False
             pick = self.learned_pick(choice) if resumed < 2 else None
@@ -779,9 +793,8 @@ class FastSession:
     def note_not_done(self, t, b) -> None:
         """The steps of this job that were refused and never worked later:
         the voice model is told, so it does not say they were done."""
-        worked = {e.removesuffix(" (ok)") for e in b.confirmed if e.endswith(" (ok)")}
         ar = arabic(t.title)
-        left = [fast.speak.step(c, ar) for c in b.refusals if c.raw not in worked]
+        left = [fast.speak.step(c, ar) for c in b.refusals]
         self.not_done[t.id] = list(dict.fromkeys(left))[:4]
         while len(self.not_done) > 32:
             self.not_done.pop(next(iter(self.not_done)))
