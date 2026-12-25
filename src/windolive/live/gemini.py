@@ -78,6 +78,7 @@ class GeminiLiveBackend:
         self.config = LiveSessionConfig(
             input_audio_transcription=True,
             silence_duration_ms=silence_ms,
+            proactive_audio=True,
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,

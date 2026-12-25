@@ -529,8 +529,10 @@ pub fn rms(pcm: &[u8]) -> f64 {
         return 0.0;
     }
     let sum: f64 = pcm
-        .chunks_exact(2)
-        .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])).powi(2))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| f64::from(i16::from_le_bytes(*b)).powi(2))
         .sum();
     (sum / n as f64).sqrt()
 }
