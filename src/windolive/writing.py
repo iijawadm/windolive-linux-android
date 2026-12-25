@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from .fast import figures, numbers
 from .fast.mail import ADDRESS
-from .fast.text import fold, is_arabic, stem, words
+from .fast.text import fold, stem, words
 
 MESSAGE, REPLY, SUMMARY, REPORT, TRANSLATE, REWRITE = "message", "reply", "summary", "report", "translate", "rewrite"
 EMAIL, CHAT = "email", "chat"  # where a message goes, when that is known
@@ -107,6 +107,18 @@ def kind_of(request: str) -> str:
             if (kind := _NOUNS.get(noun)) and not (noun in _ONLY_WRITTEN and w not in _BY_HAND):
                 return kind
     return ""
+
+
+_A_TEXT = _f(
+    "ملخص الملخص الملف الصفحه المقال المستند التقرير المرفق المفتوح المفتوحه الشاشه الجدول النص هذا هذي "
+    "this file page article document report attachment open screen table text summary"
+)
+
+
+def uses_a_text(request: str) -> bool:
+    """Does the message take its facts from something that is there already
+    ("اكتب له ملخص الملف")? Then they are not in the request."""
+    return kind_of(request) not in ("", MESSAGE) or bool({_bare(w) for w in words(request)} & _A_TEXT)
 
 
 _EMAIL_WORDS = _f("ايميل ايميلا الايميل بريد البريد جيميل الجيميل اوتلوك email mail gmail outlook")
@@ -290,7 +302,7 @@ def _times(text: str) -> tuple[list[_Time], str]:
         hour_word = tokens[k][0] if k < len(tokens) else ""
         digits, _, minutes = hour_word.partition(":")
         hour = int(digits) if digits.isdigit() and len(digits) <= 2 else None
-        if hour is None and named and hour_word:
+        if hour is None and hour_word:  # without "at" it needs its half or "ونص" below
             hour = _HOURS.get(hour_word) or numbers._number([hour_word])
         if hour is None or hour > 24 or (not digits.isdigit() and hour > 12):
             i += 1
@@ -375,16 +387,24 @@ def check(request: str, draft: str, read: Iterable[str] = ()) -> list[Wrong]:
     known = {a.lower() for a in ADDRESS.findall(request)}
     out = [Wrong(WHO, a) for a in dict.fromkeys(ADDRESS.findall(draft)) if a.lower() not in known]
     asked, text = _plain(request), _LISTED.sub(" ", _plain(draft))
-    counted, instead = _last_word(_times(asked)[0])
+    said, left = _times(asked)
+    counted, instead = _last_word(said)
+    # "مساء" alone, as the answer to "morning or evening?".
+    halves = [w for w in _TOKEN.findall(left) if w in _HALVES - _f("ص م")]
     times, text = _times(text)
     figures_said = figures.numbers(asked) | {str(n) for n in numbers.said(_TOKEN.findall(asked))} | set(read)
     run = re.sub(r"\D", "", asked)  # a phone number written in other groups
 
     for t in times:
         hour = t.clock // 60 or 12
-        if any(c.minute == t.minute if c.half and t.half else c.clock == t.clock for c in counted if c.half or not t.half):
+        if any(
+            c.minute == t.minute if c.half and t.half else c.clock == t.clock for c in counted if c.half or not t.half
+        ):
             continue
         near = next((c for c in counted if c.clock == t.clock), None)
+        if near and t.half and not near.half and halves:
+            if _halved(t.clock // 60, halves[-1]) == t.minute // 60:
+                continue
         if t.minute in instead and t.half:
             near = instead[t.minute]
         elif not t.half and str(hour) in figures_said and not t.minute % 60:
@@ -420,7 +440,7 @@ def _spelled(part: str, text: str) -> str:
     said = text.split()
     for n in range(1, len(part.split()) + 2):
         for i in range(len(said) - n + 1):
-            if fold(shown := " ".join(said[i : i + n]).strip(" .،,؛;:!?؟()«»\"")) == part:
+            if fold(shown := " ".join(said[i : i + n]).strip(' .،,؛;:!?؟()«»"')) == part:
                 return shown
     return part
 
@@ -457,7 +477,3 @@ def look(wrong: list[Wrong], arabic: bool) -> str:
         return f"راجع {said} قبل ما ترسل: ما طابق كلامك."
     said = " and ".join(f"{_LOOK[w.kind][1]} “{w.written}”" for w in wrong[:3])
     return f"Check {said} before you send: it does not match what you said."
-
-
-def speaks_arabic(text: str) -> bool:
-    return any(is_arabic(w) for w in words(text))

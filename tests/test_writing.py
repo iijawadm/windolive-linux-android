@@ -126,3 +126,20 @@ def test_the_last_word_is_named_in_the_correction_and_for_the_person():
 def test_numbers_of_a_page_that_was_read_may_be_used():
     assert w.check("اكتب له السعر اللي في الصفحة", "السعر 450", read={"450"}) == []
     assert w.check("اكتب له السعر اللي في الصفحة", "السعر 460", read={"450"})
+
+
+@pytest.mark.parametrize(
+    "request_, draft, wrong",
+    [
+        # The answer to "morning or evening?" stands apart from its hour.
+        ("اكتب ايميل لمحمد العشاء الساعة 9 في جدة مساء", "العشاء الساعة 9 مساءً في جدة", 0),
+        ("اكتب ايميل لمحمد العشاء الساعة 9 في جدة مساء", "العشاء الساعة 9 صباحاً في جدة", 1),
+        ("العشاء الساعة 9 في جدة", "العشاء الساعة 9 مساءً في جدة", 1),
+        # An hour in words, without "الساعة".
+        ("العشاء تسعة ونص مساء", "العشاء الساعة 9:30 مساءً", 0),
+        ("العشاء تسعة ونص مساء", "العشاء الساعة 9 مساءً", 1),
+        ("نتقابل ثمانية صباحا", "نتقابل الساعة الثامنة صباحاً", 0),
+    ],
+)
+def test_the_half_of_the_day_and_hours_in_words(request_, draft, wrong):
+    assert len(w.check(request_, draft)) == wrong

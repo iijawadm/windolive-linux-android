@@ -56,6 +56,9 @@ class Job:
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read
+    writing: str = ""  # the template of this request (writing.py), "" when nothing is written
+    mail: object | None = None  # the message a model wrote that is open now (fast.mail.New)
+    look: str = ""  # what the person has to look at before they send it: it did not match their words
     just_ran: str = ""  # the last line that worked, when a second copy can only be a slip
     outcome: str = ""  # "" while it runs; then how it ended (done, asked, stopped, ...)
     summary: str = ""

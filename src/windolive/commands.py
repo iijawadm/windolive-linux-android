@@ -14,6 +14,9 @@ One command per line; a line is executed as soon as its newline arrives.
     window minimize "Downloads"       (minimize, maximize, restore, front,
                                        close, left or right; no name is the
                                        window in front; the client finds it)
+    email "NAME" "SUBJECT" "BODY"     (Windows planner only: the app fills in
+                                       the address and opens Gmail's compose
+                                       page; the client never sees this line)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -67,6 +70,7 @@ VERBS = {
     "focus",
     "open",
     "window",
+    "email",
     "ink",
     "copy",
 } | INK_VERBS
@@ -453,6 +457,31 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
     return Command("window", {"action": action, "text": name}, line, index, source=raw if raw != line else None)
 
 
+_EMAIL = re.compile(r'"(.*?)"\s+"(.*?)"\s+"(.*)"', re.S)
+
+
+def _email_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
+    """`email "NAME" "SUBJECT" "BODY"`: a whole message, for the brain to turn
+    into the one link that opens it (server/dispatch.py). Quotes inside the
+    text are allowed: a model writes them as they are."""
+    if verb_word[0].isupper() and not rest.startswith('"'):
+        return None  # "Email the team about it" is prose
+    m = _EMAIL.fullmatch(rest)
+    if m is None:
+        return Rejected(
+            raw=raw,
+            reason='email needs three quoted texts in one line: email "NAME" "SUBJECT" "BODY" ("" for a part that is '
+            "not known, \\n for a line break)",
+            index=index,
+        )
+    name, subject, body = (_unquote(f'"{part}"') for part in m.groups())
+    if len(name) > MAX_OPEN_CHARS or len(subject) > MAX_OPEN_CHARS:
+        return Rejected(raw=raw, reason=f"email takes a name and a subject of 1-{MAX_OPEN_CHARS} chars", index=index)
+    if not (subject.strip() or body.strip()):
+        return Rejected(raw=raw, reason="email needs a subject or a text", index=index)
+    return Command("email", {"name": name.strip(), "subject": subject.strip(), "body": body.strip()}, raw, index)
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -512,6 +541,8 @@ def parse_line(
 
     if verb == "window":
         return _window_line(verb_word, rest, raw, index)
+    if verb == "email":
+        return _email_line(verb_word, rest, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)

@@ -9,7 +9,7 @@ from dataclasses import replace
 from urllib.parse import unquote
 from contextlib import suppress
 
-from .. import draw
+from .. import draw, writing
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import DIFFERS, SAVES, SEEN, STOPPED_BEFORE_SEND, UNSEEN, Brain
@@ -691,6 +691,7 @@ class SessionBrain(Brain):
         self._told_calculator = False
         self._blank_looks = 0  # turns in a row on a page that gives no text
         self._told_numbers = False
+        self._told_facts = False
         self._planned = False  # a model writes the lines
         # (earlier request, Windolive's question) this request may be the
         # answer to: names in them were put before the user too.
@@ -850,7 +851,18 @@ class SessionBrain(Brain):
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
-        if self._planned and self.on_windows():
+        letter = None
+        if cmd.verb == "email":
+            page, letter, why = self.email_page(cmd)
+            if page is None:
+                self._turn_down(cmd, timing, assessment, why)
+                return
+            # From here on it is an ordinary `open`: the gate and the client
+            # see the link, the model only ever its own line.
+            if assessment:
+                assessment.cancel()
+            cmd, assessment, plan = page, None, None
+        elif self._planned and self.on_windows():
             if (link := self.typed_link(cmd)) is not None:
                 # A web address: Windows opens it itself, in the user's
                 # browser, and nothing is sent to anybody.
@@ -932,6 +944,8 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        if letter is not None and not error and timing.extra.get("verdict") != "deny":
+            self.job.mail = letter
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
             # many on screen, drawing paused), or an inspect the client failed:
@@ -1166,6 +1180,13 @@ class SessionBrain(Brain):
         if (why := self._other_numbers(cmd)) is not None:
             return why
         if (
+            self.job.writing == writing.MESSAGE
+            and cmd.verb in ("type", "el_type")
+            and len(cmd.args["text"].split()) >= 4  # a message, not a name looked for
+            and (why := self._other_facts(cmd.args["text"])) is not None
+        ):
+            return why
+        if (
             cmd.verb == "el_press"
             and not self._told_calculator
             and CALCULATOR.search(self.frontmost_app() or "")
@@ -1362,6 +1383,10 @@ class SessionBrain(Brain):
         run; the model is told why and the rest of its turn is dropped."""
         if self._stopping() or (why := self._against_the_record(cmd) or self._better_way(cmd)) is None:
             return False
+        self._turn_down(cmd, timing, assessment, why)
+        return True
+
+    def _turn_down(self, cmd, timing, assessment, why) -> None:
         self._skip(cmd, timing, assessment, "not what was asked")
         self.feedback.append(f"{cmd.raw} was not run: {why}.")
         self._done_summary = None
@@ -1371,7 +1396,75 @@ class SessionBrain(Brain):
         if self._again > MAX_AGAIN:
             self.refused = (cmd, "", REPEATED)
             self.killswitch.trigger(REPEATED)
-        return True
+
+    # ------------------------------------------------------ a message (writing.py)
+    def email_page(self, cmd):
+        """`email "NAME" "SUBJECT" "BODY"` as the one line that opens it:
+        (the open line, the message, "") or (None, None, why not). The text
+        is checked against the person's words, and the address is filled in
+        here, on this PC: the model never sees it in its own lines."""
+        if not (self._planned and self.on_windows()):
+            return None, None, "email lines are for a planned task on a Windows PC"
+        s = self.executor.s
+        name, subject, body = (cmd.args[k] for k in ("name", "subject", "body"))
+        if (up := self.job.mail) is not None and (up.subject, up.body) == (subject, body):
+            return None, None, "that message is open already. Write done, or go on with what is left of the task"
+        if (why := self._other_facts(f"{subject}\n{body}")) is not None:
+            return None, None, why
+        people = s.mail_people()
+        written = mail.ADDRESS.search(name)
+        address = left_out = unknown = ""
+        if written is not None:
+            address, name = written.group(), " ".join(mail.ADDRESS.sub(" ", name).split(" ")).strip(" <>()")
+            if self._heard_address(address):
+                address, left_out = "", address
+        elif name:
+            # Only for a person the user named: the address of somebody else
+            # is worse than none.
+            address = mail.kept(people, name) if self._named_by_the_user(name) else ""
+            unknown = "" if address else name
+        page = mail.link(address, subject, body)
+        if page is None:
+            room = mail.fits(address, subject, body)
+            return (
+                None,
+                None,
+                f"the text is too long for one line. Write the email line again with whole paragraphs from its start, "
+                f"{max(room - 20, 0)} letters at most, and no closing. When the message is open, write the rest at the "
+                "end of its text in pieces: press ctrl+end in the message, then one type #N line for each piece",
+            )
+        line = parse_line(f"open {quote(page)}")
+        if not isinstance(line, Command):
+            return None, None, "the message cannot be opened as it is written: use plain text"
+        letter = mail.New(page, address, name, left_out, unknown, subject, body)
+        return replace(line, index=cmd.index, source=cmd.as_written), letter, ""
+
+    def _named_by_the_user(self, name: str) -> bool:
+        said = {stem(w).removeprefix("ل") for w in clean(self._persons_words()).folded}
+        said |= {stem(w) for w in clean(self._persons_words()).folded}
+        return any(stem(fold(w)) in said for w in name.split())
+
+    def _persons_words(self) -> str:
+        """The person's own words: the request this one answers, then this."""
+        return " ".join(x for x in (self.answers[0], self.task) if x)
+
+    def _other_facts(self, text: str) -> str | None:
+        """A time, date, number or address in a message that the person did
+        not say (writing.py `check`). The model corrects it once; what still
+        differs is written, and the person is told what to look at."""
+        wrong = [
+            w
+            for w in writing.check(self._persons_words(), text, self.job.read)
+            if (w.kind != writing.WHO or self._heard_address(w.written))
+            # The facts of a text on the screen are not in the request: there
+            # only what contradicts it counts.
+            and (w.said or w.kind == writing.WHO or not writing.uses_a_text(self._persons_words()))
+        ]
+        if wrong and not self._told_facts:
+            self._told_facts = True
+            return writing.again(wrong)
+        self.job.look = writing.look(wrong, is_arabic(self.task))
+        return None
 
     def _skip(self, cmd, timing, assessment, why) -> None:
         """Not sent to the client, and nobody is asked about it."""
