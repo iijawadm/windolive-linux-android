@@ -228,6 +228,8 @@ pub fn is_progress(line: &str) -> bool {
         "model call failed",
         "request ",
         "typed text (",
+        "not sent:",
+        "voice check:",
     ]
     .iter()
     .any(|p| line.starts_with(p))

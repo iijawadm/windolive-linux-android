@@ -135,6 +135,16 @@ that something happened, with `{"op": "entry", "kind": ...}`: `settings`,
 sent, never a setting, a key or the person's words. Between `teach_start`
 and `teach_end` other programs' `run_task` and `act` are refused as busy.
 
+### A click checked before it goes out (capability `element.point`)
+
+A click whose picture is older than 1.5 s, or older than the answer to a
+question, is checked again first. When its point is on a control of the sent
+table, the brain names that control in the line's `element`; the client reads
+the controls again and clicks only while the same control (role and names) is
+still under the point. Otherwise the brain compares the pictures round the
+point, and does not send the line when something else is there now. Either way
+a click that is not sent is `stale_target`, never a click somewhere else.
+
 ### A stop the client confirms (capability `stop`)
 
 When a job is stopped, the brain sends `computer.stop` with a `stop_id` to a

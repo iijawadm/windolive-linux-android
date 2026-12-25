@@ -14,6 +14,7 @@ import pytest
 from brain_host import as_brain_host
 from test_instant import NoNetwork, ack, client, send, until
 
+from windolive.server.session import HEADER
 from windolive.fast import teach
 
 PROFILES = "choose_profile: Google Chrome: Work | mustafa | Kids"
@@ -77,6 +78,9 @@ class PC:
                 elif kind == "confirm.request":
                     self.confirms.append(d)
                     await send(self.ws, "confirm.reply", confirm_id=d["confirm_id"], approved=self.approve)
+                    # The client goes on sending the screen, now without the question.
+                    ring = self.s.ring
+                    await self.ws.send(HEADER.pack(1, 0.5, ring.seq + 1) + ring.newest().jpeg)
                 elif kind == "say":
                     self.said.append(d["text"])
                 elif kind == "error":
