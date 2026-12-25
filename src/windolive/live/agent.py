@@ -25,7 +25,7 @@ from typing import Any
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..clock import local_now
+from ..clock import local_now, spoken_times, utc_offset
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
@@ -34,7 +34,7 @@ from ..fast import teach
 from ..fast.text import is_arabic
 from ..picture import Picture, bounds, difference
 from ..redact import redact
-from ..server.broker import claimed
+from ..server.broker import claimed, tells_time
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .memory import Memory, MemoryError_
@@ -199,6 +199,7 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
 - If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
 - Never ask what to write or what to open yourself: delegate the request as it is, and the app asks when something is missing. After "وش أكتب؟" the user's next words are the text: delegate them word for word, also when they sound like a greeting or a question.
+- You do not know the time or the date. Every question about the time or the date now goes to task like any request, and you say what its answer says.
 - Words like "يلا" or "طيب" alone are no request.
 - Say a number, a price, a date or a time exactly as the operator's note has it. What the note does not have, you do not know: never read it off the video.
 - An email address is never yours to write. You hear names, and a name can be spelled many ways, so never spell an address out of what you heard and never recall one: delegate whom the message is for in the user's own words ("لسامي", "نفس البريد اللي أرسلنا له", "to the same address"). The operator takes the address from what the user typed or kept in their memory, and its note says when it has none: then tell the user to type it. A whole message (whom it is for, its subject, its text) goes in ONE delegate; when the user adds whom it is for afterwards, delegate just that ("أرسل الإيميل لسامي") and the operator completes the message it opened.
@@ -228,6 +229,11 @@ If a delegated task fails because the AI service is busy or offline, say so once
 
 Answer in the language the user speaks (Arabic when they speak Arabic). Keep replies short."""
 
+# What the voice does when asked for the time, by `smart`.
+TIME_RULE = {
+    True: "When the user asks for the time or the date, delegate the question; never tell it by yourself.",
+    False: "For the time or the date later on, use the clock in the newest answer of a tool, never another time zone.",
+}
 COMMAND_ID = re.compile(r"[a-z]+(?:_[a-z]+)*")
 LINK_PROMPT = """
 
@@ -518,6 +524,9 @@ BRIEF_NOTE = " [Done, and checked. Say so in two or three words (like 'تم' or 
 ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
 
 
+_ASKS_SECONDS = re.compile(r"ثواني|بالثاني|\bseconds\b", re.IGNORECASE)
+
+
 def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
     """What the voice model hears when a delegated job ends. In dry-run
     (real control off) the planner's "done" only means the steps were shown:
@@ -673,6 +682,7 @@ class LiveAgent:
         # result nobody recorded (server/broker.py `backs`) is not played.
         self.has_words = False  # this voice model sends the words of what it says
         self.unsaid = False  # the rest of this reply is dropped
+        self.held_claim: str | None = None  # what the sentence that was held back claimed
         self.corrected = False  # told once since the user last spoke
         self.user_spoke_t = 0.0  # on the broker's clock
 
@@ -680,8 +690,8 @@ class LiveAgent:
     async def start(self) -> None:
         prompt = SMART_PROMPT if self.smart else LIVE_PROMPT
         prompt += (
-            f"\n\nThe user's clock when this conversation began: {local_now()}. For the time or the date later on, use "
-            "the clock in the newest answer of a tool, never another time zone."
+            f"\n\nThe user's clock when this conversation began: {local_now()} ({utc_offset()}). It is not the time "
+            "now. " + TIME_RULE[self.smart]
         )
         if self.smart and self._has_fixed_commands():
             prompt += LINK_PROMPT + fast.catalog.menu()
@@ -996,6 +1006,9 @@ class LiveAgent:
         if not self.smart:
             return True
         door, claim = getattr(self.s, "broker", None), claimed(text)
+        if claim is None and tells_time(text, bool(fast.own.asks_clock(self.user_text or self.heard.text))):
+            claim = "clock"
+        self.held_claim = claim
         return door is None or claim is None or door.backs(claim, self.user_spoke_t)
 
     def _voice_ended(self, how: str) -> None:
@@ -1009,7 +1022,10 @@ class LiveAgent:
             return
         self.unsaid = False
         ar = any(is_arabic(w) for w in (self.user_text or self.heard.text).split())
-        known = self.s.broker.standing(ar)
+        if self.held_claim == "clock":
+            known = self.s.tell_time(ar, fast.own.asks_clock(self.user_text or self.heard.text) or "time")
+        else:
+            known = self.s.broker.standing(ar)
         self.trace.append({"t": round(self.s.clock.now(), 3), "unsaid": True})
         print("Live: a sentence that claimed a result nobody recorded was not played", file=sys.stderr, flush=True)
         if self.corrected:
@@ -1604,6 +1620,8 @@ class LiveAgent:
                     "note": f"Done at once: {t['say']} The other job is still running: say only this, briefly.",
                 }
             return {"ok": False, "error": t["say"]}
+        if t.get("clock"):
+            return {"ok": True, "state": "done", "note": f"The PC's own clock: {t['say']} Say exactly this."}
         if t.get("nothing"):
             return {
                 "ok": True,
@@ -1715,6 +1733,8 @@ class LiveAgent:
             note = f"{note[:200]} -> {hint}"
         if left := getattr(self.s, "not_done", {}).get(task_id):
             note = f"{note[:300]} [Steps that did NOT happen: {', '.join(left)}. Say so.]"
+        if not _ASKS_SECONDS.search(str(d.get("title") or "")):
+            note = spoken_times(note, any(is_arabic(w) for w in note.split()))
         if task_id in getattr(self.s, "unseen", ()):
             note = note[:300] + UNSEEN_NOTE
         if task_id in self.s.asked:

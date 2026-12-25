@@ -59,3 +59,50 @@ def page(text: str) -> str | None:
         return None
     said = _bare(text)
     return next((name for name, ask in _PAGES if ask.match(said)), None)
+
+
+_NOW = r"(?: (?:الحين|الان|دحين|هلا|هلق|دلوقتي|عندك|عندي|لو سمحت|بالضبط|now|right now|please|exactly))*"
+_TELL = r"(?:(?:طيب|ممكن|لو سمحت|hey|please|can you) )*(?:(?:قل لي|قولي|قول لي|عطني|اعطني|علمني|ابي اعرف|tell me|give me|show me) )?"
+_CLOCK = {
+    "time": re.compile(
+        rf"^{_TELL}(?:(?:كم|وش|ايش|شو|ما|ما هي|قديش) (?:صارت )?(?:الساعه|الوقت){_NOW}|(?:الساعه|الوقت){_NOW} كم{_NOW}|"
+        rf"(?:الساعه|الوقت) (?:الحين|الان|دحين|هلا|دلوقتي)|what time is it{_NOW}|what time it is{_NOW}|"
+        rf"what(?: is|s) the (?:current )?time{_NOW}|the (?:current )?time{_NOW}|time now)$"
+    ),
+    "date": re.compile(
+        rf"^{_TELL}(?:(?:كم|وش|ايش|شو|ما|ما هو) (?:هو )?(?:التاريخ|تاريخ)(?: اليوم)?{_NOW}|(?:التاريخ|تاريخ) اليوم(?: كم)?|"
+        rf"(?:اليوم|النهارده) (?:كم|وش|ايش|ايه|اي يوم)(?: في الشهر)?|(?:وش|ايش|شو|اي) (?:يوم )?(?:اليوم|النهارده|يوم){_NOW}|"
+        rf"what(?: is|s) (?:the |today s )?(?:date|day)(?: is it)?(?: today)?{_NOW}|what day is it(?: today)?{_NOW}|"
+        rf"(?:the |today s )date(?: today)?)$"
+    ),
+}
+_AND = re.compile(r" (?:and |و ?)(?=(?:ال)?(?:تاريخ|ساعه|وقت|the |time|date))")
+
+
+def asks_clock(text: str) -> str | None:
+    """ "time", "date" or "both" when all that is asked is the time or the
+    date here and now: this computer's clock has the answer. None for a time
+    in another place, of a meeting, or for a reminder."""
+    if not isinstance(text, str) or len(text) > 80:
+        return None
+    said = _bare(text.replace("'", " ").replace("’", " ")).replace("what s ", "whats ")
+    about = lambda t: next((k for k, ask in _CLOCK.items() if ask.match(t)), None)  # noqa: E731
+    if one := about(said):
+        return one
+    first, both, second = (*_AND.split(said, maxsplit=1), "", "")[:3] if _AND.search(said) else (said, "", "")
+    second = both or second
+    if not second:
+        return None
+    other = "date" if "تاريخ" in second or "date" in second else "time"
+    whole = second in (
+        "التاريخ",
+        "تاريخ اليوم",
+        "التاريخ اليوم",
+        "الساعه",
+        "الوقت",
+        "the date",
+        "the time",
+        "date",
+        "time",
+    )
+    return "both" if whole and about(first) not in (None, other) else None

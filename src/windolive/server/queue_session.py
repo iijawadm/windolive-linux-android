@@ -37,6 +37,7 @@ from dataclasses import dataclass, replace
 
 from .. import fast
 from ..audio.utterance import is_stop
+from ..clock import spoken_now
 from ..commands import Command, parse_line, quote
 from ..fast.text import stem
 from . import broker
@@ -447,6 +448,11 @@ class QueueSession:
             )
         return None
 
+    def tell_time(self, ar: bool, about: str = "time") -> str:
+        """The PC's own time or date, in the code's words."""
+        self.broker.gave_time()
+        return spoken_now(ar, about)
+
     def _says_nothing(self, text) -> bool:
         """ "يلا", "طيب" with nothing of ours waiting for a word."""
         waits = (self.fast_choice, self.open_question, self.way_left, self.teach_pending, self.numbered)
@@ -491,6 +497,11 @@ class QueueSession:
             if heard:
                 return {"nothing": True}
             return await self._told("وش تبغاني أسوي؟" if arabic(text) else "What shall I do?", nothing=True)
+
+        if source != broker.MCP and (about := fast.own.asks_clock(text)):
+            # Read now, and also while a job runs: it touches nothing.
+            say = self.tell_time(arabic(text), about)
+            return await self._told(say, clock=True)
 
         def go():
             r = self.broker.add(text, source, command, known)

@@ -637,6 +637,8 @@ class FastSession:
             return False
         if self.fast_correction(text) is not None:
             return False
+        if fast.own.asks_clock(text):
+            return True  # read from the PC's clock (`tell_time`)
         phrases = self.fast_phrases()
         text = phrases.meaning(fast.key_of(text)) or text
         front = self.state.get("frontmost_app")

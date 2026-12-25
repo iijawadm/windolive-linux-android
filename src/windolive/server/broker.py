@@ -47,6 +47,7 @@ JUST_S = 4.0
 # Tried once and twice more; then it stops and says why. Forgotten after a while.
 MAX_TRIES = 3
 TRIES_S = 180.0
+CLOCK_S = 60.0  # a time the code read is right to say for this long
 BACKED_S = 600.0  # the voice may still speak of a result this old
 SLOW_S = 1.0  # a known command that takes longer is marked in the log
 TEACH_MAX_S = 1800.0  # an app that died while teaching does not close the door for good
@@ -116,6 +117,7 @@ class Broker:
         self.requests: deque[Request] = deque(maxlen=KEPT)
         self._n = 0
         self._teaching_t: float | None = None
+        self.gave_time_t: float | None = None  # when the code last read the PC's clock for the user
         self.unsaid: str | None = None  # a job the connection cut: told to the next session
 
     # ------------------------------------------------------------ requests
@@ -206,6 +208,11 @@ class Broker:
         r.state, r.ended_t, r.did = DONE, self.now(), frozenset({"save_as", "forget"})
 
     # ---------------------------------------------------- what may be said
+    def gave_time(self) -> None:
+        """The code read the PC's clock for an answer, or for a correction:
+        noted before the voice gets it, so its sentence is backed."""
+        self.gave_time_t = self.now()
+
     def backs(self, claim: str, since: float) -> bool:
         """Is there a result behind the voice's `claim` (`claimed`)? `since`:
         when the user last spoke. The claim is about what was asked or ended
@@ -216,6 +223,8 @@ class Broker:
         if any(r.asked_t >= since for r in self.requests) or any(r.ended_t >= since for r in ended):
             ended = [r for r in ended if r.asked_t >= since or r.ended_t >= since]
         done = [r for r in ended if r.state == DONE]
+        if claim == "clock":
+            return self.gave_time_t is not None and now - self.gave_time_t <= CLOCK_S
         if claim == "busy":
             return any(r.state in (WAITING, RUNNING, CONSENT) for r in self.requests)
         if claim == "any":
@@ -277,6 +286,31 @@ _NOT = re.compile(
     r"before|after|\w+n't|\w+n’t)(?!\w)",
     re.IGNORECASE,
 )
+
+
+_TIME_NOW = re.compile(
+    r"الساع[ةه] (?:الحين|الآن|الان|دحين|حاليا)|(?:الحين|الآن|الان) الساع[ةه]|الوقت (?:الحين|الآن|الان|الحالي)|"
+    r"(?:the|current) time is|it(?:'|’)?s (?:now|currently) \d|\d ?(?:am|pm) (?:right )?now|تاريخ اليوم|today(?:'|’)s date is",
+    re.IGNORECASE,
+)
+_BARE_TIME = re.compile(
+    r"^\W*(?:(?:طيب|تمام|أبشر|ابشر|ok|okay|sure)\W+)?"
+    r"(?:الساع[ةه]|الوقت|اليوم|it(?:'|’)?s|it is|the time|today is)\s+(?!كم)[\w\d]",
+    re.IGNORECASE,
+)
+
+
+def tells_time(text: str, asked: bool) -> bool:
+    """Does `text` say what time or date it is NOW? `asked`: the user just
+    asked that, so a bare "الساعة 12:58" is the answer to it. A time that
+    belongs to something ("the flight is at 7:50") is not this."""
+    for sentence in re.split(r"(?<=[.!?؟\n])\s*", text):
+        if sentence.rstrip().endswith(("?", "؟")):
+            continue
+        m = _TIME_NOW.search(sentence) or (_BARE_TIME.match(sentence) if asked else None)
+        if m and not _NOT.search(" ".join(sentence[: m.start()].split()[-4:])):
+            return True
+    return False
 
 
 def claimed(text: str) -> str | None:
