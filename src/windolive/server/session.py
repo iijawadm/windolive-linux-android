@@ -1740,6 +1740,7 @@ class Session(QueueSession, FastSession):
                                 f"The task has {len(several)} parts: {listed}. Do each one exactly once, in this "
                                 "order. When one is done go to the next, and write done only after the last."
                             )
+                        self.prepare_writing(b, request)
                         result = await b.run(request)
                         b, result, code_asked = await self.settle_choice(b, t, result)
                         if result.status == "asked" and b.job.paused:
@@ -1760,6 +1761,7 @@ class Session(QueueSession, FastSession):
                 finally:
                     self.planning = None
             b.job.end("unchecked" if result.unseen else result.status, result.summary or "")
+            letter = await self.letter_opened(b, arabic(t.title))
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1792,7 +1794,7 @@ class Session(QueueSession, FastSession):
                 told = result.summary or result.status
                 if result.status == "done" and self.fast_windows() and (wrote := composed(b, arabic(t.title))):
                     told = f"{told} {wrote}"
-                self.tasks.note(unchecked(b, result, arabic(t.title)) if result.unseen else told, t.id)
+                self.tasks.note((unchecked(b, result, arabic(t.title)) if result.unseen else told) + letter, t.id)
                 if result.status == "asked" and not code_asked:  # ask_choice noted its own question
                     self.asked.add(t.id)
                     self.note_question(t.title, " ".join(b.said[-2:]) or result.summary)
@@ -1810,7 +1812,7 @@ class Session(QueueSession, FastSession):
                     message = (message.rstrip(". ") + "." + speak.so_far(worked(b), (), arabic(t.title), True))[:500]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
-                self.tasks.note(failure_note(result, message), t.id)
+                self.tasks.note(failure_note(result, message) + letter, t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
@@ -1840,6 +1842,24 @@ class Session(QueueSession, FastSession):
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    async def letter_opened(self, b, ar) -> str:
+        """After a planner task: what the person has to hear about the
+        message it wrote, said on the screen and returned for the voice. ""
+        when there is none, or nothing to add."""
+        letter, note = b.job.mail, ""
+        if letter is not None and not b.job.mail_told:
+            b.job.mail_told = True
+            note = mail_note(letter)
+            if not b.cfg.dry_run:
+                self.mail_opened(letter)
+            if told := fast.mail.told(letter, ar):
+                await self.emit("say", text=told)
+        if b.job.look:
+            await self.emit("say", text=b.job.look)
+            note += f" [Tell the user this, in these words: «{b.job.look}»]"
+            b.job.look = ""
+        return note
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""

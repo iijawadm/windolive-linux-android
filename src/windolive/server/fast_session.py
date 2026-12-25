@@ -16,7 +16,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
-from .. import fast, instant
+from .. import fast, instant, writing
 from ..audio.utterance import is_stop
 from ..commands import element_name, parse_line, quote
 from ..elements import ElementStore, parse_table
@@ -114,7 +114,7 @@ def freehand_hint(text):
     return FREEHAND_HINT if _FREEHAND & set(fast.words(text)) else None
 
 
-NOT_IT, TEXT, MEANT = "not it", "text", "meant"
+NOT_IT, TEXT, MEANT, CHANNEL = "not it", "text", "meant", "channel"
 
 
 class OpenQuestion(NamedTuple):
@@ -127,7 +127,7 @@ class OpenQuestion(NamedTuple):
     # write), "" (any words: the planner is told of the question), NOT_IT (the
     # words after it were another request: only that one's planner is told),
     # TEXT (what to write: the next words are it), MEANT (were these words
-    # meant for the app at all?).
+    # meant for the app at all?), CHANNEL (WhatsApp or email, for a message).
     waits: str = ""
     about: str = ""  # "yes": the fixed command's id
     step: int = 0  # TEXT, MEANT: 1 the voice has asked it, 2 the user began to answer
@@ -262,6 +262,8 @@ class FastSession:
         (the whole request it makes, what to say instead of running it, does
         the question stay open). None: a request of its own."""
         up = self.open_question
+        if up is not None and up.waits == CHANNEL:
+            return self._channel_answered(up, text)
         if up is None or up.waits not in (TEXT, MEANT):
             return None
         self.open_question = None
@@ -575,6 +577,8 @@ class FastSession:
                 "تمام، بسألك عن البروفايل كل مرة." if arabic(text) else "OK, I will ask which profile every time.",
                 user=user,
             )
+        if (question := self._channel_question(text)) is not None:
+            return self.start_question(said, question, user=user)
         plan, why = self._fast_plan(text, app, phrases)
         done = self.fast_done
         if done is not None and 0 <= self.clock.now() - done[0] <= TARGET_S and not phrases.blocked(fast.key_of(text)):
@@ -711,6 +715,77 @@ class FastSession:
             clears_target=False,
         )
 
+    # ------------------------------------------------- a text to write
+    def prepare_writing(self, b, request):
+        """`b` is about to plan `request`. When it asks for a text, the model
+        gets that text's template and what the person keeps about their
+        people and style, and room for a long reply (writing.py)."""
+        earlier = self.answered[0]
+        kind = writing.kind_of(request) or writing.kind_of(earlier)
+        if not kind or b.cfg.guide or not self.fast_windows():
+            return
+        whole = f"{earlier} {request}".strip()
+        place = writing.where(request) or writing.where(earlier)
+        if not place and kind == writing.MESSAGE:
+            place = writing.EMAIL if fast.mail.kept(self.mail_people(), fast.mail.receiver(whole)) else ""
+        b.job.writing = kind
+        b.cfg.max_tokens = max(b.cfg.max_tokens, writing.MAX_TOKENS)
+        hints = [writing.guide(kind, place), writing.about(whole, self._notes())]
+        for hint in filter(None, hints):
+            b.hints.append(hint)
+            b.private_hints.append(hint)
+
+    def _notes(self) -> list[str]:
+        """What the person keeps in «ذاكرتي» in their own words, while
+        Memory is on."""
+        if not getattr(self.cfg, "memory", False) or not getattr(self.cfg, "data_dir", ""):
+            return []
+        from ..live.memory import Memory
+
+        try:
+            return Memory.in_data_dir(self.cfg.data_dir).about_the_user()
+        except Exception as exc:  # noqa: BLE001 - a broken memory file never stops a job
+            log(f"notes not read: {type(exc).__name__}")
+            return []
+
+    def _channel_question(self, text):
+        """ "WhatsApp or email?", asked once: a message to a person, no app
+        named, and no address kept for them. None: nothing to ask."""
+        if writing.where(text) or self.mail_draft_now() is not None:
+            return None
+        name = fast.mail.receiver(text)
+        if not name or fast.mail.kept(self.mail_people(), name):
+            return None
+        q = "واتساب ولا إيميل؟" if arabic(text) else "WhatsApp or email?"
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.note_question(text, q, CHANNEL)
+        log("a message with no app named; the user is asked where it goes")
+        return q
+
+    def _channel_answered(self, up, text) -> tuple[str, str, bool] | None:
+        """`answered_in_words` for "WhatsApp or email?": the message again
+        with its app named. None for anything else (`_near_answer` reads it)."""
+        if not 0 <= self.clock.now() - up.t <= up.lasts:
+            return None
+        request, ar = up.request, arabic(up.request)
+        if fast.choices.is_cancel(text):
+            self.open_question = None
+            return text, "تمام، ما كتبت شي." if ar else "OK, nothing was written.", False
+        if len(fast.words(text)) > 5 or writing.kind_of(text):
+            return None
+        place = writing.where(text)
+        if not place:
+            two = fast.choices.Choice("app", ("واتساب", "إيميل"), "", (), text=request)
+            place = {"واتساب": writing.CHAT, "إيميل": writing.EMAIL}.get(fast.choices.answer(two, text) or "", "")
+        if not place:
+            return None
+        self.open_question = None
+        if place == writing.EMAIL:
+            return f"في الجيميل {request}" if ar else f"in Gmail {request}", "", False
+        app = text.strip(" .،,!؟?") if writing.where(text) else "واتساب" if ar else "WhatsApp"
+        whole = f"في {app.removeprefix('في ')}، {request}" if ar else f"in {app.removeprefix('in ')}, {request}"
+        return whole, "", False
+
     # ------------------------------------------------ "do you mean ...?"
     def _near_question(self, text, said, app, phrases):
         """One short question instead of a guess: a short request that is
@@ -718,6 +793,8 @@ class FastSession:
         does not say what to open or write. None: the planner's job."""
         if self.open_question is not None:
             return None  # these words may answer that question
+        if writing.kind_of(text) and len(fast.words(text)) > 2:
+            return None  # "write a whole email to the client" says what to write
         ar = arabic(said)
         if (verb := fast.lacks_object(text)) is not None:
             q, about, waits = fast.ask_what(verb, ar), "", "name" if verb == "open" else TEXT
@@ -787,6 +864,8 @@ class FastSession:
             if about:
                 self._fast_write(self.fast_phrases().block, fast.key_of(said))  # not asked again right away
             return "تمام، ما سويت شي." if ar else "OK, nothing was done."
+        if up.waits == CHANNEL:
+            return None
         if not about:
             # "افتح" ... "كروم": both together are the request.
             verb = fast.clean(said).written[0]
@@ -924,6 +1003,7 @@ class FastSession:
             b.job = again.job
             b.hints.append(hint)
             b.private_hints.append(hint)
+            self.prepare_writing(b, choice.text)
             result = await b.run(choice.text)
         return b, result, False
 

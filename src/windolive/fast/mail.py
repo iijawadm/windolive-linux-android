@@ -16,18 +16,22 @@ wrote it themselves: typed in this request, or kept under the name in
 hearing a name, and it went into "To". An address that was only heard is now
 left out, the message opens without it, and the person is told to write it.
 "The same address" is the last one that was filled in. A text that has to be
-made up first ("... عن خطوات المشروع") is the planner's.
+made up first ("... عن خطوات المشروع") is the planner's, and so is one that
+says what to tell somebody ("قول له إن الاجتماع تأجل"): it is worded as a whole
+message (writing.py). "ونصه", "ومحتواها" and "واكتب فيها" are the text itself.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import quote
 
 from ..commands import MAX_LINK_CHARS
-from .text import fold
+from ..open_links import GMAIL_COMPOSE
+from .text import fold, is_arabic
 
 _EDGES = ' .،,؟?!:؛"«»'
 ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -80,11 +84,18 @@ MAX_NAME_WORDS = 4  # "إلى سامي الأحمد sami@example.com": the name 
 # ("اكتب فيها") is written with its space.
 _SUBJECT = _f("عنوانه عنوانها بعنوان العنوان موضوعه موضوعها بموضوع الموضوع subject titled")
 _BODY = _f("محتواها محتواه المحتوي نصها نصه النص نص فيها saying body")
-_BODY_2 = {(fold(a), fold(b)) for a in "اكتب اكتبي قل قول قولي".split() for b in "فيها فيه له لها".split()} | {
-    ("that", "says"),
-    ("and", "say"),
-    ("with", "text"),
+_BODY_2 = {(fold(a), fold(b)) for a in "اكتب اكتبي قل قول قولي".split() for b in "فيها فيه".split()} | {
+    (fold(a), fold(b)) for a in "اكتب اكتبي".split() for b in "له لها".split()
 }
+_BODY_2 |= {("that", "says"), ("and", "say"), ("with", "text")}
+# "قول له إنه ...": what to tell them, for the planner to word.
+_TELL = {(fold(a), fold(b)) for a in "قل قول قولي".split() for b in "له لها".split()}
+# What to do with the message, said right after the name: never a part of it
+# ("اكتب ايميل لمديري اطلب اجازة يومين").
+_BRIEF = _f(
+    "اطلب اطلبي اعتذر اعتذري اشكر اشكري اشكره اشكرها اخبره اخبرها خبره خبرها بلغه بلغها ابلغه ابلغها ذكره ذكرها اساله "
+    "اسالها اسال اعزمه اعزمها اعزم ادعوه ادعوها هنيه هنيها بارك استاذن استاذنه وضح اشرح asking telling thanking"
+)
 # The text has to be thought up: not these words themselves.
 _MADE_UP = _f(
     "عن حول بخصوص عندك كلام قائمه قصيده قصه مقال ملخص تلخيص اقتراح افتراضي افتراضيه about list poem story summary"
@@ -97,12 +108,47 @@ _SEND_LAST = _f("وارسل ارسل وابعث send")  # as the last word: "...
 _SAME = _f("نفس same")
 _SAME_WHAT = _MESSAGE | _f("العنوان عنوان الشخص المستلم address person recipient one")
 MAX_SAME_WORDS = 8  # "نفس البريد اللي ارسلنا له المره الماضيه"
-COMPOSE = "https://mail.google.com/mail/?view=cm&fs=1"
+COMPOSE = GMAIL_COMPOSE
 
 
 def is_compose(link: str) -> bool:
     """A link `compose` made: its text is the person's, as typed text is."""
     return link.lower().startswith(("mailto:", COMPOSE))
+
+
+def _field(text: str, *, lines: bool = False) -> str:
+    """`text` for one field of the link: no control or invisible character,
+    and line breaks only where `lines` allows them."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not lines:
+        text = " ".join(text.split())
+    text = text.replace("\t", " ")
+    return "".join(c for c in text if c == "\n" or c.isprintable())
+
+
+def _joined(address: str, subject: str, body: str, raw: bool) -> str:
+    # Letters of other alphabets may stay as they are: six times shorter
+    # than their escapes, and the browser writes the escapes itself.
+    keep = lambda c: raw and ord(c) > 127 and unicodedata.category(c)[0] in "LMN"  # noqa: E731
+    write = lambda v: "".join(c if keep(c) else quote(c, safe="") for c in v)  # noqa: E731
+    pairs = (("to", address), ("su", subject), ("body", body))
+    return COMPOSE + "".join(f"&{key}={write(value)}" for key, value in pairs if value)
+
+
+def link(address: str, subject: str, body: str) -> str | None:
+    """Gmail's compose page with these fields filled in: the one place that
+    builds it. None when it is too long to open (Windows counts bytes)."""
+    fields = _field(address), _field(subject), _field(body, lines=True)
+    return next((x for raw in (False, True) if len((x := _joined(*fields, raw)).encode()) <= MAX_LINK_CHARS), None)
+
+
+def fits(address: str, subject: str, body: str) -> int:
+    """How many characters of `body` such a link can hold."""
+    low, high = 0, len(body)
+    while low < high:
+        mid = (low + high + 1) // 2
+        low, high = (mid, high) if link(address, subject, body[:mid]) is not None else (low, mid - 1)
+    return low
 
 
 def _marker(f: list[str], i: int) -> tuple[str, int] | None:
@@ -115,6 +161,79 @@ def _marker(f: list[str], i: int) -> tuple[str, int] | None:
     if word in _BODY:
         return "body", 1
     return None
+
+
+def _tells(f: list[str], i: int) -> bool:
+    return i + 1 < len(f) and (f[i].removeprefix("و"), f[i + 1]) in _TELL
+
+
+# "صديقي محمد" is kept as "محمد" as well.
+_RELATION = _f(
+    "صديقي صديقتي صاحبي صاحبتي اخوي اخي اختي زميلي زميلتي مديري مديرتي ابوي امي عمي خالي استاذي دكتوري الاستاذ استاذ "
+    "الدكتور دكتور المهندس مهندس my friend brother sister boss manager colleague mr mrs ms dr"
+)
+
+
+def kept(people: People | None, name: str) -> str:
+    """The address kept for `name`, also without the relation said with it."""
+    if people is None or not name:
+        return ""
+    if found := people.address_of(name):
+        return found
+    words = name.split()
+    while len(words) > 1 and fold(words[0]) in _RELATION:
+        words = words[1:]
+        if found := people.address_of(" ".join(words)):
+            return found
+    return ""
+
+
+_NOTE = _f("رساله الرساله message")  # a message that may go by any app
+# Words that begin with "ل" and name nobody.
+_NOBODY = _f("لا لو لكن لان لانه لانها لما ليش لازم لسا لسه لين ليه لي لنا لك له لها لهم لحد لحظه لاحقا للعمل للشغل")
+_ENDS = _MADE_UP | _BRIEF | _f("ان انه انها اني فيها محتواها نصها موضوعها saying that and about تقول يقول")
+
+
+def receiver(text: str) -> str:
+    """The person a message is for, when the request says "message" and names
+    neither a mail nor any other place it goes by; else "". The caller has
+    seen that no app is named (writing.py `where`)."""
+    said = [w for w in text.split() if w.strip(_EDGES)]
+    raw = [w.strip(_EDGES) for w in said]
+    f = [fold(w) for w in raw]
+    if set(f) & _THEN:
+        return ""
+    verb = next((i for i, x in enumerate(f) if x in _WRITE or x.startswith("اكتبل")), None)
+    noun = next((i for i, x in enumerate(f) if x in _NOTE), None)
+    if verb is None or noun is None or noun < verb or noun - verb > 5:
+        return ""
+    known = _WRITE | _MESSAGE | _OTHER | _GMAIL
+    name: list[str] = []
+    end = len(f)
+    for i in range(verb + 1, min(len(f), noun + 6)):
+        if _marker(f, i) or _tells(f, i) or f[i] in _ENDS:
+            return ""  # the text began and nobody was named
+        if f[i] in _TO and f[i] != "ل" and i + 1 < len(f):
+            name, end = [], i + 1
+            break
+        lead = next((p for p in ("لل", "ل") if f[i].startswith(p) and len(f[i]) > len(p) + 1), "")
+        if lead and f[i] not in known | _NOBODY and is_arabic(f[i]):
+            name, end = [("ال" if lead == "لل" else "") + raw[i][len(lead) :]], i + 1
+            break
+    else:
+        return ""
+    for i in range(end, len(f)):
+        if _marker(f, i) or _tells(f, i) or f[i] in _ENDS or f[i] in _NOTE or f[i].removeprefix("و") in _BRIEF:
+            break
+        if f[i] in _PLACE or len(name) == MAX_NAME_WORDS:
+            return ""  # "لمحمد على ...": where it goes, or no plain name
+        name.append(raw[i])
+        if said[i][-1] in "،,.:؛":
+            break  # "إلى سامي، ..."
+    return " ".join(name)
+
+
+_PLACE = _f("في على علي ب عبر من مع in on by via through with from")
 
 
 def compose(text: str) -> tuple[str, str, bool] | None:
@@ -138,7 +257,7 @@ def _name(head: list[str], raw: list[str]) -> tuple[int, str] | None:
     if at is not None and len(head) - at <= MAX_NAME_WORDS and not set(head[at:]) & known:
         first = raw[at]
         for lead in ("لل", "ل"):
-            if first.startswith(lead) and len(first) > len(lead) + 1:
+            if first.startswith(lead) and len(first) > len(lead) + 1 and head[at] not in _NOBODY:
                 rest = ("ال" if lead == "لل" else "") + first[len(lead) :]
                 return at, " ".join([rest, *raw[at + 1 : len(head)]])
     return None
@@ -161,6 +280,9 @@ def new(text: str, people: People | None = None) -> New | None:
     if address and at is None:
         return None  # the address is glued to other letters
     first = next((i for i in range(len(f)) if i != at and _marker(f, i)), len(f))
+    text_at = next((i for i in range(len(f)) if (m := _marker(f, i)) and m[0] == "body"), len(f))
+    if any(_tells(f, i) for i in range(text_at)):
+        return None  # to be worded: the planner's
     head = f[: min(first, at if at is not None else first)]
     if at is not None and at > first:
         return None  # "... نصها كذا وأرسلها إلى ...": the planner's
@@ -179,10 +301,10 @@ def new(text: str, people: People | None = None) -> New | None:
         address = people.last_to() if people is not None else ""
         unknown = "" if address else SAME
     elif (who := _name(head, raw)) is not None:
-        if set(head[who[0] :]) & _MADE_UP:
+        if {w for x in head[who[0] :] for w in (x, x.removeprefix("و"))} & (_MADE_UP | _BRIEF):
             return None
         head, name = head[: who[0]], who[1]
-        address = (people.address_of(name) if people is not None else None) or ""
+        address = kept(people, name)
         unknown = "" if address else name
     if not head or not set(head) <= _GMAIL | _WRITE | _MESSAGE | _OTHER:
         return None
@@ -218,27 +340,19 @@ def new(text: str, people: People | None = None) -> New | None:
         address, left_out = "", address  # heard, not written: never filled in
     if not (address or fields["subject"] or fields["body"] or left_out or unknown):
         return None  # a plain "new email" is the catalogue's
-    link = COMPOSE + "".join(
-        f"&{key}={quote(value, safe='')}"
-        for key, value in (("to", address), ("su", fields["subject"]), ("body", fields["body"]))
-        if value
-    )
-    if len(link) > MAX_LINK_CHARS:
+    page = link(address, fields["subject"], fields["body"])
+    if page is None:
         return None
-    return New(link, address, name, left_out, unknown, fields["subject"], fields["body"])
+    return New(page, address, name, left_out, unknown, fields["subject"], fields["body"])
 
 
 def with_draft(got: New, subject: str, body: str) -> New:
     """`got`, which names only whom it is for, with the subject and the text
     of the message that was opened just before it without a receiver."""
-    link = COMPOSE + "".join(
-        f"&{key}={quote(value, safe='')}"
-        for key, value in (("to", got.address), ("su", subject), ("body", body))
-        if value
-    )
-    if len(link) > MAX_LINK_CHARS:
+    page = link(got.address, subject, body)
+    if page is None:
         return got
-    return New(link, got.address, got.name, got.left_out, got.unknown, subject, body)
+    return New(page, got.address, got.name, got.left_out, got.unknown, subject, body)
 
 
 def told(got: New, arabic: bool) -> str:
