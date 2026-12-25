@@ -74,6 +74,11 @@ pub fn stop_used_up() {
     STOP_ONCE.store(false, Ordering::SeqCst);
 }
 
+/// A stop is waiting for the task, which has not begun to look for one.
+pub fn stop_waits() -> bool {
+    STOP_ONCE.load(Ordering::SeqCst) || closing()
+}
+
 pub fn closing() -> bool {
     CLOSING.load(Ordering::SeqCst)
 }

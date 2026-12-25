@@ -2336,7 +2336,9 @@ class Session(QueueSession, FastSession):
         app in front without one. None when it did not answer in time.
         `show`: the client also draws the numbers (True) or takes them away."""
         key = "ax_" + uuid.uuid4().hex
-        extra = {} if show is None else {"show": show}
+        # The client answers before the wait is over, also when the program
+        # in front does not answer it (`unread`).
+        extra = {"wait_ms": int(timeout * 850)} | ({} if show is None else {"show": show})
         reply = await self.request(key, "ax.query", timeout, query_id=key, **extra)
         return reply if isinstance(reply, dict) else None
 

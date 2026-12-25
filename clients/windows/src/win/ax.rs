@@ -14,22 +14,23 @@
 //! password field.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use windolive_client_core::backend::{Accessibility, AxAction, TYPE_KEYS};
+use windolive_client_core::backend::{APP_BUSY, APP_SLOW, Accessibility, AxAction, TYPE_KEYS};
 use windolive_client_core::privacy::{AxNode, TargetBinding};
 use windolive_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::launch;
@@ -54,6 +55,35 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// One call to a program that does not answer ends after this long, and a
+/// whole read, or the look before a press, after `READ_MOST_TIME`. Together
+/// they stay under `aside::AX_WAIT`.
+const CALL_MS: u32 = 1200;
+const READ_MOST_TIME: Duration = Duration::from_millis(2500);
+/// The same for the box the keyboard goes to, which the session reads itself.
+const FOCUS_CALL_MS: u32 = 400;
+/// UIA_E_TIMEOUT: the program did not answer in time.
+const TIMED_OUT: i32 = 0x8013_1505_u32 as i32;
+
+/// A UI Automation client whose calls end after `call_ms` when a program does
+/// not answer. The time limits are IUIAutomation2's, which only the newer
+/// class (Windows 8 on) has; without them a call waits about 20 s.
+pub fn client(call_ms: u32) -> windows::core::Result<IUIAutomation> {
+    // SAFETY: COM is initialized (MTA) by win::init on this thread.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))?;
+        if let Ok(limits) = uia.cast::<IUIAutomation2>() {
+            limits.SetConnectionTimeout(call_ms)?;
+            limits.SetTransactionTimeout(call_ms)?;
+        }
+        Ok(uia)
+    }
+}
+
+fn timed_out(e: &windows::core::Error) -> bool {
+    e.code().0 == TIMED_OUT
+}
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -77,6 +107,8 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// When the read or press that runs now has taken too long.
+    until: Instant,
 }
 
 /// The most text read back from the box the keyboard goes to. A longer
@@ -91,7 +123,7 @@ pub fn focused_text() -> Option<String> {
     // SAFETY: COM is initialized (MTA) by win::init; reads of the focused
     // element, which may be gone at any call (an error, so None).
     unsafe {
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let uia = client(FOCUS_CALL_MS).ok()?;
         let focused = uia.GetFocusedElement().ok()?;
         if focused.CurrentIsPassword().ok()?.as_bool() {
             return None;
@@ -148,8 +180,7 @@ impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let uia = client(CALL_MS).map_err(err("CUIAutomation"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -168,12 +199,17 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                until: Instant::now(),
             })
         }
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
     fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+        // Each field's value is a call of its own to the program.
+        if Instant::now() >= self.until {
+            return Err(APP_SLOW.into());
+        }
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -266,35 +302,45 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     }
 }
 
+/// The windows that are open now. Windows answers this itself: no program is
+/// asked, so the session's own loop may read it.
+pub fn open_windows() -> Vec<(String, String, bool)> {
+    // Top of the z-order first: the one in front leads.
+    super::window::list()
+        .into_iter()
+        .map(|(_, w)| (launch::window_app(&w), w.title.clone(), w.minimized))
+        .collect()
+}
+
+/// The app in front, read like `open_windows`.
+pub fn front() -> Option<TargetBinding> {
+    // SAFETY: a plain read of the foreground window.
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // A Store app is its CoreWindow's process, not the frame host's.
+    let (pid, _) = probe::owner_of(hwnd);
+    if pid == 0 || pid == std::process::id() {
+        return None; // Windolive's own bar or dialog
+    }
+    Some(TargetBinding {
+        pid,
+        start_time: probe::start_time(pid)?,
+    })
+}
+
+/// The program's file name, for the log on this PC.
+pub fn app(target: TargetBinding) -> Option<String> {
+    let path = probe::image_path(target.pid)?;
+    Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+}
+
 impl Accessibility for WinAx {
-    fn open_windows(&mut self) -> Vec<(String, String, bool)> {
-        // Top of the z-order first: the one in front leads.
-        super::window::list()
-            .into_iter()
-            .map(|(_, w)| (crate::launch::window_app(&w), w.title.clone(), w.minimized))
-            .collect()
-    }
-
-    fn front(&mut self) -> Option<TargetBinding> {
-        // SAFETY: a plain read of the foreground window.
-        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-        if hwnd.0.is_null() {
-            return None;
-        }
-        // A Store app is its CoreWindow's process, not the frame host's.
-        let (pid, _) = probe::owner_of(hwnd);
-        if pid == 0 || pid == std::process::id() {
-            return None; // Windolive's own bar or dialog
-        }
-        Some(TargetBinding {
-            pid,
-            start_time: probe::start_time(pid)?,
-        })
-    }
-
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.until = Instant::now() + READ_MOST_TIME;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
@@ -317,6 +363,7 @@ impl Accessibility for WinAx {
             // SAFETY: a window of the target, checked just above.
             let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
+                Err(e) if timed_out(&e) => return Err(APP_SLOW.into()),
                 Err(_) => continue, // closed between the list and the read
             };
             let mut e = self.read(&root, false, 0)?;
@@ -328,6 +375,7 @@ impl Accessibility for WinAx {
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        self.until = Instant::now() + READ_MOST_TIME;
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
@@ -370,6 +418,11 @@ impl Accessibility for WinAx {
             Err(_) if page && matches!(action, AxAction::Insert(_)) => return Err(self.by_keys(&live, target, action)),
             act => act?,
         };
+        // The looks above took too long: whoever asked may have been told
+        // already that nothing happened, so nothing does.
+        if Instant::now() >= self.until {
+            return Err(APP_BUSY.into());
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         let done = unsafe {
             match &act {
@@ -402,6 +455,8 @@ impl Accessibility for WinAx {
             }
         }
         done.map_err(|e| match &act {
+            // It has the press and is busy, perhaps with that very press.
+            _ if timed_out(&e) => APP_SLOW.into(),
             // Word's page has a value and does not let it be set.
             UiaAct::SetValue(_) => format!("field_no_text: this field takes typed text only ({:#010x})", e.code().0),
             _ => err("act")(e),
