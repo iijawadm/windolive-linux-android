@@ -775,7 +775,10 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
         .clone();
     assert_eq!(results[0]["ok"], json!(true));
     for r in &results[1..] {
-        assert_eq!(r["error"], json!("bad_command: interrupted by the user"));
+        assert_eq!(
+            r["error"],
+            json!("bad_command: interrupted by the user (a mouse button)")
+        );
     }
     let keys: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     assert_eq!(
@@ -1101,7 +1104,10 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
         json!({"scope": "user-input", "cmd_ids": ["c2", "c3"], "released": ["shift"]})
     );
     let refused = brain.expect("computer.command.results")["results"].clone();
-    assert_eq!(refused[1]["error"], json!("bad_command: interrupted by the user"));
+    assert_eq!(
+        refused[1]["error"],
+        json!("bad_command: interrupted by the user (a mouse button)")
+    );
 
     // The brain ends the task: nothing is sent back, and Shift comes up.
     // (Its next commands carry new ids, as every command does.)

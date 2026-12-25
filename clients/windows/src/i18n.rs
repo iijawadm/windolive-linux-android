@@ -600,6 +600,24 @@ const TABLE: &[(&str, &str)] = &[
         "The recording did not work, and there is no video.",
         "التسجيل ما ضبط، وما فيه فيديو.",
     ),
+    ("There is no file of that kind there.", "ما فيه ملف من هذا النوع هناك."),
+    (
+        "The app is on this PC, but Windows could not open it. I opened nothing else instead.",
+        "البرنامج موجود على جهازك، بس ويندوز ما قدر يفتحه. ما فتحت شي ثاني بداله.",
+    ),
+    (
+        "OneDrive is not set up on this PC, so I opened nothing.",
+        "ون درايف مو مفعّل على جهازك، فما فتحت شي.",
+    ),
+    (
+        "I pressed the screenshot keys, but Windows saved no new picture.",
+        "ضغطت اختصار اللقطة، بس ويندوز ما حفظ صورة جديدة.",
+    ),
+    (
+        "Something there has that name already, and I did not replace it.",
+        "فيه شي بهذا الاسم هناك من قبل، وما استبدلته.",
+    ),
+    ("That is its name already.", "اسمه كذا من قبل."),
     ("Nothing is being recorded now.", "ما فيه تسجيل شغال الحين."),
     (
         "Look for the recording box on the screen.",

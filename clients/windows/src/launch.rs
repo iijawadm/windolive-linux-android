@@ -746,6 +746,115 @@ pub fn direct(target: &str) -> Option<Result<Launch, String>> {
     None
 }
 
+/// The name as the lists here spell it ("vscode" is Visual Studio Code).
+fn wanted(target: &str) -> String {
+    let want = normalize(target);
+    ALIASES
+        .iter()
+        .find(|(a, _)| *a == want)
+        .map_or(want.clone(), |(_, full)| full.to_string())
+}
+
+/// Where Windows lists an installed app: `shell:AppsFolder\<id>`.
+pub const APPS_FOLDER: &str = r"shell:AppsFolder\";
+
+/// One way to start an app that is on the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// By its shortcut or its entry in the list of installed apps.
+    Listed(String),
+    /// As the Store itself starts it, by the app's id.
+    Store(String),
+    /// By its own link.
+    Link(String),
+}
+
+/// Every way to start `target`, in the order they are tried after Windows
+/// refused one: what the list of installed apps has under exactly that
+/// app's name, then the Store's way, then its link. `installed`: (name, what
+/// to start). Never another app and never a website. The app's name in the
+/// list comes with it, or None when the list does not have it.
+pub fn ways(
+    target: &str,
+    installed: &[(String, String)],
+    answers: &dyn Fn(&str) -> bool,
+) -> (Option<String>, Vec<Way>) {
+    let want = wanted(target.trim());
+    let names: Vec<String> = installed.iter().map(|(n, _)| n.clone()).collect();
+    let name = match pick(&want, &names) {
+        Pick::One(i) if !risky(&names[i]) => Some(names[i].clone()),
+        _ => None,
+    };
+    let entries: Vec<&String> = installed
+        .iter()
+        .filter(|(n, _)| name.as_ref().is_some_and(|name| normalize(n) == normalize(name)))
+        .map(|(_, start)| start)
+        .collect();
+    let mut out: Vec<Way> = entries.iter().map(|s| Way::Listed(s.to_string())).collect();
+    // Only a packaged app has an id with "!" in it.
+    out.extend(
+        entries
+            .iter()
+            .filter_map(|s| s.strip_prefix(APPS_FOLDER))
+            .filter(|id| id.contains('!'))
+            .map(|id| Way::Store(id.into())),
+    );
+    let scheme = STORE_APPS
+        .iter()
+        .find(|(names, _, _)| names.contains(&want.as_str()))
+        .and_then(|(_, scheme, _)| *scheme);
+    if let Some(s) = scheme.filter(|s| answers(s.trim_end_matches(':'))) {
+        out.push(Way::Link(s.into()));
+    }
+    (name, out)
+}
+
+/// Is another way worth trying after this refusal? Not after "access denied"
+/// (code 5): that is also what Windows says when the person answered No to
+/// its own question.
+pub fn try_another(error: &str) -> bool {
+    error.starts_with("open:") && !error.contains("(code 5)")
+}
+
+/// Go through `ways` until one works, and log each with what Windows said.
+/// `first`: the way that was refused already, and its error.
+pub fn open_another(
+    name: Option<&str>,
+    ways: &[Way],
+    first: (&Way, String),
+    open: &mut dyn FnMut(&Way) -> Result<&'static str, String>,
+    log: &mut dyn FnMut(String),
+) -> Result<&'static str, String> {
+    let kind = |w: &Way| match w {
+        Way::Listed(_) => "the list of apps",
+        Way::Store(_) => "the Store's way",
+        Way::Link(_) => "its link",
+    };
+    let (tried, error) = first;
+    log(format!("open: {}: {error}", kind(tried)));
+    for way in ways.iter().filter(|w| *w != tried) {
+        match open(way) {
+            Ok(via) => {
+                log(format!("open: {}: opened", kind(way)));
+                return Ok(via);
+            }
+            Err(e) => {
+                log(format!("open: {}: {e}", kind(way)));
+                if !try_another(&e) {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    match name {
+        Some(name) => {
+            let why = error.trim_start_matches("open: ");
+            Err(format!("app_refused: {name:?} is on this computer, but {why}"))
+        }
+        None => Err(error),
+    }
+}
+
 /// `resolve`, also knowing which link schemes Windows has an app for
 /// (`registered("whatsapp")`): a Store app opens through its own scheme, an
 /// app that is not installed through its website (STORE_APPS, WEB_ONLY).
@@ -759,11 +868,7 @@ pub fn resolve_with(
         return found;
     }
     let target = target.trim();
-    let want = normalize(target);
-    let want = ALIASES
-        .iter()
-        .find(|(a, _)| *a == want)
-        .map_or(want.clone(), |(_, full)| full.to_string());
+    let want = wanted(target);
     let refuse = || {
         Err(format!(
             "denied: Windolive does not open {target} (shells and script hosts)"
@@ -1564,6 +1669,61 @@ mod tests {
         ] {
             assert_eq!(resolve(name, &[], &[]), Ok(Launch::Link(page.into())), "{name}");
         }
+    }
+
+    fn on_pc(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn an_app_windows_refused_is_tried_the_other_ways_and_never_replaced() {
+        let store = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
+        let list = on_pc(&[("WhatsApp", store), ("WhatsApp Helper", "x.lnk"), ("Edge", "edge.lnk")]);
+        let link = Way::Link("whatsapp:".into());
+        let (name, all) = ways("WhatsApp", &list, &|_| true);
+        let id = Way::Store("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into());
+        assert_eq!(name.as_deref(), Some("WhatsApp"));
+        assert_eq!(all, [Way::Listed(store.into()), id.clone(), link.clone()]);
+        // A leftover link nothing answers is not used; nor is a website.
+        assert_eq!(ways("whatsapp", &list, &|_| false).1.len(), 2);
+        assert_eq!(ways("whatsapp", &[], &|_| false), (None, vec![]));
+
+        let refused = "open: Windows could not open it (code 31)".to_string();
+        let mut tried = Vec::new();
+        let mut log = Vec::new();
+        let r = open_another(
+            name.as_deref(),
+            &all,
+            (&link, refused.clone()),
+            &mut |w| {
+                tried.push(w.clone());
+                if *w == id { Ok("open-app") } else { Err(refused.clone()) }
+            },
+            &mut |l| log.push(l),
+        );
+        assert_eq!(r, Ok("open-app"));
+        assert_eq!(tried, all[..2], "the refused way is not tried a second time");
+        assert!(log[0].contains("its link: open: Windows could not open it (code 31)"));
+        assert_eq!(log.len(), 3);
+
+        let none = open_another(
+            name.as_deref(),
+            &all,
+            (&link, refused.clone()),
+            &mut |_| Err(refused.clone()),
+            &mut |_| {},
+        );
+        assert_eq!(
+            none.unwrap_err(),
+            "app_refused: \"WhatsApp\" is on this computer, but Windows could not open it (code 31)"
+        );
+    }
+
+    #[test]
+    fn no_to_windows_own_question_is_not_asked_again() {
+        assert!(!try_another("open: Windows could not open it (code 5)"));
+        assert!(try_another("open: Windows could not open it (code 31)"));
+        assert!(!try_another("app_busy: not started"));
     }
 
     #[test]

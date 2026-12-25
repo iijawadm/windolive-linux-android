@@ -2271,7 +2271,7 @@ class SafetyGate:
         # and the page around a control the app did not list says only its title.
         known = bool(what) and self._names_its_job(cmd, targets)
         about = alone or (text if not known or is_focus_key(cmd) else action)
-        if getattr(self.decider, "name", "") == self.fallback.name:
+        if self.decider is not None and getattr(self.decider, "name", "") == self.fallback.name:
             text = about
         if self.decider is not None:
             try:

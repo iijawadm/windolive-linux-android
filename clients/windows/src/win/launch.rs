@@ -9,20 +9,24 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_ANY, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Screenshots, FOLDERID_Videos, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
-    SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+    AO_NONE, ASSOCF_IS_PROTOCOL, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_EXECUTABLE,
+    ApplicationActivationManager, AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop,
+    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Screenshots, FOLDERID_Videos,
+    IApplicationActivationManager, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+    SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::{cue, probe, shell, window};
-use crate::launch::{self, Browser, KnownFolder, Launch, OpenWindow, WindowAction};
+use crate::launch::{self, Browser, KnownFolder, Launch, OpenWindow, Way, WindowAction};
 
 const MAX_SHORTCUTS: usize = 3000;
 const MAX_DEPTH: usize = 6;
@@ -103,7 +107,7 @@ fn store_and_desktop_apps() -> windows::core::Result<Vec<(String, HSTRING)>> {
                 continue;
             };
             if launch::is_app_name(&shown) && !launch::risky(&shown) && launch::is_app_id(&id) {
-                out.push((shown, HSTRING::from(format!(r"shell:AppsFolder\{id}"))));
+                out.push((shown, HSTRING::from(format!("{}{id}", launch::APPS_FOLDER))));
             }
         }
     }
@@ -241,6 +245,45 @@ fn shell_open_now(target: &HSTRING, args: &HSTRING) -> Result<(), String> {
     }
 }
 
+/// Start a Store app by its id, as the Store and the Start menu do: it does
+/// not go through what is registered for files and links.
+fn store_open_now(id: &HSTRING) -> Result<(), String> {
+    // SAFETY: a COM apartment for this thread, then one call on an interface
+    // that lives to the end of the block; the strings live for the call.
+    let r = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
+            .and_then(|m| m.ActivateApplication(id, PCWSTR::null(), AO_NONE))
+    };
+    r.map(|_| ())
+        .map_err(|e| format!("open: Windows could not open it (code {:#010x})", e.code().0))
+}
+
+#[doc(hidden)]
+pub fn store_open(id: &str, app: &str) -> Result<&'static str, String> {
+    let id = HSTRING::from(id);
+    open_by(move || store_open_now(&id), "open-app", app)
+}
+
+/// Open an installed app one way; when Windows refuses, the other ways it
+/// has (`launch::ways`), and nothing else in its place.
+fn open_app(target: &str, first: Way, app: &str) -> Result<&'static str, String> {
+    let mut by = |way: &Way| match way {
+        Way::Listed(s) => shell_open(&HSTRING::from(s), "", "open-app", app),
+        Way::Link(s) => shell_open(&HSTRING::from(s), "", "open-link", ""),
+        Way::Store(id) => store_open(id, app),
+    };
+    let error = match by(&first) {
+        Err(e) if launch::try_another(&e) => e,
+        done => return done,
+    };
+    let installed: Vec<(String, String)> = apps(true).0.into_iter().map(|(n, s)| (n, s.to_string())).collect();
+    let (name, ways) = launch::ways(target, &installed, &answers);
+    launch::open_another(name.as_deref(), &ways, (&first, error), &mut by, &mut |l| {
+        super::app::log(&l)
+    })
+}
+
 /// ShellExecute can take many seconds (a browser starting, a link handed to
 /// a running browser): it runs on a thread of its own, and after
 /// `OPEN_WAIT` the step reports success while the app keeps starting, so
@@ -320,14 +363,23 @@ pub fn came() -> Result<(), String> {
 /// front, "open-starting" when Windows took the request but no window came
 /// yet. `app`: its name, to show it on the taskbar meanwhile.
 fn shell_open(target: &HSTRING, args: &str, via: &'static str, app: &str) -> Result<&'static str, String> {
+    let (target, args) = (target.clone(), HSTRING::from(args));
+    open_by(move || shell_open_now(&target, &args), via, app)
+}
+
+/// The same for any call that asks Windows to start something.
+fn open_by(
+    start: impl FnOnce() -> Result<(), String> + Send + 'static,
+    via: &'static str,
+    app: &str,
+) -> Result<&'static str, String> {
     *awaited() = None;
     let before: Vec<(isize, String)> = window::list().into_iter().map(|(h, w)| (h, w.title)).collect();
     let front = window::front();
     let since = Instant::now();
-    let (target, args) = (target.clone(), HSTRING::from(args));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(shell_open_now(&target, &args));
+        let _ = tx.send(start());
     });
     cue::starting(app);
     // A tab opened in a window that was in front already: its title changes.
@@ -463,6 +515,40 @@ fn scheme_registered(scheme: &str) -> bool {
         )
     };
     r == ERROR_SUCCESS
+}
+
+/// Does a program answer this scheme's links? The scheme can stay registered
+/// after its app is gone, and Windows then refuses the link (error 31).
+#[doc(hidden)]
+pub fn answers(scheme: &str) -> bool {
+    if !scheme_registered(scheme) {
+        return false;
+    }
+    let ask = |what: ASSOCSTR| -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        // SAFETY: `size` is the buffer's length in characters; the strings
+        // live for the call.
+        let r = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                what,
+                &HSTRING::from(scheme),
+                w!("open"),
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut size,
+            )
+        };
+        r.is_ok().then(|| {
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..end])
+        })
+    };
+    // A Store app has no program file here, only an id or a handler.
+    ask(ASSOCSTR_EXECUTABLE).is_some_and(|exe| Path::new(&exe).is_file())
+        || [ASSOCSTR_APPID, ASSOCSTR_DELEGATEEXECUTE]
+            .into_iter()
+            .any(|w| ask(w).is_some_and(|s| !s.is_empty()))
 }
 
 /// A text value of the registry ("" is the key's default value).
@@ -734,7 +820,7 @@ pub fn open(target: &str) -> Result<&'static str, String> {
     };
     let pick = |installed: &AppList| {
         let names: Vec<String> = installed.iter().map(|(n, _)| n.clone()).collect();
-        launch::resolve_with(target, &named, &names, &scheme_registered)
+        launch::resolve_with(target, &named, &names, &answers)
     };
     let mut found = pick(&installed);
     if !just_read && matches!(&found, Err(e) if e.starts_with("open_not_found")) {
@@ -747,9 +833,11 @@ pub fn open(target: &str) -> Result<&'static str, String> {
         return open_item(&dir); // "Desktop Trip", or just the folder's name
     }
     match found.map_err(with_taskbar)? {
-        Launch::Link(url) => shell_open(&HSTRING::from(url), "", "open-link", ""),
+        Launch::Link(url) if url.starts_with("https:") => shell_open(&HSTRING::from(url), "", "open-link", ""),
+        // An app by its own link.
+        Launch::Link(url) => open_app(target, Way::Link(url), ""),
         Launch::Folder(f) => shell_open(&known_folder(f)?, "", "open-folder", ""),
-        Launch::Shortcut(i) => shell_open(&installed[i].1, "", "open-app", &installed[i].0),
+        Launch::Shortcut(i) => open_app(target, Way::Listed(installed[i].1.to_string()), &installed[i].0),
         Launch::System(exe) => shell_open(&HSTRING::from(exe), "", "open-app", target),
         Launch::Switch(i) => show_window(windows[i].0),
     }
