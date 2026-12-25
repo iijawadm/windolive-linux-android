@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windolive_client_core::owner::{self, Place};
+use windolive_client_core::runner::TASK_STOPPED;
 
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
@@ -346,6 +347,50 @@ fn ensure_inner(
     }
 }
 
+/// The brain, answering: found or started by `ensure`, then reached by
+/// `reach`. A brain this app started that does not answer is stopped and
+/// started again, once; the person's own stop ends the wait at once. `log`
+/// gets how long it took, so a slow start can be explained later.
+pub fn answering<'a, T>(
+    brain: &'a mut Option<Ensured>,
+    ensure: &mut dyn FnMut() -> Result<Ensured, String>,
+    reach: &mut dyn FnMut(&str) -> Result<T, String>,
+    log: &dyn Fn(&str),
+) -> Result<(&'a Ensured, T), String> {
+    let mut again = true;
+    loop {
+        let at = Instant::now();
+        let fresh = brain.is_none();
+        if fresh {
+            *brain = Some(ensure()?);
+            log(&format!(
+                "start: brain started after {:.1} s",
+                at.elapsed().as_secs_f64()
+            ));
+        }
+        let at = Instant::now();
+        let ours = brain.as_ref().expect("set above");
+        match reach(&ours.url) {
+            Ok(link) => {
+                log(&format!(
+                    "start: brain answered after {:.1} s",
+                    at.elapsed().as_secs_f64()
+                ));
+                return Ok((brain.as_ref().expect("set above"), link));
+            }
+            Err(e) if e == TASK_STOPPED || ours.started.is_none() || !again => return Err(e),
+            Err(e) => {
+                again = false;
+                log(&format!("brain: {e}; starting it again"));
+                if let Some(why) = brain.as_mut().and_then(|b| b.started.as_mut()).and_then(|b| b.exited()) {
+                    log(&why);
+                }
+                *brain = None; // dropping our brain stops it
+            }
+        }
+    }
+}
+
 /// The hint added to "cannot reach the brain" when this client did not
 /// start one (no bundled brain next to it, or a brain that stopped).
 pub const START_HINT: &str = "Start the brain first: run windolive-brain.cmd in another terminal and leave it open, \
@@ -543,5 +588,75 @@ mod tests {
             why,
             "the brain exited (exit code 4) during the run. Its output:\nbrain: error: boom"
         );
+    }
+
+    /// A brain "this app started": here a shell that sleeps.
+    #[cfg(unix)]
+    fn ours(url: &str) -> Ensured {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        Ensured {
+            started: Some(StartedBrain::start(sh("exec sleep 30"), addr, START_WAIT).unwrap()),
+            url: url.into(),
+            owner_token: Some("t".repeat(64)),
+        }
+    }
+
+    /// Plays `answers` (one per try) and tells what happened: the result,
+    /// how many brains were started, and the log.
+    #[cfg(unix)]
+    fn play(first: Option<Ensured>, answers: &[Result<u8, &str>]) -> (Result<(String, u8), String>, usize, String) {
+        let mut brain = first;
+        let mut started = 0;
+        let mut answers = answers.iter();
+        let lines = Mutex::new(Vec::new());
+        let result = answering(
+            &mut brain,
+            &mut || {
+                started += 1;
+                Ok(ours(&format!("ws://new-{started}")))
+            },
+            &mut |_| answers.next().expect("no more tries").map_err(String::from),
+            &|line| lines.lock().unwrap().push(line.to_string()),
+        )
+        .map(|(b, link)| (b.url.clone(), link));
+        (result, started, lines.into_inner().unwrap().join("\n"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_brain_of_ours_that_does_not_answer_is_started_again_once() {
+        const SILENT: &str = "the Windolive brain did not answer within 30 s";
+        let silent = Err(SILENT);
+        let (result, started, log) = play(Some(ours("ws://old")), &[Ok(1)]);
+        assert_eq!(
+            (result, started),
+            (Ok(("ws://old".into(), 1)), 0),
+            "one that answers is kept"
+        );
+        assert!(log.contains("start: brain answered after"), "{log}");
+
+        let (result, started, log) = play(Some(ours("ws://old")), &[silent, Ok(2)]);
+        assert_eq!((result, started), (Ok(("ws://new-1".into(), 2)), 1));
+        assert!(log.contains("did not answer within 30 s; starting it again"), "{log}");
+        assert!(log.contains("start: brain started after"), "{log}");
+
+        let (result, started, _) = play(Some(ours("ws://old")), &[silent, silent]);
+        assert_eq!(result.unwrap_err(), SILENT, "the second silence is the answer");
+        assert_eq!(started, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_or_a_brain_of_someone_else_starts_nothing() {
+        let (result, started, _) = play(Some(ours("ws://old")), &[Err(TASK_STOPPED)]);
+        assert_eq!((result.unwrap_err().as_str(), started), (TASK_STOPPED, 0));
+        let theirs = Ensured {
+            started: None,
+            url: "ws://theirs".into(),
+            owner_token: None,
+        };
+        let (result, started, _) = play(Some(theirs), &[Err("handshake failed: x")]);
+        assert_eq!((result.unwrap_err().as_str(), started), ("handshake failed: x", 0));
     }
 }

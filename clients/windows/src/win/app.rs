@@ -14,13 +14,14 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
 use windolive_client_core::door::{self, Entry};
 use windolive_client_core::lane::Voice;
 use windolive_client_core::runner::Typed;
+use windolive_client_core::transport::Wanted;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -1928,8 +1929,10 @@ fn worker(rx: Receiver<Job>) {
             }
             Job::Run(request, drive) => (request, drive),
             Job::Live(provider, drive, voice) => {
-                let result =
-                    ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive, voice));
+                let result = match reach_brain(&exe, &mut brain, Arc::new(live_wanted)) {
+                    Err(_) if !live_wanted() => Ok(()), // ended while the brain was waited for
+                    reached => reached.and_then(|(url, brain)| run_live(&url, brain, provider, drive, voice)),
+                };
                 LIVE_ON.store(false, Ordering::SeqCst);
                 if let Some(b) = brain.as_ref().and_then(|b| b.started.as_ref()) {
                     for t in b.take_timings() {
@@ -1952,14 +1955,15 @@ fn worker(rx: Receiver<Job>) {
         TAKEN_BACK.store(false, Ordering::SeqCst);
         RUNNING.store(true, Ordering::SeqCst);
         super::bar::state(|s| s.running = true);
-        let result = ensure_brain(&exe, &mut brain).and_then(|ensured| {
-            let a = app::args(&ensured.url, request, drive);
+        let wanted = Arc::new(|| !super::monitor::stop_waits());
+        let result = reach_brain(&exe, &mut brain, wanted).and_then(|(url, brain)| {
+            let a = app::args(&url, request, drive);
             let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
             let confirmer = confirmer();
             let progress: Box<dyn FnMut(String)> = Box::new(|line: String| progress(&line));
             crate::run_on_desktop(
                 &a,
-                ensured.owner_token.clone(),
+                brain,
                 gate,
                 Some(confirmer),
                 Some(progress),
@@ -2117,12 +2121,13 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
 /// the shortcut) streams to the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
 fn run_live(
-    ensured: &crate::brain::Ensured,
+    url: &str,
+    brain: crate::Reached,
     provider: Option<String>,
     drive: bool,
     voice: Voice,
 ) -> Result<(), String> {
-    let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
+    let mut a = app::args(url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
     let hotkey = hotkey_label().to_string();
@@ -2141,15 +2146,9 @@ fn run_live(
         keep_going: Box::new(live_wanted),
         typed: Box::new(|| TYPED.lock().ok()?.pop_front()),
     };
-    crate::live_on_desktop(
-        &a,
-        ensured.owner_token.clone(),
-        gate,
-        Some(confirmer()),
-        Some(progress),
-        live,
-        |line| log(&line),
-    )
+    crate::live_on_desktop(&a, brain, gate, Some(confirmer()), Some(progress), live, |line| {
+        log(&line)
+    })
 }
 
 /// What a brain this user's Windolive starts goes by, the app's and the
@@ -2199,23 +2198,49 @@ fn ensure_brain<'a>(
     brain: &'a mut Option<crate::brain::Ensured>,
 ) -> Result<&'a crate::brain::Ensured, String> {
     if brain.is_none() {
-        let extra = brain_env(&|line| log(line));
-        if BUSY.load(Ordering::SeqCst) {
-            show(
-                "Starting the Windolive brain (the first start can take a minute)…",
-                Phase::Thinking,
-            );
-        }
-        let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
-        BRAIN_PID.store(ensured.started.as_ref().map_or(0, |b| b.pid()), Ordering::SeqCst);
-        if let Some(b) = &ensured.started {
-            for note in b.notes() {
-                log(&format!("brain: {note}"));
-            }
-        }
-        *brain = Some(ensured);
+        *brain = Some(start_brain(exe)?);
     }
     Ok(brain.as_ref().expect("set above"))
+}
+
+fn start_brain(exe: &std::path::Path) -> Result<crate::brain::Ensured, String> {
+    let extra = brain_env(&|line| log(line));
+    if BUSY.load(Ordering::SeqCst) {
+        show(
+            "Starting the Windolive brain (the first start can take a minute)…",
+            Phase::Thinking,
+        );
+    }
+    let ensured = crate::brain::ensure_for_app(app::brain_url(), exe, crate::brain::START_WAIT, &extra)?;
+    BRAIN_PID.store(ensured.started.as_ref().map_or(0, |b| b.pid()), Ordering::SeqCst);
+    if let Some(b) = &ensured.started {
+        for note in b.notes() {
+            log(&format!("brain: {note}"));
+        }
+    }
+    Ok(ensured)
+}
+
+/// The brain with a connection to it, for one request or conversation: a
+/// brain of ours that does not answer is started again, once. Its address,
+/// and what the run needs of it.
+fn reach_brain(
+    exe: &std::path::Path,
+    brain: &mut Option<crate::brain::Ensured>,
+    wanted: Wanted,
+) -> Result<(String, crate::Reached), String> {
+    let (ensured, link) = crate::brain::answering(
+        brain,
+        &mut || start_brain(exe),
+        &mut |url| windolive_client_core::runner::reach(url, wanted.clone()),
+        &log,
+    )?;
+    let reached = crate::Reached {
+        owner_token: ensured.owner_token.clone(),
+        link: Some(link),
+        wanted: wanted.clone(),
+    };
+    Ok((ensured.url.clone(), reached))
 }
 
 /// The consent question as a dialog. Answers "y" or "n" as the terminal would.

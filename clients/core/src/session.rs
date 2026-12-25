@@ -79,6 +79,9 @@ impl ClientConfig {
     }
 }
 
+/// The brain took the connection and never answered it.
+pub const NO_SESSION: &str = "no session.created from the brain";
+
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
      this launch started, so nothing was sent. Another program may hold the port; close Windolive and start it again";
@@ -321,6 +324,12 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        self.start_while(timeout, &|| true)
+    }
+
+    /// [`start`](Self::start) that also ends when `wanted` says no.
+    pub fn start_while(&mut self, timeout: Duration, wanted: &dyn Fn() -> bool) -> Result<SessionCreated, String> {
+        const SLICE: Duration = Duration::from_millis(100);
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
@@ -372,12 +381,16 @@ impl<T: Transport> Client<T> {
         let deadline = Instant::now() + timeout;
         let Some(expected) = expected else {
             while Instant::now() < deadline {
-                let event = self.pump(deadline - Instant::now()).map_err(another_windolive)?;
+                let slice = SLICE.min(deadline - Instant::now());
+                let event = self.pump(slice).map_err(another_windolive)?;
                 if let Some(BrainEvent::SessionCreated(c)) = event {
                     return Ok(c);
                 }
+                if !wanted() {
+                    return Err(NO_SESSION.into());
+                }
             }
-            return Err("no session.created from the brain".into());
+            return Err(NO_SESSION.into());
         };
         // Until the brain proves the token, nothing it sends is acted on:
         // only session.created is read and every other event is dropped (no
@@ -385,7 +398,8 @@ impl<T: Transport> Client<T> {
         // in the Mac app. A brain started with a token closes a session that
         // does not prove it; one that does not answer is no more ours.
         while Instant::now() < deadline {
-            let text = match self.t.recv(deadline - Instant::now()) {
+            let text = match self.t.recv(SLICE.min(deadline - Instant::now())) {
+                Ok(None) if !wanted() => break,
                 Ok(None) | Ok(Some(Incoming::Binary(_))) => continue,
                 Ok(Some(Incoming::Text(t))) => t,
                 Ok(Some(Incoming::Closed)) => {
@@ -403,7 +417,7 @@ impl<T: Transport> Client<T> {
             self.handle(&BrainEvent::SessionCreated(c.clone()))?;
             return Ok(c);
         }
-        Err(format!("{NOT_OURS} (no session.created from the brain)"))
+        Err(format!("{NOT_OURS} ({NO_SESSION})"))
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {

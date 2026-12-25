@@ -1046,6 +1046,7 @@ pub const PROBLEM_PORT: &str =
     "Another program is using Windolive's port (8765). Close it or restart the PC, then try again.";
 pub const PROBLEM_ADMIN: &str =
     "Windows blocks clicks there (admin app, UAC prompt or lock screen). Do that step yourself.";
+pub const PROBLEM_ENGINE: &str = "Windolive's own engine did not answer. Close Windolive, open it and try again.";
 pub const PROBLEM_SLOW_START: &str =
     "Windolive's brain was slow to start (slow PC or antivirus scan). Press the shortcut again.";
 pub const PROBLEM_BLOCKED: &str =
@@ -1145,6 +1146,15 @@ pub const REFUSALS: [(&str, &str); 35] = [
     ("teach", "Teach mode did not start. Try it from the icon by the clock."),
 ];
 
+/// Windolive's own brain on this PC did not answer the app.
+fn engine_silent(error: &str) -> bool {
+    use windolive_client_core::{runner::BRAIN_SILENT, session::NO_SESSION};
+    [BRAIN_SILENT, NO_SESSION].iter().any(|w| error.contains(w))
+        || ["cannot reach the brain:", "handshake failed:"]
+            .iter()
+            .any(|w| error.starts_with(w))
+}
+
 /// A raw error in words the person can act on, or the error itself when
 /// none fits. The full text stays in app.log.
 pub fn plain_problem(error: &str) -> String {
@@ -1158,6 +1168,9 @@ pub fn plain_problem(error: &str) -> String {
         PROBLEM_ADMIN.into()
     } else if has(&["address already in use", "only one usage of each socket"]) {
         PROBLEM_PORT.into()
+    } else if engine_silent(error) {
+        // Before the words of the network below: this never left the PC.
+        PROBLEM_ENGINE.into()
     } else if has(&["did not listen on"]) {
         PROBLEM_SLOW_START.into()
     } else if has(&[
@@ -1401,6 +1414,15 @@ mod tests {
             plain_problem("the brain did not listen on 127.0.0.1:8765 within 60 s, so it was stopped."),
             PROBLEM_SLOW_START
         );
+        // 0.9.18 said "No internet" for these: the app's own brain, on this PC.
+        for ours in [
+            "the Windolive brain did not answer within 30 s",
+            "handshake failed: IO error: timed out",
+            "cannot reach the brain: connection refused (os error 10061)",
+            "no session.created from the brain",
+        ] {
+            assert_eq!(plain_problem(ours), PROBLEM_ENGINE, "{ours}");
+        }
         assert_eq!(
             plain_problem("cannot start the bundled brain (python.exe): Access is denied. (os error 5)"),
             PROBLEM_BLOCKED
@@ -1423,6 +1445,7 @@ mod tests {
             PROBLEM_MODEL,
             PROBLEM_PORT,
             PROBLEM_SLOW_START,
+            PROBLEM_ENGINE,
             PROBLEM_BLOCKED,
             PROBLEM_ADMIN,
         ] {
