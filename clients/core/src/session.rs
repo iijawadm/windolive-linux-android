@@ -285,6 +285,7 @@ impl<T: Transport> Client<T> {
         }
         capabilities.push(CAPABILITIES[2].to_string()); // a request made while a job runs waits
         capabilities.push(CAPABILITIES[3].to_string()); // a stop is obeyed mid-command, and answered
+        capabilities.push(CAPABILITIES[4].to_string()); // a click may name the control under its point
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -787,6 +788,9 @@ impl<T: Transport> Client<T> {
             .find(|(s, _)| *s == seq)
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
+        if let (Some(r), Line::Click { x, y, .. } | Line::Double { x, y }) = (&c.element, &line) {
+            self.still_under(r, *x, *y, &mapping)?;
+        }
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -1076,6 +1080,54 @@ impl<T: Transport> Client<T> {
         self.b.input.show(&[]); // an earlier session may have drawn them
     }
 
+    /// The control `r` names, as its table had it, and the controls that are
+    /// there now, read again in the picture `m` maps.
+    fn look_again(
+        &mut self,
+        r: &ElementRef,
+        m: &Mapping,
+    ) -> Result<(TargetBinding, AxElement, Vec<AxElement>), String> {
+        let full = matches!(self.cfg.scope, CaptureScope::FullScreen { .. });
+        let (_, table, owner) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .ok_or("stale_target")?;
+        let el = table.iter().find(|e| e.n == Some(r.n)).cloned().ok_or("stale_target")?;
+        // Full screen has no bound app: the table's own app is the target, and
+        // only while it is still the one in front.
+        let target = if full {
+            *owner
+        } else {
+            self.binding().ok_or("no_target_app")?
+        };
+        if full && self.b.ax.front() != Some(target) {
+            return Err("stale_target".into());
+        }
+        let mut tree = self.b.ax.tree(target, m.region, m.frame)?;
+        if full {
+            tree = privacy::uncovered(tree);
+        }
+        Ok((target, el, privacy::element_table(&tree, target, m.frame).0))
+    }
+
+    /// A click whose picture is old names the control under its point: is
+    /// that control still under it? The one there now has the same role and
+    /// names; it may have grown or moved a little, as long as the point is on
+    /// it. A smaller control that came between takes the click, so it counts.
+    fn still_under(&mut self, r: &ElementRef, x: i64, y: i64, m: &Mapping) -> Result<(), String> {
+        let (_, el, now) = self.look_again(r, m)?;
+        let on = now
+            .iter()
+            .filter(|e| privacy::CONTROLS.contains(&e.role.as_str()))
+            .filter(|e| x >= e.x && y >= e.y && x < e.x + e.w && y < e.y + e.h)
+            .min_by_key(|e| e.w * e.h);
+        match on {
+            Some(e) if e.role == el.role && names(e) == names(&el) => Ok(()),
+            _ => Err("stale_target".into()),
+        }
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let full = matches!(self.cfg.scope, CaptureScope::FullScreen { .. });
         if !full && self.binding().is_none() {
@@ -1089,47 +1141,9 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table, owner) = self
-            .tables
-            .iter()
-            .find(|(t, _, _)| *t == r.table)
-            .ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Full screen has no bound app: the table's own app is the target, and
-        // only while it is still the one in front.
-        let target = if full {
-            *owner
-        } else {
-            self.binding().ok_or("no_target_app")?
-        };
-        if full && self.b.ax.front() != Some(target) {
-            return Err("stale_target".into());
-        }
-        // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let mut tree = self.b.ax.tree(target, m.region, m.frame)?;
-        if full {
-            tree = privacy::uncovered(tree);
-        }
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
-        };
+        let (target, el, now) = self.look_again(r, &m)?;
+        let same = |e: &AxElement| same_control(e, &el);
         let current = match now.iter().find(|e| same(e)) {
             Some(e) => e.clone(),
             // 0.9.12: a page that had scrolled or grown a row made every
@@ -1290,6 +1304,32 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
     }
+}
+
+type Names<'a> = (
+    Option<&'a String>,
+    Option<&'a String>,
+    Option<&'a String>,
+    Option<&'a String>,
+);
+
+fn names(e: &AxElement) -> Names<'_> {
+    (
+        e.title.as_ref(),
+        e.label.as_ref(),
+        e.placeholder.as_ref(),
+        e.id.as_ref(),
+    )
+}
+
+/// The same role, names and place.
+fn same_control(a: &AxElement, b: &AxElement) -> bool {
+    a.role == b.role
+        && names(a) == names(b)
+        && (a.x - b.x).abs() <= 1
+        && (a.y - b.y).abs() <= 1
+        && (a.w - b.w).abs() <= 1
+        && (a.h - b.h).abs() <= 1
 }
 
 #[cfg(test)]

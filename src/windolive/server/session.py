@@ -448,6 +448,7 @@ class Session(QueueSession, FastSession):
         self.writing: bool | None = None
         # (task, what for): one yes that counts for the rest of its request.
         self.said_yes: set[tuple[int, str]] = set()
+        self.question_closed_t: float | None = None  # when our last yes/no window closed (session clock)
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -1169,6 +1170,10 @@ class Session(QueueSession, FastSession):
                     self.stop_confirmed.set()
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
+                    # Here, not where the answer is read: the next picture can
+                    # arrive in between, and it shows the screen without the
+                    # question.
+                    self.question_closed_t = self.clock.now()
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop(why=f"the user took over or pressed stop ({str(d.get('scope') or 'input')[:20]})")

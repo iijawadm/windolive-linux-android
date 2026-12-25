@@ -105,7 +105,9 @@ pub const BRAIN_TO_CLIENT: [&str; 17] = [
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 /// `queue`: a request made while a job runs waits its turn.
-pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "queue", "stop"];
+/// `element.point`: a click line may name the control under its point, and
+/// runs only while that control is still there.
+pub const CAPABILITIES: [&str; 5] = ["ax.query", "ax.elements", "queue", "stop", "element.point"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

@@ -219,9 +219,16 @@ pub fn forward_progress(log: fn(&str)) {
 
 /// A line worth the app's log while the brain runs.
 pub fn is_progress(line: &str) -> bool {
-    ["planner:", "live step:", "live check:", "timing:", "model call failed"]
-        .iter()
-        .any(|p| line.starts_with(p))
+    [
+        "planner:",
+        "live step:",
+        "live check:",
+        "timing:",
+        "model call failed",
+        "not sent:",
+    ]
+    .iter()
+    .any(|p| line.starts_with(p))
 }
 
 fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>>) -> JoinHandle<()> {
