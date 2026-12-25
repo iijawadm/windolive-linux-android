@@ -138,7 +138,7 @@ def test_the_model_never_deletes_a_named_folder_with_a_key(monkeypatch, keys):
         ("اكتب إيميل جديد عنوانه تجربة ونصه مرحبا", None, "تجربة", "مرحبا"),
         ("اكتب ايميل الى sami@example.com", "sami@example.com", None, None),
         (
-            "ارسل ايميل الى سامي الأحمد sami@example.com وقل له مرحبا عندنا اجتماع",
+            "ارسل ايميل الى سامي الأحمد sami@example.com وقل فيه مرحبا عندنا اجتماع",
             "sami@example.com",
             None,
             "مرحبا عندنا اجتماع",

@@ -14,7 +14,7 @@ from windolive.server.session import NOT_SENT_NOTE
 @pytest.mark.parametrize(
     "said",
     [
-        "أرسل رسالة إلى sami@example.com وقل له إنه في اجتماع بكرة الساعة 7 صباحاً",
+        "أرسل رسالة إلى sami@example.com ونصها إنه في اجتماع بكرة الساعة 7 صباحاً",
         "اكتب جيميل جديد عنوانه تجربة ونص مرحبا",
         "write an email to sami@example.com subject Hello body See you soon",
     ],
