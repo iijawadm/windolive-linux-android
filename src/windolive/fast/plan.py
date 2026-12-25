@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
-from ..commands import MAX_WAIT_MS, parse_line, quote
+from ..commands import FOLDER_IN_FRONT, MAX_WAIT_MS, parse_line, quote
 from . import catalog, files, levels, mail, named, numbers, undo
 from .matcher import (
     Match,
@@ -87,6 +87,9 @@ class Plan:
     # ("do you mean ...?" was confirmed): these words, and the command they
     # mean. Kept as a lesson once it has worked.
     means: tuple[str, str] | None = None
+    # The lines rest on the newest file of this kind (named.LATEST stands for
+    # it), and the person hears which one it was.
+    latest: str = ""
 
 
 # ------------------------------------------------------------------ words
@@ -130,6 +133,15 @@ _SORT_KEYS = {
     **dict.fromkeys(_f("حجم مساحه size"), "sort_size"),
     **dict.fromkeys(_f("نوع type kind"), "sort_type"),
 }
+# What Windows puts on top for each sort (clients/windows/src/win/shell.rs).
+_SORTED_AS = {"sort_date": "new", "sort_size": "big", "sort_name": "", "sort_type": ""}
+_SORT_FIRST = {
+    **dict.fromkeys(_f("احدث جديد newest latest recent"), "new"),
+    **dict.fromkeys(_f("اقدم قديم oldest old earliest"), "old"),
+    **dict.fromkeys(_f("اكبر كبير largest biggest"), "big"),
+    **dict.fromkeys(_f("اصغر صغير smallest"), "small"),
+}
+_SORT_TOP = _f("فوق اول اولا الاول من الي الى first top on at to")
 _SORT_LINKS = _f("ب حسب علي على by from in the my files file ملفات الملفات")
 # "the window", "شاشة", "this": what is acted on, never its name.
 _OBJECTS = _f(
@@ -141,6 +153,8 @@ _OWNED = _f("حقته حقتها حقتهم حقه حقها حقهم تبعه ت
 _LINKS = _f("علي على ع ل الى الي في من to of on in at")
 _OR = _f("او or ام")
 _THIS = _f("هذا هذه هذي هاذي هاي ذي دي ده دا this")
+# The one in front, said after the thing: "المجلد الحالي", "the current window".
+_CURRENT = _f("الحالي الحاليه current")
 _EVERY = _f("كل جميع all every everything")
 
 # After "open" or "close" these are things inside an app, or the PC itself:
@@ -241,6 +255,11 @@ def _named(words: list[str]) -> catalog.App | None:
     return None
 
 
+def is_app(words: list[str]) -> bool:
+    """Are these folded words the name of a program or folder it knows?"""
+    return _named(words) is not None
+
+
 def match_all_but(w: Words, key: str) -> Plan | None:
     """ "صغر كل النوافذ إلا كروم": all of them away, then that one in front,
     opened when it was not open."""
@@ -275,7 +294,7 @@ def _raw_name(w: Words, start: int, end: int) -> str:
         return ""
     if all(stem(x) in {stem(n) for n in _NTH} for x in words):
         return ""  # "سكر النافذة الثانية": a place, not a name
-    if any(stem(x) in NOT_APPS or x in _LINKS or x in _EVERY or x in _OR for x in words):
+    if any(stem(x) in NOT_APPS or x in _LINKS | _EVERY | _OR | _CURRENT for x in words):
         return ""
     if sum(len(x) for x in words) < 3 or any(x in _VERBS or x in catalog.SEARCH_VERBS for x in words):
         return ""
@@ -306,6 +325,35 @@ def _window(action: str, target: Target, key: str, *, tries=False, fallback=()) 
         tries=tries,
         fallback=tuple(fallback),
     )
+
+
+def match_current(w: Words, key: str) -> Plan | None:
+    """ "أغلق المجلد الحالي", "صغر هذا المجلد", "close the current window":
+    the window in front. For a folder only the client can tell whether one is
+    in front; when none is, nothing is touched and the planner looks."""
+    f = w.folded
+    action = _VERBS.get(f[0]) if f else None
+    if action not in ("close", "minimize", "maximize") or not 2 <= len(f) <= 5:
+        return None
+    rest = f[1:]
+    if any(x not in _OBJECTS | _THIS | _CURRENT for x in rest) or all(x in _THIS | _CURRENT for x in rest):
+        return None
+    if any(x in named.FOLDER for x in rest):
+        line = f"window {action} {quote(FOLDER_IN_FRONT)}"
+        return Plan(
+            (line,), f"{LABELS[action]} المجلد", "window", action, key, clears_target=action == "close", tries=True
+        )
+    if not any(x in _CURRENT for x in rest):
+        return None  # "سكر النافذة": as the catalogue has it
+    return Plan((f"window {action}",), LABELS[action], "window", action, key, clears_target=action == "close")
+
+
+_EXPLORER = {" ".join(_stems(fold(n).split())) for n in ("مستكشف الملفات", "المستكشف", "file explorer", "explorer")}
+
+
+def action_of(word: str) -> str:
+    """The `window` action a folded verb stands for ("اغلق": "close"), or ""."""
+    return _VERBS.get(word, "")
 
 
 def match_window(w: Words, key: str) -> Plan | None:
@@ -352,6 +400,9 @@ def match_window(w: Words, key: str) -> Plan | None:
         and not (rest and (rest[0] in _LINKS or rest[0].startswith(("ل", "عال"))))
     ):
         return None  # "ارجع" alone is "back"
+    if " ".join(_stems(x for x in rest if x not in _OBJECTS)) in _EXPLORER:
+        # A folder's window, known by its kind: its title is the folder's name.
+        return _window(action, Target("File Explorer", 'open "File Explorer"'), key)
     app = _named(rest)
     t = target_of(app) if app else None
     if t is None:
@@ -436,18 +487,23 @@ def match_sort(w: Words, key: str, last: Target | None) -> Plan | None:
         return None
     how = None
     rest = []
+    first = ""  # what is asked to come first
     for x in f[1:]:
         s = stem(x)
+        if s in _SORT_FIRST:
+            first = first or _SORT_FIRST[s]  # "من الأحدث إلى الأقدم": the first one said
         if x in _SORT_KEYS or s in _SORT_KEYS:
             if how and how != (_SORT_KEYS.get(x) or _SORT_KEYS[s]):
                 return None
             how = _SORT_KEYS.get(x) or _SORT_KEYS[s]
+        elif s in _SORT_FIRST or x in _SORT_TOP:
+            continue
         elif x in _SORT_LINKS or x in _IT or x in _OBJECTS or s in _OBJECTS:
             continue
         else:
             rest.append(x)
-    if how is None:
-        return None
+    if how is None or first not in ("", _SORTED_AS[how]):
+        return None  # "الأقدم فوق": the other way round has no command
     if rest:
         app = _named(rest)
         t = target_of(app) if app else None
@@ -518,7 +574,7 @@ def _file_search(place: str, said: str, key: str) -> Plan | None:
 _MAKE = _f("سوي سويلي اعمل اعملي اعمللي انشئ انشي انشيء حط ضيف اضف افتح create make add")
 _FOLDER = _f("مجلد فولدر مجلدا folder directory")
 _NEW = _f("جديد جديده فاضي فاضيه فارغ فارغه new a an empty")  # every new folder is empty
-_CALLED = _f("اسمه اسمها باسم سمه سميه وسميه وسمه اسم بعنوان called named name")
+_CALLED = files.CALLED | _f("سمه سميه وسميه وسمه اسم name")
 _DESKTOP = {
     tuple(fold(w) for w in x.split())
     for x in ("سطح المكتب", "المكتب", "الديسكتوب", "ديسكتوب", "desktop", "the desktop")
@@ -598,6 +654,21 @@ def match_level(w: Words, key: str, about: str | None = None) -> Plan | None:
 
 def match_pc(w: Words, key: str) -> Plan | None:
     """The selected files, the Recycle Bin, a recording: see files.py."""
+    if (asked := named.latest(w)) is not None and not files.last_recording(w.folded):
+        do, what, to = asked
+        lines = [f"window latest_file {quote(what)}"]
+        if do == "open":
+            lines.append(f'open "{named.LATEST}"')
+        elif do:
+            lines.append(f'window {do} "{named.LATEST}{f" > {to}" if to else ""}"')
+        verb = {"open": "فتح ", "select_file": "تحديد ", "delete_files": "حذف ", "copy_files": "نسخ ", "": ""}
+        said = f"{verb.get(do, 'نقل ')}{named.latest_label(what, True)}"
+        return Plan(tuple(lines), said, kind="files", id=do or "latest_file", key=key, latest=what)
+    if to := named.screenshot_to(w):
+        shot = next(a for a in catalog.ACTIONS if a.id == "screenshot")
+        move = f'window move_files "{named.LATEST} > {to}"'
+        lines = (*shot.lines, 'window latest_file "Files/screenshot"', move)
+        return Plan(lines, f"لقطة شاشة في {to}", kind="files", id="screenshot_to", key=key)
     if (put := files.place_files(w.folded)) is not None:
         action, place = put
         said = ("نسخ" if action == "copy_files" else "نقل") + f" الملف المحدد إلى {place}"
@@ -608,6 +679,11 @@ def match_pc(w: Words, key: str) -> Plan | None:
         what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
         said = f"{'نسخ' if action == 'copy_files' else 'نقل'} {what} إلى {place.removeprefix('Files/')}"
         return Plan((f"window {action} {quote(line)}",), said, kind="files", id=action, key=key)
+    if line := named.renames(w):
+        what, _, new = line.rpartition(" > ")
+        what = f"«{what.rpartition('/')[2]}»" if what else "الملف المحدد"
+        said = f"تغيير اسم {what} إلى «{new}»"
+        return Plan((f"window rename_file {quote(line)}",), said, kind="files", id="rename_file", key=key)
     if what := named.deletes(w):
         said = f"حذف «{what.rpartition('/')[2]}» (إلى سلة المحذوفات)"
         return Plan((f"window delete_files {quote(what)}",), said, kind="files", id="delete_files", key=key)
@@ -997,6 +1073,27 @@ def closes_as_said(text: str, name: str) -> bool:
     return False
 
 
+_A_WINDOW = _f("نافذه النافذه نوافذ النوافذ شباك برنامج البرنامج تطبيق التطبيق window windows app program")
+# Something inside a window: a page's own message, a tab. Its cross is pressed.
+_IN_A_WINDOW = _f(
+    "تبويب التبويب تاب صفحه الصفحه اعلان الاعلان الاعلانات منبثقه المنبثقه رساله الرساله اشعار الاشعار تنبيه التنبيه "
+    "tab page ad ads popup pop dialog message banner notification"
+)
+
+
+def closes_a_window(text: str) -> bool:
+    """Does the request, or a part of it, close a window or a program?"""
+    for piece in parts(split(text).text):
+        w = drop_place(clean(piece))
+        if not w.folded or set(w.folded) & _IN_A_WINDOW or guarded(piece, w) is not None:
+            continue
+        if action_of(w.folded[0]) == "close":
+            known = match_window(w, "")
+            if set(w.folded) & _A_WINDOW or known is not None and known.id == "close":
+                return True
+    return False
+
+
 def longer_name(folded: list[str], opened: str) -> str | None:
     """The user said "كلاود كود" and the line names "Claude": the program they
     said, when its name only starts with the one in the line."""
@@ -1053,8 +1150,12 @@ def finishes(text: str, action: str) -> bool:
         # One file, said another way. "أ وب" are two, and so is "الملفات".
         one_job = not any(x.startswith("و") for x in w.folded) and not set(w.folded) & (named._SEVERAL | _EVERY)
         return one_job and files.moves_files(w.folded) and guarded(text, w) is None
+    if (asked := named.latest(w)) is not None:
+        return asked[0] == action
     if action == "delete_files":
         return bool(named.deletes(w))
+    if action == "rename_file":
+        return bool(named.renames(w))
     if action in ("record_start", "record_stop"):
         return files.records(w.folded) == action
     return len(w) <= 5 and _VERBS.get(w.folded[0]) == action and guarded(text, w) is None
@@ -1161,7 +1262,8 @@ def one(
         w = w.take(0, len(w) - 1)
     whole, w = w, drop_place(w)
     key = key_of(text)
-    if ("?" not in text and "؟" not in text or guarded(text, w) != "question") and (p := match_pc(whole, key)):
+    asks = ("?" in text or "؟" in text) and guarded(text, w) == "question"
+    if (not asks or (named.latest(whole) or ("open",))[0] == "") and (p := match_pc(whole, key)):
         return p, "ok"  # "قص الملف وحطه على سطح المكتب" is one job
     if p := match_browser_search(whole, key):
         return p, "ok"
@@ -1185,6 +1287,7 @@ def one(
         match_it(w, key, last),
         match_sort(w, key, last),
         match_profile(w, key),
+        match_current(w, key),
         match_window(w, key),
         match_open_side(w, key),
         match_site_on(w, key),
@@ -1218,6 +1321,34 @@ def attempt(text: str) -> Plan | None:
     return None
 
 
+RUN, ASK, PART = "run", "ask", "part"  # what comes of a link
+
+
+def link(text: str, command: str, sure: bool, app_is_browser: bool = False) -> tuple[catalog.Action | None, str]:
+    """A model says that `text` means the fixed command `command`. It only
+    proposes; what comes of it is decided here:
+
+    (action, RUN)   it is sure, and nothing in the words speaks against it
+    (action, ASK)   "do you mean ...?" first: not sure, one word, a question, a "do not"
+    (action, PART)  the words hold more jobs than this one
+    (None, why)     not linked: no such command, or the words name something else"""
+    action = next((a for a in catalog.ACTIONS if a.id == command), None)
+    if action is None:
+        return None, "there is no command with that id"
+    if action.browser_only and not app_is_browser:
+        return None, "it works only in a web browser, and none is in front"
+    w = clean(text)
+    if action.id == "screenshot" and any(f in files.LATEST or stem(f) in files.LATEST for f in w.folded):
+        return None, "the user means a screenshot that exists, and this takes a new one"
+    named_one = attempt(text)
+    if named_one is not None and named_one.kind == "window":
+        return None, "the user named a window, and this is about the one in front"
+    why = guarded(text, w)
+    if why in ("sequence", "two jobs"):
+        return action, PART
+    return action, RUN if sure and why is None and len(w) >= 2 else ASK
+
+
 # --------------------------------------------------------------- the whole
 
 _JOIN = re.compile(
@@ -1238,6 +1369,18 @@ JOB_VERBS = (
 )
 
 
+def starts_a_job(words: list[str]) -> bool:
+    """Do these folded words begin with a command's own verb ("افتح",
+    "سكرها", "قل لي")?"""
+    first = (words or [""])[0]
+    return (
+        first in JOB_VERBS
+        or _pronoun(first) in JOB_VERBS
+        or first in catalog.TELL
+        or any(first.startswith(s) for s in catalog.ACTION_STEMS)
+    )
+
+
 def parts(text: str) -> list[str]:
     """The commands of a sentence, cut where a new one starts."""
     out: list[str] = []
@@ -1250,11 +1393,7 @@ def parts(text: str) -> list[str]:
             word = first[0]
             if not word.startswith("ال") and stem("و" + word) in _APPS:
                 continue  # "وورد", "واتساب": the و is the name's own
-            if (
-                word in JOB_VERBS
-                or _pronoun(word) in JOB_VERBS
-                or any(word.startswith(s) for s in catalog.ACTION_STEMS)
-            ):
+            if starts_a_job([word]):
                 out.append(piece[start : m.start()])
                 start = m.end()
             elif stem(word) in _APPS or fold(word).startswith("ال"):
@@ -1325,13 +1464,7 @@ def jobs(text: str) -> list[str]:
     if any(q in text for q in '"“”«»'):
         return []
     out = parts(split(text).text)
-
-    def starts(piece: str) -> bool:
-        first = (clean(piece).folded or [""])[0]
-        verbs = JOB_VERBS
-        return first in verbs or _pronoun(first) in verbs or any(first.startswith(s) for s in catalog.ACTION_STEMS)
-
-    return out if 2 <= len(out) <= 12 and all(starts(p) for p in out) else []
+    return out if 2 <= len(out) <= 12 and all(starts_a_job(clean(p).folded) for p in out) else []
 
 
 def plan(
@@ -1367,6 +1500,7 @@ def plan(
             and not (
                 _pronoun(first[0])
                 or first[0] in JOB_VERBS
+                or first[0] in catalog.TELL
                 or first[0] in files.SAVE_VERBS  # "واحفظي ..." is a job of its own
                 or named.written_next(clean(piece))
             )

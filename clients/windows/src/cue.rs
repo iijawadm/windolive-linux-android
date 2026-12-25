@@ -60,6 +60,10 @@ pub fn spot(action: WindowAction, f: &Frame) -> Option<(i32, i32)> {
         | WindowAction::Unmute
         | WindowAction::MoveFiles
         | WindowAction::CopyFiles
+        | WindowAction::RenameFile
+        | WindowAction::LatestFile
+        | WindowAction::SelectFile
+        | WindowAction::RenameBack
         | WindowAction::DeleteFiles
         | WindowAction::EmptyBin
         | WindowAction::RecordStart

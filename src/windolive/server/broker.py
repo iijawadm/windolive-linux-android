@@ -25,7 +25,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from .. import fast
-from ..commands import Command, parse_line
+from ..commands import FOLDER_IN_FRONT, Command, parse_line
+from ..fast import speak
 from .job import Job
 
 # Where a request comes from.
@@ -47,6 +48,7 @@ JUST_S = 4.0
 # Tried once and twice more; then it stops and says why. Forgotten after a while.
 MAX_TRIES = 3
 TRIES_S = 180.0
+CLOCK_S = 60.0  # a time the code read is right to say for this long
 BACKED_S = 600.0  # the voice may still speak of a result this old
 SLOW_S = 1.0  # a known command that takes longer is marked in the log
 TEACH_MAX_S = 1800.0  # an app that died while teaching does not close the door for good
@@ -80,7 +82,7 @@ def fingerprint(lines) -> tuple[str, ...]:
             level = action in _LEVELS and text[:1] not in ("+", "-")
             if action not in _SETS and not level:
                 return ()
-            if action == "close" and not text:
+            if action == "close" and text in ("", FOLDER_IN_FRONT):
                 return ()  # the window in front: another one each time
             out.append(f"window {action} {text.casefold()}".strip())
         elif cmd.verb == "open":
@@ -105,6 +107,7 @@ class Request:
     began_t: float | None = None
     ended_t: float | None = None
     did: frozenset[str] = field(default=frozenset())  # what the PC showed: save_as, open, close, type...
+    steps: tuple[Command, ...] = ()  # the lines that worked, for a sentence about it
 
     def same(self, key: str, command: tuple[str, ...]) -> bool:
         return bool(command and command == self.print) or bool(key and key == self.key)
@@ -116,6 +119,7 @@ class Broker:
         self.requests: deque[Request] = deque(maxlen=KEPT)
         self._n = 0
         self._teaching_t: float | None = None
+        self.gave_time_t: float | None = None  # when the code last read the PC's clock for the user
         self.unsaid: str | None = None  # a job the connection cut: told to the next session
 
     # ------------------------------------------------------------ requests
@@ -139,6 +143,7 @@ class Broker:
             return
         r.state, r.why, r.ended_t = state, " ".join(why.split())[:300], self.now()
         if job is not None:
+            r.steps = tuple(s.cmd for s in job.worked())
             r.did = frozenset((s.action or s.cmd.verb) for s in job.worked() if s.proof in ("seen", ""))
         if says and (claim := claimed(says)) is not None:
             r.did |= _PROVES.get(claim, frozenset())
@@ -206,12 +211,23 @@ class Broker:
         r.state, r.ended_t, r.did = DONE, self.now(), frozenset({"save_as", "forget"})
 
     # ---------------------------------------------------- what may be said
+    def gave_time(self) -> None:
+        """The code read the PC's clock for an answer, or for a correction:
+        noted before the voice gets it, so its sentence is backed."""
+        self.gave_time_t = self.now()
+
     def backs(self, claim: str, since: float) -> bool:
         """Is there a result behind the voice's `claim` (`claimed`)? `since`:
-        when the user last spoke."""
+        when the user last spoke. The claim is about what was asked or ended
+        since then; only when there is no such request, about an older one
+        (0.9.18: a window closed minutes before backed "I closed it")."""
         now = self.now()
         ended = [r for r in self.requests if r.ended_t is not None and now - r.ended_t <= BACKED_S]
+        if any(r.asked_t >= since for r in self.requests) or any(r.ended_t >= since for r in ended):
+            ended = [r for r in ended if r.asked_t >= since or r.ended_t >= since]
         done = [r for r in ended if r.state == DONE]
+        if claim == "clock":
+            return self.gave_time_t is not None and now - self.gave_time_t <= CLOCK_S
         if claim == "busy":
             return any(r.state in (WAITING, RUNNING, CONSENT) for r in self.requests)
         if claim == "any":
@@ -220,24 +236,60 @@ class Broker:
             return self.running() is None or ended[-1].ended_t >= since
         return any(r.did & _PROVES.get(claim, frozenset()) for r in done)
 
-    def standing(self, ar: bool) -> str:
-        """What is known right now, in one sentence of the code's own."""
+    def last_ended(self) -> Request | None:
+        ended = [r for r in self.requests if r.ended_t is not None]
+        return max(ended, key=lambda r: r.ended_t) if ended else None
+
+    def stand(self, since: float = 0.0) -> str:
+        """Where things are right now, in one word for the log: the state of
+        what is open, else how the last request ended; "before " when that
+        was before the user last spoke (`since`); "nothing" without any."""
         if self.consent is not None:
-            return (
-                "فيه سؤال على الشاشة ينتظر ضغطتك: نعم أو لا."
-                if ar
-                else "A question on the screen waits for your click."
-            )
+            return CONSENT
         if self.running() is not None:
-            return "لسه أشتغل عليه، ما خلص." if ar else "Still working on it; it is not done."
-        last = next((r for r in reversed(self.requests) if r.ended_t is not None), None)
-        if last is not None and last.state == UNCHECKED:
-            return (
-                "سويت الخطوات، وما قدرت أتأكد من النتيجة." if ar else "I did the steps, and could not check the result."
-            )
-        if last is not None and last.state == FAILED:
-            return "ما ضبط الطلب." if ar else "The request did not work."
-        return "ما سويت شي على الجهاز لهذا الطلب." if ar else "Nothing was done on the PC for this."
+            return RUNNING
+        if any(r.state == WAITING for r in self.requests):
+            return WAITING
+        last = self.last_ended()
+        if last is None:
+            return "nothing"
+        return last.state if last.ended_t >= since else f"before {last.state}"
+
+    def standing(self, ar: bool, since: float = 0.0) -> str:
+        """What is known right now, in the code's own words (`stand`). Work
+        that ended is never called undone: "nothing was done" is said only
+        when nothing ever was asked for here."""
+        i = 0 if ar else 1
+        stand = self.stand(since)
+        state = stand.removeprefix("before ")
+        if state in _STANDS:
+            known = _STANDS[state][i]
+            if state == DONE and (steps := speak.steps(self.last_ended().steps, ar)):
+                known = f"{known[:-1]}: {('، ' if ar else ', ').join(steps)}."
+        else:
+            known = speak.NOTHING_DONE[i]
+        return known if state == stand else f"{_BEFORE[i]} {known}"
+
+
+_BEFORE = (
+    "ما بدأ طلب جديد من بعد آخر كلامك. اللي قبله:",
+    "No new request began since the user last spoke. The one before it:",
+)
+_STANDS = {
+    CONSENT: ("فيه سؤال على الشاشة ينتظر ضغطتك: نعم أو لا.", "A question on the screen waits for your click."),
+    RUNNING: ("لسه أشتغل عليه، ما خلص.", "Still working on it; it is not done."),
+    WAITING: ("الطلب ينتظر دوره، وما بدأ.", "The request waits its turn and has not begun."),
+    DONE: ("الطلب خلص.", "The request is done."),
+    UNCHECKED: speak.UNPROVEN["unseen"],
+    FAILED: ("ما ضبط الطلب.", "The request did not work."),
+    ASKED: ("سألتك سؤال، وأنتظر جوابك.", "You were asked a question, and the answer is awaited."),
+    STOPPED: ("الطلب توقف قبل ما يخلص.", "The request was stopped before it was finished."),
+    WITHDRAWN: ("الطلب انسحب قبل ما يبدأ.", "The request was taken back before it began."),
+    PREVIEW: (
+        "عرضت الخطوات بس، وما ضغطت شي على الجهاز.",
+        "The steps were only shown; nothing was pressed on the PC.",
+    ),
+}
 
 
 # ----------------------------------------------- a claim that a thing was done
@@ -273,6 +325,31 @@ _NOT = re.compile(
     r"before|after|\w+n't|\w+n’t)(?!\w)",
     re.IGNORECASE,
 )
+
+
+_TIME_NOW = re.compile(
+    r"الساع[ةه] (?:الحين|الآن|الان|دحين|حاليا)|(?:الحين|الآن|الان) الساع[ةه]|الوقت (?:الحين|الآن|الان|الحالي)|"
+    r"(?:the|current) time is|it(?:'|’)?s (?:now|currently) \d|\d ?(?:am|pm) (?:right )?now|تاريخ اليوم|today(?:'|’)s date is",
+    re.IGNORECASE,
+)
+_BARE_TIME = re.compile(
+    r"^\W*(?:(?:طيب|تمام|أبشر|ابشر|ok|okay|sure)\W+)?"
+    r"(?:الساع[ةه]|الوقت|اليوم|it(?:'|’)?s|it is|the time|today is)\s+(?!كم)[\w\d]",
+    re.IGNORECASE,
+)
+
+
+def tells_time(text: str, asked: bool) -> bool:
+    """Does `text` say what time or date it is NOW? `asked`: the user just
+    asked that, so a bare "الساعة 12:58" is the answer to it. A time that
+    belongs to something ("the flight is at 7:50") is not this."""
+    for sentence in re.split(r"(?<=[.!?؟\n])\s*", text):
+        if sentence.rstrip().endswith(("?", "؟")):
+            continue
+        m = _TIME_NOW.search(sentence) or (_BARE_TIME.match(sentence) if asked else None)
+        if m and not _NOT.search(" ".join(sentence[: m.start()].split()[-4:])):
+            return True
+    return False
 
 
 def claimed(text: str) -> str | None:

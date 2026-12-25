@@ -19,13 +19,13 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..clock import local_now
+from ..clock import local_now, spoken_times, utc_offset
 from .memory import check_step
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
@@ -34,7 +34,7 @@ from ..fast import teach
 from ..fast.text import is_arabic
 from ..picture import Picture, bounds, difference
 from ..redact import redact
-from ..server.broker import claimed
+from ..server.broker import claimed, tells_time
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .memory import Memory, MemoryError_
@@ -163,10 +163,31 @@ TOOLS = [
     ),
 ]
 
+
 # Smart mode: the voice model talks and hands every job on the computer to
 # the planner, which works from a fresh screenshot each step. No act or find:
 # a fast voice model guessing clicks from a 1 fps video is what went wrong.
-SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forget", "task"}]
+def _links(tool: ToolSpec) -> ToolSpec:
+    """The task tool of a voice that has the list of fixed commands
+    (LINK_PROMPT): it may name the one that the request means."""
+    schema = tool.parameters
+    more = {
+        "command": {
+            "type": "string",
+            "description": "With delegate or change: the id of the fixed command the request means, from the list in "
+            "your instructions. Leave it out when none fits.",
+        },
+        "sure": {
+            "type": "boolean",
+            "description": "With command: true only when the request is clearly that command.",
+        },
+    }
+    return replace(tool, parameters={**schema, "properties": {**schema["properties"], **more}})
+
+
+SMART_TOOLS = [
+    _links(t) if t.name == "task" else t for t in TOOLS if t.name in {"check", "say", "remember", "forget", "task"}
+]
 
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
@@ -177,6 +198,9 @@ You do not click or type yourself. For ANY job on the computer (open, search, cl
 - Pass on the request as it was said. Never add a step, never leave one out, and never turn it into something else: "open Start" is only open Start. Several things in one sentence go in one delegate, in the same order.
 - Names stay as the user said them ("كلاود كود", "الشغل", a person's name): the operator knows what is installed on this computer. Do not correct or translate them.
 - If the request is truly unclear (no app, file or person can be meant by it), ask one short question first instead of guessing. When the operator's note is a question (which browser profile, which of two apps), ask the user that question with its choices, word for word, and delegate their answer exactly as they say it.
+- Never ask what to write or what to open yourself: delegate the request as it is, and the app asks when something is missing. After "وش أكتب؟" the user's next words are the text: delegate them word for word, also when they sound like a greeting or a question.
+- You do not know the time or the date. Every question about the time or the date now goes to task like any request, and you say what its answer says.
+- Words like "يلا" or "طيب" alone are no request.
 - Say a number, a price, a date or a time exactly as the operator's note has it. What the note does not have, you do not know: never read it off the video.
 - An email address is never yours to write. You hear names, and a name can be spelled many ways, so never spell an address out of what you heard and never recall one: delegate whom the message is for in the user's own words ("لسامي", "نفس البريد اللي أرسلنا له", "to the same address"). The operator takes the address from what the user typed or kept in their memory, and its note says when it has none: then tell the user to type it. A whole message (whom it is for, its subject, its text) goes in ONE delegate; when the user adds whom it is for afterwards, delegate just that ("أرسل الإيميل لسامي") and the operator completes the message it opened.
 - Nothing is ever sent by Windolive: a message is opened for the user to read and send. Never say "sent" or "تم الإرسال", and never say a sending was cancelled.
@@ -204,6 +228,17 @@ Other voices: you may also hear a phone call, a video, music or another assistan
 If a delegated task fails because the AI service is busy or offline, say so once, briefly; do not repeat the explanation every turn.
 
 Answer in the language the user speaks (Arabic when they speak Arabic). Keep replies short."""
+
+# What the voice does when asked for the time, by `smart`.
+TIME_RULE = {
+    True: "When the user asks for the time or the date, delegate the question; never tell it by yourself.",
+    False: "For the time or the date later on, use the clock in the newest answer of a tool, never another time zone.",
+}
+COMMAND_ID = re.compile(r"[a-z]+(?:_[a-z]+)*")
+LINK_PROMPT = """
+
+Fixed commands: the app does each of these at once. The user may ask for one in any language, dialect or wording. When you delegate such a request, still pass the user's own words as text, and add command = its id. Set sure = true only when the request is clearly that command and nothing more; when it may be, or you did not hear it all, set sure = false and the app asks the user "do you mean ...?". Use an id from this list and no other. Leave command out when the request is about something else, holds several jobs, or names an app, a window, a file or a text that the command does not cover.
+"""
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -260,12 +295,17 @@ def diff_box(prev: Picture | None, cur: Picture, threshold: int = 24) -> tuple[f
 
 
 UNSAID_NOTE = (
-    "[Windolive note] Your last sentence was NOT played to the user: it said that something was done, and nothing "
-    "shows that. What is known: {} Tell the user only that, in a few words."
+    "[Windolive note] Your last sentence was NOT played to the user: what it said is done or under way does not fit "
+    "Windolive's own record. What is known: {} Tell the user only that, in a few words."
 )
 CONSENT_NOTE = (
     "[Windolive note] A window is open on the user's screen and the job waits for it: {!r}. Tell the user in one short "
     "sentence to press Yes or No there. A spoken yes does not count; do not delegate it."
+)
+
+CONSENT_CLOSED_NOTE = (
+    "[Windolive note] That window is closed: the user answered it, or it ran out of time. Do not ask for a Yes or No "
+    "again. Wait for the note that says how the job ended."
 )
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -417,6 +457,7 @@ class Heard:
         self.open = False  # pieces are still arriving
         self.sent = 0  # the step of the last acting tool call
         self.answered = 0  # ... the voice model's last reply ended at
+        self.turn = 0  # ... its last turn ended at, whole or cut off
         self.looked = 0  # the utterance `_run_unsent` has dealt with
         self.ran = 0  # the utterance the code ran itself
         self.ran_task: int | None = None
@@ -438,7 +479,12 @@ class Heard:
 
     def piece(self, text: str, final: bool) -> None:
         if not self.open:
+            sent = self.sent > self.turn
             self._begin()
+            if sent:
+                # The words can come after the tool call that was made for
+                # them: in the same turn, they are the words already sent.
+                self.began = self.sent
         if final:
             self.text, self.open = text, False
 
@@ -446,7 +492,11 @@ class Heard:
         self.sent = self._next()
 
     def answer(self) -> None:
-        self.answered = self._next()
+        self.answered = self.turn = self._next()
+
+    def cut(self) -> None:
+        """The person spoke over the reply: what follows is a new turn."""
+        self.turn = self._next()
 
     def waits(self) -> bool:
         """Whole words are in, nothing was sent since they began, and the
@@ -477,6 +527,9 @@ UNSEEN_NOTE = (
 # voice three or four (0.9.10 log: "تم إظهار أيقونات سطح المكتب بنجاح").
 BRIEF_NOTE = " [Done, and checked. Say so in two or three words (like 'تم' or 'Done'), and nothing more.]"
 ONCE_NOTE = " [This is the same request, already carried out ONCE. It was not run again. Do not send it again.]"
+
+
+_ASKS_SECONDS = re.compile(r"ثواني|بالثاني|\bseconds\b", re.IGNORECASE)
 
 
 def delegate_note(task_id: int, state: str, note: str, mode: str) -> str:
@@ -634,6 +687,10 @@ class LiveAgent:
         # result nobody recorded (server/broker.py `backs`) is not played.
         self.has_words = False  # this voice model sends the words of what it says
         self.unsaid = False  # the rest of this reply is dropped
+        self.unsaid_claim = ""  # the kind of result it claimed
+        # The note about an open yes/no window: waiting to go out, or sent.
+        self.consent_note: asyncio.Task | None = None
+        self.consent_told = False
         self.corrected = False  # told once since the user last spoke
         self.user_spoke_t = 0.0  # on the broker's clock
 
@@ -641,9 +698,11 @@ class LiveAgent:
     async def start(self) -> None:
         prompt = SMART_PROMPT if self.smart else LIVE_PROMPT
         prompt += (
-            f"\n\nThe user's clock when this conversation began: {local_now()}. For the time or the date later on, use "
-            "the clock in the newest answer of a tool, never another time zone."
+            f"\n\nThe user's clock when this conversation began: {local_now()} ({utc_offset()}). It is not the time "
+            "now. " + TIME_RULE[self.smart]
         )
+        if self.smart and self._has_fixed_commands():
+            prompt += LINK_PROMPT + fast.catalog.menu()
         if self.memory is not None:
             try:
                 prompt += self.memory.prompt_block()
@@ -657,6 +716,10 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+
+    def _has_fixed_commands(self) -> bool:
+        windows = getattr(self.s, "fast_windows", None)
+        return windows is not None and bool(windows())
 
     async def _auto_learn(self) -> None:
         """Save the steps that ran for the last request as a way, without
@@ -855,10 +918,11 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if not self.metrics.speech_events:
                 self.spoke = self.hush = False  # this voice model does not tell when the user speaks
-            self._user_spoke()
-            if ev.final and ev.text.strip():
+            if not ev.late:
+                self._user_spoke()
+            if ev.final and ev.text.strip() and not ev.late:
                 self.ran_since_user = []  # the user asked again: a repeat is theirs to ask for
-            if ev.final and ev.text.strip() and not is_stop(ev.text):
+            if ev.final and ev.text.strip() and not is_stop(ev.text) and not ev.late:
                 await self._auto_learn()
                 if not self.worked:
                     self.request = " ".join(ev.text.split())[:60]
@@ -878,7 +942,7 @@ class LiveAgent:
                 return
             self.agent_text += ev.text
             if not self._may_say(self.agent_text):
-                self.unsaid = True
+                self.unsaid, self.unsaid_claim = True, self._claim(self.agent_text) or ""
                 self._voice_ended(self.voice.drop())
                 self.agent_text = ""
                 return
@@ -905,10 +969,15 @@ class LiveAgent:
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
+                elif not self.replying:
+                    # The model is done with a reply that still plays, so it has
+                    # nothing left to interrupt; one it still makes it ends itself.
+                    await self._talked_over()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
+            self.heard.cut()
             self._voice_ended(self.voice.silenced())
             self.replying = self.unsaid = False
             self.metrics.interrupts += 1
@@ -923,6 +992,7 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.last_reply, self.agent_text = self.agent_text.strip(), ""
+            self._question_moves(1)
             self.heard.answer()
             await self._run_unsent()
         elif ev.kind == "usage" and ev.usage:
@@ -935,6 +1005,11 @@ class LiveAgent:
         self.corrected = False
         if (door := getattr(self.s, "broker", None)) is not None:
             self.user_spoke_t = door.now()
+        self._question_moves(2)
+
+    def _question_moves(self, step: int) -> None:
+        if (moves := getattr(self.s, "question_moves", None)) is not None:
+            moves(step)
 
     def _may_say(self, text: str) -> bool:
         """Does the record at the door back what the voice is saying? Only a
@@ -942,8 +1017,16 @@ class LiveAgent:
         answers of its own steps."""
         if not self.smart:
             return True
-        door, claim = getattr(self.s, "broker", None), claimed(text)
+        door, claim = getattr(self.s, "broker", None), self._claim(text)
         return door is None or claim is None or door.backs(claim, self.user_spoke_t)
+
+    def _claim(self, text: str) -> str | None:
+        """What the voice says as a fact that only the code knows: a result
+        ("done", "closed", ...) or the time here ("clock")."""
+        if (claim := claimed(text)) is not None:
+            return claim
+        asked = fast.own.asks_clock(self.user_text or self.heard.text) is not None
+        return "clock" if tells_time(text, asked) else None
 
     def _voice_ended(self, how: str) -> None:
         if how:
@@ -956,9 +1039,19 @@ class LiveAgent:
             return
         self.unsaid = False
         ar = any(is_arabic(w) for w in (self.user_text or self.heard.text).split())
-        known = self.s.broker.standing(ar)
+        door, since = self.s.broker, self.user_spoke_t
+        if self.unsaid_claim == "clock":
+            known = self.s.tell_time(ar, fast.own.asks_clock(self.user_text or self.heard.text) or "time")
+            self.heard.looked = self.heard.n  # their question has its answer: `_run_unsent` gives no second one
+        else:
+            known = door.standing(ar, since)
         self.trace.append({"t": round(self.s.clock.now(), 3), "unsaid": True})
-        print("Live: a sentence that claimed a result nobody recorded was not played", file=sys.stderr, flush=True)
+        # Kinds only, never what was said: this line reaches the app's log.
+        print(
+            f"voice check: a sentence was not played (claim: {self.unsaid_claim}; record: {door.stand(since)})",
+            file=sys.stderr,
+            flush=True,
+        )
         if self.corrected:
             await self.s.emit("say", text=known)
             return
@@ -972,11 +1065,39 @@ class LiveAgent:
             await self._until_quiet()
             if self.s.broker.consent is not None and not self.closed:
                 self.spoke = self.hush = False
+                self.consent_told = True
                 await self.backend.send_text(CONSENT_NOTE.format(question[:300]))
 
-        note = asyncio.create_task(tell())
+        self.consent_told = False
+        self.consent_note = self._note(tell())
+
+    def consent_closed(self) -> None:
+        """The window is gone. A note about it that has not gone out never
+        does; one that has is taken back, and "press Yes", if the voice has
+        not begun to say it, is not heard."""
+        note, self.consent_note = self.consent_note, None
+        if not self.consent_told:
+            if note is not None:
+                note.cancel()
+            return
+        self.consent_told = False
+        self.hush = self.working_on is not None and not self.spoke
+
+        async def tell():
+            await self._until_quiet()
+            # Another window may be up by now, or the job over: then its own
+            # note is the one that counts.
+            if self.s.broker.consent is None and self.working_on is not None and not self.closed:
+                self.hush = True  # an answer to this note is not for the user
+                await self.backend.send_text(CONSENT_CLOSED_NOTE)
+
+        self._note(tell())
+
+    def _note(self, telling) -> asyncio.Task:
+        note = asyncio.create_task(telling)
         self.notes.add(note)  # not a tool: a barge-in or a stop has nothing to cancel in it
         note.add_done_callback(self.notes.discard)
+        return note
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -984,11 +1105,15 @@ class LiveAgent:
         stop before their next line and answer that the user talked over
         them, and while the agent's voice is still playing the client is
         told to drop it (`interrupted`), as the server does on other models."""
-        s = self.s
         for cid, task in list(self._tool_tasks.items()):
             if not task.done():
                 self._barged.add(cid)
                 task.cancel()
+        await self._talked_over()
+
+    async def _talked_over(self) -> None:
+        """The user talks while the agent's voice still plays: it stops."""
+        s = self.s
         if s.clock.now() < self.voice.until + PLAYBACK_SLACK_S:
             self._voice_ended(self.voice.silenced())
             self.agent_text = ""
@@ -1336,9 +1461,11 @@ class LiveAgent:
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
-    async def tool_task(self, op: str = "status", text: str = "") -> dict:
+    async def tool_task(self, op: str = "status", text: str = "", command: str = "", sure: bool = False) -> dict:
         if op in SENDING_OPS and text.strip() and (ran := self._ran_already()) is not None:
             return ran
+        if COMMAND_ID.fullmatch(str(command)):
+            return await self._task(op, text, linked=(command, sure is True))
         return await self._task(op, text)
 
     def _ran_already(self) -> dict | None:
@@ -1405,7 +1532,7 @@ class LiveAgent:
         await self._until_quiet()
         await self.backend.send_text(NUDGE_NOTE.format(text))
 
-    async def _task(self, op: str = "status", text: str = "") -> dict:
+    async def _task(self, op: str = "status", text: str = "", linked: tuple[str, bool] | None = None) -> dict:
         s = self.s
         if op in ("delegate", "change"):
             if not text.strip():
@@ -1433,6 +1560,9 @@ class LiveAgent:
                         "About the user (use it to pick apps, sites and profiles; it does not change "
                         "how you answer: command lines only): " + "; ".join(facts)[:800]
                     )
+            # For the app's own log: how much was heard, never the words.
+            link = f"linked to {linked[0]!r}, {'sure' if linked[1] else 'not sure'}" if linked else "no fixed command"
+            print(f"live step: a request of {len(text.split())} words, {link}", file=sys.stderr, flush=True)
             try:
                 # The live model wrote this text: never a user task for memory.
                 # It is the user's spoken job in a few words, so a job that
@@ -1443,6 +1573,8 @@ class LiveAgent:
                     user=False,
                     context=context,
                     learn=True,
+                    linked=linked,
+                    heard=self.smart,
                     started=lambda t, said=text: self._queued_started(said, t),
                 )
             except ValueError as exc:
@@ -1544,6 +1676,14 @@ class LiveAgent:
                     "note": f"Done at once: {t['say']} The other job is still running: say only this, briefly.",
                 }
             return {"ok": False, "error": t["say"]}
+        if t.get("clock"):
+            return {"ok": True, "state": "done", "note": f"The PC's own clock: {t['say']} Say exactly this."}
+        if t.get("nothing"):
+            return {
+                "ok": True,
+                "state": "done",
+                "note": "These words ask for nothing, so nothing was started. Say nothing.",
+            }
         if t.get("consent"):
             return {"ok": False, "error": f"NOT approved. {t['say']} Tell the user only that."}
         if t.get("worn_out"):
@@ -1649,6 +1789,8 @@ class LiveAgent:
             note = f"{note[:200]} -> {hint}"
         if left := getattr(self.s, "not_done", {}).get(task_id):
             note = f"{note[:300]} [Steps that did NOT happen: {', '.join(left)}. Say so.]"
+        if not _ASKS_SECONDS.search(str(d.get("title") or "")):
+            note = spoken_times(note, any(is_arabic(w) for w in note.split()))
         if task_id in getattr(self.s, "unseen", ()):
             note = note[:300] + UNSEEN_NOTE
         if task_id in self.s.asked:

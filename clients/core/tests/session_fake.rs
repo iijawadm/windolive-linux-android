@@ -268,6 +268,32 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     let r = command(&mut brain, &mut c, press("c8"));
     assert_eq!(r[0]["error"], json!("stale_target"));
     h.tree.borrow_mut()[0].title = Some("Search".into());
+    // A click that names the control under its point: it runs while that
+    // control is still there, moved a little or not, and never otherwise.
+    let click = |id: &str, line: &str| json!([{"cmd_id": id, "line": line, "frame_seq": 2, "mode": "background", "element": el(1)}]);
+    h.tree.borrow_mut()[0].rect = [600, 300, 80, 30];
+    let r = command(&mut brain, &mut c, click("p1", "click 640 315"));
+    assert_eq!(r[0]["observed"]["via"], json!("pid-events"));
+    h.tree.borrow_mut()[0].rect = [610, 304, 90, 30];
+    let r = command(&mut brain, &mut c, click("p2", "double 640 315"));
+    assert_eq!(r[0]["observed"]["via"], json!("pid-events"));
+    let posted = h.posted.borrow().len();
+    // Moved from under the point.
+    h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
+    let r = command(&mut brain, &mut c, click("p3", "click 640 315"));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    // Another control stands there now.
+    h.tree.borrow_mut()[0].rect = [600, 300, 80, 30];
+    h.tree.borrow_mut()[0].title = Some("Delete".into());
+    let r = command(&mut brain, &mut c, click("p4", "click 640 315"));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    // A smaller one came up over it.
+    h.tree.borrow_mut()[0].title = Some("Search".into());
+    h.tree.borrow_mut().push(button("Close", [630, 305, 20, 20], true));
+    let r = command(&mut brain, &mut c, click("p5", "click 640 315"));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    h.tree.borrow_mut().pop();
+    assert_eq!(h.posted.borrow().len(), posted);
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
@@ -749,7 +775,10 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
         .clone();
     assert_eq!(results[0]["ok"], json!(true));
     for r in &results[1..] {
-        assert_eq!(r["error"], json!("bad_command: interrupted by the user"));
+        assert_eq!(
+            r["error"],
+            json!("bad_command: interrupted by the user (a mouse button)")
+        );
     }
     let keys: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     assert_eq!(
@@ -1075,7 +1104,10 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
         json!({"scope": "user-input", "cmd_ids": ["c2", "c3"], "released": ["shift"]})
     );
     let refused = brain.expect("computer.command.results")["results"].clone();
-    assert_eq!(refused[1]["error"], json!("bad_command: interrupted by the user"));
+    assert_eq!(
+        refused[1]["error"],
+        json!("bad_command: interrupted by the user (a mouse button)")
+    );
 
     // The brain ends the task: nothing is sent back, and Shift comes up.
     // (Its next commands carry new ids, as every command does.)

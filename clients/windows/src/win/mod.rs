@@ -36,6 +36,7 @@ pub mod ui;
 pub mod update;
 pub mod window;
 
+use windolive_client_core::aside::{Aside, Near};
 use windolive_client_core::backend::Backends;
 use windolive_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -120,7 +121,19 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
     launch::warm();
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
-        ax: paged(Box::new(ax::WinAx::new(background)?)),
+        // On a thread of its own: a program that hangs never holds the
+        // session (0.9.18).
+        ax: Box::new(Aside::new(
+            move || {
+                init()?;
+                Ok(paged(Box::new(ax::WinAx::new(background)?)))
+            },
+            Near {
+                front: ax::front,
+                open_windows: ax::open_windows,
+                app: ax::app,
+            },
+        )?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

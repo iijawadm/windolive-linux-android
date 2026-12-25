@@ -49,6 +49,11 @@ def wrong(folded: list[str], names: list[str]) -> bool:
     return bool(_SENDS.search(text)) and not _ASK_VOICE.search(text) and all(_VOICE.search(n) for n in names)
 
 
+def only_a_press(folded: list[str]) -> bool:
+    """Is pressing something all that was asked ("اضغط على موافق")?"""
+    return bool(folded) and folded[0] in PRESS
+
+
 def right(folded: list[str], elements: dict[int, list[str]]) -> int | None:
     """The one button in `elements` that has the name asked for."""
     for words, same in _SAME:

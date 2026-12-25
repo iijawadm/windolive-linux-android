@@ -41,6 +41,40 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// Something asked of a window's controls.
+#[derive(Debug, Clone)]
+pub enum AxAsk {
+    Tree {
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    },
+    Act {
+        target: TargetBinding,
+        element: Box<AxElement>,
+        action: AxAction,
+    },
+}
+
+#[derive(Debug)]
+pub enum AxSaid {
+    Tree(Result<Vec<AxNode>, String>),
+    Act(Result<&'static str, String>),
+}
+
+/// Answered at once, or later under this number (`Accessibility::said`).
+#[derive(Debug)]
+pub enum Asked {
+    Now(AxSaid),
+    Later(u64),
+}
+
+/// The line was dropped before any part of it ran, because a program that
+/// does not answer held things up. Nothing was done.
+pub const APP_BUSY: &str = "app_busy: not started";
+/// The program was asked to do it and has not answered: it may still do it.
+pub const APP_SLOW: &str = "app_slow: sent, no answer yet";
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -49,6 +83,35 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// `tree` or `act`.
+    fn run(&mut self, what: AxAsk) -> AxSaid {
+        match what {
+            AxAsk::Tree { target, region, frame } => AxSaid::Tree(self.tree(target, region, frame)),
+            AxAsk::Act {
+                target,
+                element,
+                action,
+            } => AxSaid::Act(self.act(target, &element, &action)),
+        }
+    }
+    /// Ask without waiting for a program that may never answer (`aside`).
+    /// A backend that does not know how answers at once.
+    fn ask(&mut self, what: AxAsk) -> Asked {
+        Asked::Now(self.run(what))
+    }
+    /// An answer that came since, to a question still open.
+    fn said(&mut self) -> Option<(u64, AxSaid)> {
+        None
+    }
+    /// Nobody waits for this answer any more. True when it had begun, so it
+    /// may still happen; false when it never will.
+    fn give_up(&mut self, _id: u64) -> bool {
+        true
+    }
+    /// The program's name, for the log on this PC only.
+    fn app(&mut self, _target: TargetBinding) -> Option<String> {
+        None
+    }
     /// The app in front (full screen, where nothing is bound): its buttons
     /// and fields are read so the brain finds them by name instead of from
     /// the picture. None: not known, or Windolive itself is in front.

@@ -177,6 +177,7 @@ impl Input for FakeInput {
         self.recording.borrow().map(|on| Device {
             recording: Some(on),
             writing: None,
+            found: None,
         })
     }
     fn post(

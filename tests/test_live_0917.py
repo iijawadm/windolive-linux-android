@@ -86,7 +86,9 @@ def test_a_hosted_check_that_saw_the_screen_is_still_believed(monkeypatch):
         await pc.ask("جهز لي خانة الحجز في الموقع", wait=20)
         assert pc.s.unseen == set()
 
-    play(monkeypatch, script, planner='wait 100\ndone "ok"\n')  # the scripted decider judges the screen
+    # Since 0.9.19 a run without one step on the PC is never "done", whoever
+    # judged the screen (test_live_0918.py), so this one takes a step.
+    play(monkeypatch, script, planner='open "Excel"\nwait 100\ndone "ok"\n')  # the scripted decider judges the screen
 
 
 def test_the_record_shows_a_result_only_by_a_checked_last_step():

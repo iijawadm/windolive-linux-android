@@ -114,6 +114,40 @@ def test_the_answer_whatsapp_goes_on_with_the_whole_request(monkeypatch, answer)
     assert "فندق أصيلة" in prompt(built, 0) and "one paragraph without any line break" in prompt(built, 0)
 
 
+def test_the_voice_models_link_for_the_answer_does_not_replace_the_message(monkeypatch):
+    """The voice passes on "واتساب" as the fixed command "open WhatsApp"."""
+
+    async def script(pc):
+        await pc.ask(DINNER.format("رسالة"))
+        assert pc.s.open_question.waits == "channel"
+        await pc.s.ask("واتساب", linked=("whatsapp", True), heard=True)
+        await pc.s.job
+        assert pc.s.open_question is None
+
+    built = play(monkeypatch, script, planner=['open "WhatsApp"\n', DONE], decider="local")
+    assert "فندق أصيلة" in prompt(built, 0)
+
+
+def test_an_opened_message_is_told_once_when_its_job_goes_on(monkeypatch):
+    async def script(pc):
+        await pc.ask(DINNER.format("ايميل"), wait=20)
+        said = len(pc.said)
+        b = built[-1]
+        assert b.job.mail is not None and b.job.look == ""
+        assert await pc.s.letter_opened(b, True) == "" and len(pc.said) == said
+
+    from windolive.server.session import Session
+
+    built, real = [], Session.brain
+
+    def brain(self, *a, **k):
+        built.append(real(self, *a, **k))
+        return built[-1]
+
+    monkeypatch.setattr(Session, "brain", brain)
+    play(monkeypatch, script, planner=[GOOD, DONE], decider="local")
+
+
 def test_no_answer_and_another_request(monkeypatch):
     async def script(pc):
         await pc.ask("اكتب رسالة لمحمد")

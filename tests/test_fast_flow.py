@@ -14,6 +14,7 @@ import pytest
 from brain_host import as_brain_host
 from test_instant import NoNetwork, ack, client, send, until
 
+from windolive.server.session import HEADER
 from windolive.fast import teach
 
 PROFILES = "choose_profile: Google Chrome: Work | mustafa | Kids"
@@ -28,9 +29,12 @@ class PC:
         self.lines, self.said, self.problems, self.confirms = [], [], [], []
         self.approve = True
         self.observed = {}  # line -> what the client saw after it ran (observed)
+        self.found = {}  # `window latest_file` line -> (name, its time)
         self.recording = None  # the client's screen recording; None: a client that does not tell
         self.writing = None  # a writing program is in front; None: a client that does not tell
         self.screen, self.frame, self.table, self.asked_ax = None, None, 0, []  # the app in front's controls
+        self.open = None  # the open windows, as the client names them; None: a client that does not
+        self.slow, self.waits = False, []  # the app in front does not answer; how long each question may take
 
     def later(self):
         """A minute passes for the door: the same command is a new wish."""
@@ -55,11 +59,20 @@ class PC:
                         if self.recording is not None and error is None and c["line"].startswith("window record_"):
                             self.recording = c["line"] == "window record_start"
                         device = {"recording": self.recording, "writing": self.writing}
-                        device = {k: v for k, v in device.items() if v is not None} or None
+                        device = {k: v for k, v in device.items() if v is not None}
+                        if error is None and c["line"] in self.found:
+                            name, at = self.found[c["line"]]
+                            device["found"] = {"name": name, "at": at}
+                        device = device or None
                         await ack(self.ws, c, ok=error is None, error=error, observed=seen, device=device)
                 elif kind == "ax.query":
                     self.asked_ax.append(d.get("show"))
-                    if self.screen is not None:
+                    self.waits.append(d["wait_ms"])
+                    if self.open is not None:
+                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], open=self.open)
+                    elif self.slow:
+                        await send(self.ws, "ax.result", query_id=d["query_id"], elements=[], unread=True)
+                    elif self.screen is not None:
                         self.table += 1
                         els = [dict(e, n=i) for i, e in enumerate(self.screen, 1)]
                         reply = dict(table=f"t{self.table}", frame=self.frame, elements=els)
@@ -69,6 +82,9 @@ class PC:
                 elif kind == "confirm.request":
                     self.confirms.append(d)
                     await send(self.ws, "confirm.reply", confirm_id=d["confirm_id"], approved=self.approve)
+                    # The client goes on sending the screen, now without the question.
+                    ring = self.s.ring
+                    await self.ws.send(HEADER.pack(1, 0.5, ring.seq + 1) + ring.newest().jpeg)
                 elif kind == "say":
                     self.said.append(d["text"])
                 elif kind == "error":

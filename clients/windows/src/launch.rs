@@ -35,6 +35,11 @@ pub enum KnownFolder {
     Pictures,
     Music,
     Videos,
+    /// Where Windows keeps its own screenshots: inside Pictures, or wherever
+    /// the user moved it.
+    Screenshots,
+    /// The user's OneDrive, when an account is set up on this PC.
+    OneDrive,
 }
 
 /// Built-in apps reachable by name even without a shortcut (Windows 11's
@@ -287,7 +292,7 @@ fn link(target: &str) -> Option<Result<Launch, String>> {
 
 /// The user's folders: how they are asked for, and what File Explorer calls
 /// them in English and Arabic Windows.
-const FOLDERS: [(KnownFolder, &[&str]); 6] = [
+const FOLDERS: [(KnownFolder, &[&str]); 8] = [
     (
         KnownFolder::Downloads,
         &["downloads", "download", "التنزيلات", "التحميلات"],
@@ -297,6 +302,8 @@ const FOLDERS: [(KnownFolder, &[&str]); 6] = [
     (KnownFolder::Pictures, &["pictures", "photos folder", "مجلد الصور"]),
     (KnownFolder::Music, &["music", "الموسيقي"]),
     (KnownFolder::Videos, &["videos", "الفيديوهات", "مقاطع الفيديو"]),
+    (KnownFolder::Screenshots, &["screenshots", "لقطات الشاشه"]),
+    (KnownFolder::OneDrive, &["onedrive", "one drive", "ون درايف"]),
 ];
 
 /// `Downloads search CV`: the folder (None: all the user's files) and the
@@ -329,6 +336,62 @@ impl From<KnownFolder> for Place {
             inside: Vec::new(),
         }
     }
+}
+
+/// `Downloads/pdf`, `Files/image`: which latest file is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    /// None: in all of the user's folders.
+    pub at: Option<Place>,
+    pub kind: &'static str,
+}
+
+/// The kinds of file a person asks the latest of, by their endings. `file`
+/// is any.
+const LATEST_KINDS: [(&str, &[&str]); 8] = [
+    ("file", &[]),
+    (
+        "image",
+        &["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff"],
+    ),
+    ("video", &["mp4", "mov", "mkv", "avi", "webm", "wmv", "m4v"]),
+    ("audio", &["mp3", "wav", "m4a", "flac", "ogg", "wma", "aac"]),
+    (
+        "document",
+        &[
+            "doc", "docx", "odt", "rtf", "txt", "md", "pdf", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub",
+        ],
+    ),
+    ("pdf", &["pdf"]),
+    ("word", &["doc", "docx"]),
+    ("excel", &["xls", "xlsx", "csv"]),
+];
+
+pub fn latest(target: &str) -> Result<Latest, String> {
+    let (at, kind) = target.rsplit_once('/').unwrap_or(("Files", target));
+    let kind = normalize(kind);
+    let (kind, at) = match kind.as_str() {
+        // The one kind that a place tells, not an ending.
+        "screenshot" if normalize(at) == "files" => ("image", "Screenshots"),
+        "screenshot" => ("image", at),
+        k => (k, at),
+    };
+    let kind = LATEST_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .ok_or("files_place: the latest what? file, image, screenshot, video, audio, document, pdf, word or excel")?
+        .0;
+    let at = (normalize(at) != "files").then(|| place(at)).transpose()?;
+    Ok(Latest { at, kind })
+}
+
+/// Is a file named `name` of this kind? One that is still being downloaded,
+/// and what a program keeps beside an open document, is of none.
+pub fn of_kind(kind: &str, name: &str) -> bool {
+    let ending = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_lowercase());
+    let unfinished = ["crdownload", "part", "partial", "tmp", "download", "opdownload"].contains(&ending.as_str());
+    let kinds = LATEST_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, e)| *e);
+    !unfinished && !name.starts_with("~$") && kinds.is_some_and(|k| k.is_empty() || k.contains(&ending.as_str()))
 }
 
 /// The folder `target` names. The words may be apart by a space as well
@@ -405,7 +468,7 @@ pub fn new_folder(target: &str) -> Option<Result<(Place, &str), String>> {
 }
 
 /// Does Windows take a file or folder with this name?
-fn takes_name(name: &str) -> bool {
+pub fn takes_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
         || (stem.len() == 4
@@ -420,6 +483,29 @@ fn takes_name(name: &str) -> bool {
             .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c) || ('\u{202a}'..='\u{202e}').contains(&c)))
 }
 
+/// What the file `old` is called once it is renamed to what was said: its
+/// ending stays, since it says which program opens it.
+pub fn new_name(old: &str, said: &str, folder: bool) -> Result<String, String> {
+    let said = said.trim();
+    let ending = old
+        .rsplit_once('.')
+        .map(|(stem, e)| if stem.is_empty() || folder { "" } else { e })
+        .unwrap_or("");
+    let has_it = said
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| e.eq_ignore_ascii_case(ending));
+    let name = if ending.is_empty() || has_it {
+        said.to_string()
+    } else {
+        format!("{said}.{ending}")
+    };
+    if takes_name(said) && takes_name(&name) {
+        Ok(name)
+    } else {
+        Err(format!("folder_name: Windows takes nothing named {said:?}"))
+    }
+}
+
 /// `Desktop/Report` of `window save_as`: where, and the file's name.
 pub fn save_name(target: &str) -> Result<(Place, &str), String> {
     let (at, name) = target.rsplit_once('/').ok_or("bad_command: a folder and a name")?;
@@ -429,6 +515,32 @@ pub fn save_name(target: &str) -> Result<(Place, &str), String> {
         Ok((at, name))
     } else {
         Err(format!("folder_name: Windows takes no file named {name:?}"))
+    }
+}
+
+/// The ending a Save as window gives a file, from the kind that is chosen in
+/// it: "Text Documents (*.txt)" is `txt`. None when it does not say one.
+pub fn ending_of(kind: &str) -> Option<String> {
+    let (_, after) = kind.rsplit_once("*.")?;
+    // Several, as in "(*.jpg;*.jpeg)": the first is the one it writes.
+    let first = kind.split_once("*.").map_or(after, |(_, rest)| rest);
+    let ending: String = first.chars().take_while(char::is_ascii_alphanumeric).collect();
+    (!ending.is_empty() && !first[ending.len()..].starts_with('*')).then(|| ending.to_ascii_lowercase())
+}
+
+/// The file's whole name in a Save as window: with its ending, so that a
+/// folder of the same name is never what is meant (Windows opened the folder
+/// and saved nothing, 0.9.18). An ending that was said stays.
+pub fn with_ending(name: &str, ending: Option<&str>) -> String {
+    let said = name.rsplit_once('.').is_some_and(|(stem, e)| {
+        !stem.is_empty()
+            && (2..=5).contains(&e.len())
+            && e.chars().all(|c| c.is_ascii_alphanumeric())
+            && e.chars().any(|c| c.is_ascii_alphabetic())
+    });
+    match ending {
+        Some(e) if !said => format!("{name}.{e}"),
+        _ => name.to_string(),
     }
 }
 
@@ -511,6 +623,31 @@ pub fn undoes(events: &[PlannedEvent], held: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Is `events` the shortcut that opens File Explorer (Win+E), and nothing
+/// else? What it opens is looked for afterwards.
+pub fn opens_explorer(events: &[PlannedEvent], held: &[String]) -> bool {
+    held.is_empty() && matches!(pressed(events)[..], ["cmd" | "win", "e"])
+}
+
+/// Is it the shortcut with which Windows saves a picture of the screen
+/// (Win+PrintScreen)? The file is looked for afterwards.
+pub fn saves_screen(events: &[PlannedEvent], held: &[String]) -> bool {
+    held.is_empty() && matches!(pressed(events)[..], ["cmd" | "win", "printscreen"])
+}
+
+/// The keys `events` presses, in order; none when it is more than keys.
+fn pressed(events: &[PlannedEvent]) -> Vec<&str> {
+    let mut down: Vec<&str> = Vec::new();
+    for e in events {
+        match e {
+            PlannedEvent::KeyDown { key } => down.push(key),
+            PlannedEvent::KeyUp { .. } => {}
+            _ => return Vec::new(),
+        }
+    }
+    down
 }
 
 /// File Explorer's own link for a search in `path`. Everything but letters
@@ -609,6 +746,115 @@ pub fn direct(target: &str) -> Option<Result<Launch, String>> {
     None
 }
 
+/// The name as the lists here spell it ("vscode" is Visual Studio Code).
+fn wanted(target: &str) -> String {
+    let want = normalize(target);
+    ALIASES
+        .iter()
+        .find(|(a, _)| *a == want)
+        .map_or(want.clone(), |(_, full)| full.to_string())
+}
+
+/// Where Windows lists an installed app: `shell:AppsFolder\<id>`.
+pub const APPS_FOLDER: &str = r"shell:AppsFolder\";
+
+/// One way to start an app that is on the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// By its shortcut or its entry in the list of installed apps.
+    Listed(String),
+    /// As the Store itself starts it, by the app's id.
+    Store(String),
+    /// By its own link.
+    Link(String),
+}
+
+/// Every way to start `target`, in the order they are tried after Windows
+/// refused one: what the list of installed apps has under exactly that
+/// app's name, then the Store's way, then its link. `installed`: (name, what
+/// to start). Never another app and never a website. The app's name in the
+/// list comes with it, or None when the list does not have it.
+pub fn ways(
+    target: &str,
+    installed: &[(String, String)],
+    answers: &dyn Fn(&str) -> bool,
+) -> (Option<String>, Vec<Way>) {
+    let want = wanted(target.trim());
+    let names: Vec<String> = installed.iter().map(|(n, _)| n.clone()).collect();
+    let name = match pick(&want, &names) {
+        Pick::One(i) if !risky(&names[i]) => Some(names[i].clone()),
+        _ => None,
+    };
+    let entries: Vec<&String> = installed
+        .iter()
+        .filter(|(n, _)| name.as_ref().is_some_and(|name| normalize(n) == normalize(name)))
+        .map(|(_, start)| start)
+        .collect();
+    let mut out: Vec<Way> = entries.iter().map(|s| Way::Listed(s.to_string())).collect();
+    // Only a packaged app has an id with "!" in it.
+    out.extend(
+        entries
+            .iter()
+            .filter_map(|s| s.strip_prefix(APPS_FOLDER))
+            .filter(|id| id.contains('!'))
+            .map(|id| Way::Store(id.into())),
+    );
+    let scheme = STORE_APPS
+        .iter()
+        .find(|(names, _, _)| names.contains(&want.as_str()))
+        .and_then(|(_, scheme, _)| *scheme);
+    if let Some(s) = scheme.filter(|s| answers(s.trim_end_matches(':'))) {
+        out.push(Way::Link(s.into()));
+    }
+    (name, out)
+}
+
+/// Is another way worth trying after this refusal? Not after "access denied"
+/// (code 5): that is also what Windows says when the person answered No to
+/// its own question.
+pub fn try_another(error: &str) -> bool {
+    error.starts_with("open:") && !error.contains("(code 5)")
+}
+
+/// Go through `ways` until one works, and log each with what Windows said.
+/// `first`: the way that was refused already, and its error.
+pub fn open_another(
+    name: Option<&str>,
+    ways: &[Way],
+    first: (&Way, String),
+    open: &mut dyn FnMut(&Way) -> Result<&'static str, String>,
+    log: &mut dyn FnMut(String),
+) -> Result<&'static str, String> {
+    let kind = |w: &Way| match w {
+        Way::Listed(_) => "the list of apps",
+        Way::Store(_) => "the Store's way",
+        Way::Link(_) => "its link",
+    };
+    let (tried, error) = first;
+    log(format!("open: {}: {error}", kind(tried)));
+    for way in ways.iter().filter(|w| *w != tried) {
+        match open(way) {
+            Ok(via) => {
+                log(format!("open: {}: opened", kind(way)));
+                return Ok(via);
+            }
+            Err(e) => {
+                log(format!("open: {}: {e}", kind(way)));
+                if !try_another(&e) {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    match name {
+        Some(name) => {
+            let why = error.trim_start_matches("open: ");
+            Err(format!("app_refused: {name:?} is on this computer, but {why}"))
+        }
+        None => Err(error),
+    }
+}
+
 /// `resolve`, also knowing which link schemes Windows has an app for
 /// (`registered("whatsapp")`): a Store app opens through its own scheme, an
 /// app that is not installed through its website (STORE_APPS, WEB_ONLY).
@@ -622,11 +868,7 @@ pub fn resolve_with(
         return found;
     }
     let target = target.trim();
-    let want = normalize(target);
-    let want = ALIASES
-        .iter()
-        .find(|(a, _)| *a == want)
-        .map_or(want.clone(), |(_, full)| full.to_string());
+    let want = wanted(target);
     let refuse = || {
         Err(format!(
             "denied: Windolive does not open {target} (shells and script hosts)"
@@ -852,6 +1094,40 @@ pub fn browser_page(target: &str) -> Option<Result<(&str, String), String>> {
     })
 }
 
+/// The web page `target` opens, and the browser it names ("browser": the one
+/// that opens links). None for anything that is not a page.
+pub fn web_page(target: &str) -> Option<(String, String)> {
+    if let Some(page) = browser_page(target) {
+        return page.ok().map(|(head, url)| (head.to_string(), url));
+    }
+    match direct(target) {
+        Some(Ok(Launch::Link(url))) if url.starts_with("https://") || url.starts_with("http://") => {
+            Some(("browser".into(), url))
+        }
+        _ => None,
+    }
+}
+
+/// What browsers call a page with nothing on it yet, in the title of its
+/// window ("New Tab - Google Chrome", "New tab - Personal - Microsoft Edge").
+const BLANK_PAGES: [&str; 6] = [
+    "new tab",
+    "علامة تبويب جديدة",
+    "تبويب جديد",
+    "صفحة تبويب جديدة",
+    "untitled",
+    "about:blank",
+];
+
+/// Is this window's page new and empty? By the page's name alone, which
+/// comes first: a page that says more than that has something on it.
+pub fn blank_page(title: &str) -> bool {
+    let page = title.split(" - ").next().unwrap_or(title).trim().to_lowercase();
+    // Edge counts its other tabs there: "New tab and 2 more pages".
+    let page = page.split(" and ").next().unwrap_or("").trim();
+    title.contains(" - ") && BLANK_PAGES.contains(&page)
+}
+
 /// The web search for `words`. Every byte but plain letters and digits is
 /// encoded, so nothing in it can end the link or start another argument.
 pub fn web_search_link(words: &str) -> String {
@@ -996,8 +1272,14 @@ pub enum WindowAction {
     /// The selected files, to one of the user's folders.
     MoveFiles,
     CopyFiles,
+    RenameFile,
+    RenameBack,
     /// One file or folder, by its name, to the Recycle Bin.
     DeleteFiles,
+    /// The newest file of a kind, by its own time: only its name is told.
+    LatestFile,
+    /// One file, shown selected in its folder and not opened.
+    SelectFile,
     /// Where the last files that were moved or copied are now.
     ShowMoved,
     EmptyBin,
@@ -1045,8 +1327,12 @@ impl WindowAction {
             "mute" => WindowAction::Mute,
             "unmute" => WindowAction::Unmute,
             "move_files" => WindowAction::MoveFiles,
+            "rename_file" => WindowAction::RenameFile,
+            "rename_back" => WindowAction::RenameBack,
             "copy_files" => WindowAction::CopyFiles,
             "delete_files" => WindowAction::DeleteFiles,
+            "latest_file" => WindowAction::LatestFile,
+            "select_file" => WindowAction::SelectFile,
             "empty_bin" => WindowAction::EmptyBin,
             "record_start" => WindowAction::RecordStart,
             "record_stop" => WindowAction::RecordStop,
@@ -1116,6 +1402,10 @@ pub fn window_app(w: &OpenWindow) -> String {
     known.into()
 }
 
+/// The name `window close` and its like take for the folder window in front
+/// (src/windolive/commands.py writes it).
+pub const FOLDER_IN_FRONT: &str = "folder in front";
+
 /// The window `name` means; "" is the one in front. A known folder's name
 /// is only ever that folder's window, so `window close "Downloads"` cannot
 /// reach anything else.
@@ -1140,6 +1430,14 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
             .position(|w| !w.minimized)
             .ok_or_else(|| "window_not_found: no window is open".to_string());
     }
+    if name.trim() == FOLDER_IN_FRONT {
+        // "Close the folder": the window in front, and only when it is one.
+        return windows
+            .iter()
+            .position(|w| !w.minimized)
+            .filter(|i| windows[*i].folder)
+            .ok_or_else(|| "window_not_found: the window in front is not a folder".to_string());
+    }
     let want = normalize(name);
     let want = ALIASES
         .iter()
@@ -1148,7 +1446,11 @@ pub fn find_window(name: &str, action: WindowAction, windows: &[OpenWindow]) -> 
     let host = INSIDE.iter().find(|(n, ..)| same(&want, n)).map(|(_, h, _)| *h);
     let all =
         |f: &dyn Fn(&OpenWindow) -> bool| -> Vec<usize> { (0..windows.len()).filter(|i| f(&windows[*i])).collect() };
-    let mut hits = if is_any_browser(name) {
+    let listed = all(&|w| crate::names::as_listed(name, &w.title));
+    let mut hits = if !listed.is_empty() {
+        // One of the titles this app named itself, picked by the person.
+        listed
+    } else if is_any_browser(name) {
         // "the browser", whichever it is.
         all(&|w| BROWSER_EXES.contains(&w.exe.to_lowercase().trim_end_matches(".exe")))
     } else if let Some(f) = folder(&want) {
@@ -1369,6 +1671,61 @@ mod tests {
         }
     }
 
+    fn on_pc(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn an_app_windows_refused_is_tried_the_other_ways_and_never_replaced() {
+        let store = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
+        let list = on_pc(&[("WhatsApp", store), ("WhatsApp Helper", "x.lnk"), ("Edge", "edge.lnk")]);
+        let link = Way::Link("whatsapp:".into());
+        let (name, all) = ways("WhatsApp", &list, &|_| true);
+        let id = Way::Store("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into());
+        assert_eq!(name.as_deref(), Some("WhatsApp"));
+        assert_eq!(all, [Way::Listed(store.into()), id.clone(), link.clone()]);
+        // A leftover link nothing answers is not used; nor is a website.
+        assert_eq!(ways("whatsapp", &list, &|_| false).1.len(), 2);
+        assert_eq!(ways("whatsapp", &[], &|_| false), (None, vec![]));
+
+        let refused = "open: Windows could not open it (code 31)".to_string();
+        let mut tried = Vec::new();
+        let mut log = Vec::new();
+        let r = open_another(
+            name.as_deref(),
+            &all,
+            (&link, refused.clone()),
+            &mut |w| {
+                tried.push(w.clone());
+                if *w == id { Ok("open-app") } else { Err(refused.clone()) }
+            },
+            &mut |l| log.push(l),
+        );
+        assert_eq!(r, Ok("open-app"));
+        assert_eq!(tried, all[..2], "the refused way is not tried a second time");
+        assert!(log[0].contains("its link: open: Windows could not open it (code 31)"));
+        assert_eq!(log.len(), 3);
+
+        let none = open_another(
+            name.as_deref(),
+            &all,
+            (&link, refused.clone()),
+            &mut |_| Err(refused.clone()),
+            &mut |_| {},
+        );
+        assert_eq!(
+            none.unwrap_err(),
+            "app_refused: \"WhatsApp\" is on this computer, but Windows could not open it (code 31)"
+        );
+    }
+
+    #[test]
+    fn no_to_windows_own_question_is_not_asked_again() {
+        assert!(!try_another("open: Windows could not open it (code 5)"));
+        assert!(try_another("open: Windows could not open it (code 31)"));
+        assert!(!try_another("app_busy: not started"));
+    }
+
     #[test]
     fn store_apps_open_through_their_scheme_or_their_website() {
         let none = |_: &str| false;
@@ -1582,6 +1939,136 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_file_is_asked_for_by_place_and_kind() {
+        let at = |t: &str| latest(t).unwrap();
+        assert_eq!(
+            at("Files/image"),
+            Latest {
+                at: None,
+                kind: "image"
+            }
+        );
+        assert_eq!(at("Files/screenshot").at, Some(KnownFolder::Screenshots.into()));
+        assert_eq!(at("Downloads/PDF").at, Some(KnownFolder::Downloads.into()));
+        assert_eq!(at("Desktop/Trip/image").at.unwrap().inside, ["Trip"]);
+        assert!(latest("Downloads/thing").is_err());
+        assert!(latest("Desktop/../file").is_err());
+        assert!(of_kind("image", "Screenshot (12).PNG"));
+        assert!(of_kind("file", "setup.exe"));
+        assert!(!of_kind("image", "a.mp4"));
+        for unfinished in ["a.crdownload", "b.part", "~$report.docx"] {
+            assert!(!of_kind("file", unfinished), "{unfinished}");
+        }
+    }
+
+    #[test]
+    fn win_printscreen_is_known_as_the_one_that_saves_a_file() {
+        let press = |keys: &[&str]| -> Vec<PlannedEvent> {
+            keys.iter()
+                .map(|k| PlannedEvent::KeyDown { key: k.to_string() })
+                .collect()
+        };
+        assert!(saves_screen(&press(&["cmd", "printscreen"]), &[]));
+        assert!(!saves_screen(&press(&["printscreen"]), &[]));
+        assert!(!saves_screen(&press(&["cmd", "e"]), &[]));
+        assert!(!saves_screen(&press(&["cmd", "printscreen"]), &["shift".into()]));
+    }
+
+    #[test]
+    fn a_saved_file_gets_the_ending_of_its_kind() {
+        assert_eq!(ending_of("Text Documents (*.txt)").as_deref(), Some("txt"));
+        assert_eq!(ending_of("مستند Word ‏(*.docx)").as_deref(), Some("docx"));
+        assert_eq!(ending_of("JPEG (*.jpg;*.jpeg;*.jpe)").as_deref(), Some("jpg"));
+        for none in ["All files (*.*)", "Word Document", "", "UTF-8"] {
+            assert_eq!(ending_of(none), None, "{none}");
+        }
+        assert_eq!(with_ending("تجربة", Some("txt")), "تجربة.txt");
+        assert_eq!(with_ending("v1.2", Some("txt")), "v1.2.txt");
+        assert_eq!(with_ending("a.PDF", Some("docx")), "a.PDF");
+        assert_eq!(with_ending("تجربة", None), "تجربة");
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_ending() {
+        let to = |old: &str, said: &str| new_name(old, said, false);
+        assert_eq!(to("Report.docx", "Final report"), Ok("Final report.docx".into()));
+        assert_eq!(to("Report.docx", "Final.DOCX"), Ok("Final.DOCX".into()));
+        assert_eq!(to("Report.docx", "v1.2"), Ok("v1.2.docx".into()));
+        assert_eq!(to("notes", "Notes 2"), Ok("Notes 2".into()));
+        assert_eq!(
+            new_name("Trip 1.2", "رحلة", true),
+            Ok("رحلة".into()),
+            "a folder has none"
+        );
+        for bad in ["", "a/b", "a:b", "CON", "x?"] {
+            assert!(to("Report.docx", bad).unwrap_err().starts_with("folder_name"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_new_page_is_told_by_its_name_alone() {
+        for t in [
+            "New Tab - Google Chrome",
+            "علامة تبويب جديدة - Google Chrome",
+            "New tab - Personal - Microsoft\u{200b} Edge",
+            "New tab and 2 more pages - Personal - Microsoft\u{200b} Edge",
+        ] {
+            assert!(blank_page(t), "{t}");
+        }
+        for t in [
+            "New tab design - Search - Google Chrome",
+            "Riyadh weather - Google Chrome",
+            "New Tab",
+            "New Incognito tab - Google Chrome",
+        ] {
+            assert!(!blank_page(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_page_names_its_browser() {
+        let (head, url) = web_page("Chrome search a b").unwrap();
+        assert_eq!((head.as_str(), url.ends_with("?q=a+b")), ("Chrome", true));
+        assert_eq!(web_page("https://example.com/x").unwrap().0, "browser");
+        for not in ["Chrome", "Word", "ms-settings:", "Downloads"] {
+            assert!(web_page(not).is_none(), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_picked_from_the_question_is_that_window() {
+        let long = "Weather in Riyadh this week and the days after it - Search | News - Google Chrome";
+        // As the list of open windows shows it to the planner (48 characters).
+        let cut: String = long.chars().take(48).collect();
+        let open = [
+            win("chrome.exe", long),
+            win("chrome.exe", "Weather in Jeddah - Search - Google Chrome"),
+        ];
+        let asked = find_window("Chrome", WindowAction::Close, &open).unwrap_err();
+        let first = asked
+            .strip_prefix("choose_window: ")
+            .unwrap()
+            .split(" | ")
+            .next()
+            .unwrap();
+        assert!(first.len() > 60, "the whole name is asked about: {first}");
+        assert_eq!(find_window(first, WindowAction::Close, &open), Ok(0));
+        assert_eq!(find_window(&cut, WindowAction::Close, &open), Ok(0));
+        // Two that start the same are still a question, never a guess.
+        let twins = [
+            win("chrome.exe", &format!("{long} 1")),
+            win("chrome.exe", &format!("{long} 2")),
+        ];
+        assert!(
+            find_window(&cut, WindowAction::Close, &twins)
+                .unwrap_err()
+                .starts_with("choose_window")
+        );
+        // A few words of a page's title are no title: its browser stays open.
+        assert!(find_window("Weather in Riyadh", WindowAction::Close, &open).is_err());
+    }
+
+    #[test]
     fn closing_a_program_never_closes_the_browser_showing_its_page() {
         let tab = [
             win("chrome.exe", "Chatty - Google Chrome"),
@@ -1670,6 +2157,31 @@ mod tests {
                     .starts_with("window_not_found"),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn the_folder_in_front_is_never_another_window() {
+        use WindowAction::*;
+        let chrome = || win("chrome.exe", "Trip - Google Chrome");
+        let trip = || win("explorer.exe", "Trip - File Explorer");
+        let away = |mut w: OpenWindow| {
+            w.minimized = true;
+            w
+        };
+        for action in [Close, Minimize, Maximize] {
+            let find = |w: &[OpenWindow]| find_window(FOLDER_IN_FRONT, action, w);
+            assert_eq!(find(&[trip(), chrome()]), Ok(0));
+            assert_eq!(find(&[away(chrome()), trip(), trip()]), Ok(1));
+            // A folder behind another window, a minimized one, or none.
+            for w in [
+                vec![chrome(), trip()],
+                vec![away(trip()), chrome()],
+                vec![away(trip())],
+                vec![],
+            ] {
+                assert!(find(&w).unwrap_err().starts_with("window_not_found"));
+            }
         }
     }
 
@@ -1788,6 +2300,11 @@ mod tests {
         assert!(!undoes(&[down("control"), down("c")], &[]));
         assert!(!undoes(&[down("control"), up("control"), down("z")], &[]));
         assert!(!undoes(&[PlannedEvent::Unicode { text: "z".into() }], &[]));
+        let win_e = [down("cmd"), down("e"), up("e"), up("cmd")];
+        assert!(opens_explorer(&win_e, &[]));
+        assert!(!opens_explorer(&win_e, &["shift".into()]), "another shortcut");
+        assert!(!opens_explorer(&[down("cmd"), down("d"), up("d"), up("cmd")], &[]));
+        assert!(!opens_explorer(&[down("e"), up("e")], &[]));
     }
 
     #[test]

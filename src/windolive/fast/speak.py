@@ -7,7 +7,11 @@ and a client's refusal the reason a person needs.
 
 from __future__ import annotations
 
-from ..commands import LEVEL_ACTIONS, Command, parse_line
+import re
+from datetime import datetime
+
+from ..clock import spoken_time
+from ..commands import FOLDER_IN_FRONT, LEVEL_ACTIONS, Command, parse_line
 from ..safety.plain import clean
 from .files import browser_search
 from .mail import is_compose
@@ -23,6 +27,7 @@ _WINDOW = {
     "move_files": ("نقل الملف إلى", "move the file to"),
     "copy_files": ("نسخ الملف إلى", "copy the file to"),
     "save_as": ("حفظ الملف باسم", "save the file as"),
+    "select_file": ("تحديد", "select"),
     "sort_name": ("ترتيب بالاسم", "sort by name"),
     "sort_date": ("ترتيب بالتاريخ", "sort by date"),
     "sort_size": ("ترتيب بالحجم", "sort by size"),
@@ -37,6 +42,7 @@ _WHOLE = {
     "unmute": ("إرجاع الصوت", "turn the sound back on"),
     "volume": ("ضبط الصوت", "set the volume"),
     "brightness": ("ضبط السطوع", "set the brightness"),
+    "rename_back": ("إرجاع الاسم القديم", "give the file its old name back"),
     "undo_files": ("التراجع في الملفات", "undo the last file change"),
     "empty_bin": ("تفريغ سلة المحذوفات", "empty the Recycle Bin"),
     "hide_icons": ("إخفاء أيقونات سطح المكتب", "hide the desktop icons"),
@@ -77,6 +83,10 @@ _WHY = {
         "ويندوز ما قدر يفتحه، يمكن البرنامج يحتاج إصلاح أو تحديث",
         "Windows could not open it; the app may need a repair or an update",
     ),
+    "app_refused": (
+        "البرنامج موجود على جهازك، بس ويندوز ما قدر يفتحه. جربت كل الطرق وما فتحت شي ثاني بداله",
+        "the app is on this computer, but Windows could not open it; every way was tried and nothing else was opened",
+    ),
     "open_scheme_refused": ("ما أفتح هذا النوع من الروابط", "that kind of link is not supported"),
     "open_invalid_url": ("الرابط فيه غلط", "check the link or mail address"),
     "window_not_found": ("ما فيه نافذة مفتوحة بهذا الاسم", "no open window has that name"),
@@ -108,6 +118,15 @@ _WHY = {
         "ما قدرت أعرف أي ملف محدد. اضغط عليه مرة وحدة وقل لي من جديد",
         "I could not see which file is selected; click it once and tell me again",
     ),
+    "files_no_latest": ("ما فيه ملف من هذا النوع هناك", "there is no file of that kind there"),
+    "onedrive_off": (
+        "ون درايف مو مفعّل على جهازك، فما فتحت شي",
+        "OneDrive is not set up on this computer, so nothing was opened",
+    ),
+    "shot_none": (
+        "ضغطت اختصار اللقطة، بس ويندوز ما حفظ صورة جديدة، يعني ما انحفظت",
+        "I pressed the screenshot keys, but Windows saved no new picture",
+    ),
     "files_missing": (
         "ما لقيت شي بهذا الاسم هناك، وما لمست غيره",
         "nothing there has that name, and nothing else was touched",
@@ -120,6 +139,11 @@ _WHY = {
         "فيه أكثر من واحد بهذا الاسم. قل الاسم كامل مع نوعه",
         "several have that name; say the whole name with its ending",
     ),
+    "files_taken": (
+        "فيه شي بهذا الاسم هناك من قبل، وما استبدلته. قل اسم ثاني",
+        "something there has that name already, and I did not replace it; say another name",
+    ),
+    "files_named": ("اسمه كذا من قبل", "that is its name already"),
     "files_same": ("الملف موجود هناك من قبل", "it is in that folder already"),
     "files_failed": (
         "ويندوز ما كمّلها، يمكن الملف مفتوح أو كبير أو محمي",
@@ -154,6 +178,14 @@ _WHY = {
         "I do not know this program's Save as; bring the document to the front and tell me again",
     ),
     "save_exists": ("فيه ملف بنفس الاسم هناك، وما استبدلته", "a file with that name is there already; it was kept"),
+    "save_folder": (
+        "فيه مجلد بنفس الاسم هناك، فما حفظت شي. وش أسمي الملف؟",
+        "a folder there has that name, so nothing was saved. What shall I call the file?",
+    ),
+    "save_not": (
+        "المستند مفتوح عندك وما انحفظ، وسكّرت نافذة الحفظ",
+        "the document is still open and was not saved; I closed the Save window",
+    ),
     "save_unseen": ("البرنامج ما فتح نافذة الحفظ", "the program did not open its Save window"),
     "save_asks": (
         "الملف لسه ما ظهر هناك، شوف إذا البرنامج يسألك عن شي",
@@ -181,6 +213,14 @@ _WHY = {
         "the program that was opened has not shown its window yet, so nothing was typed",
     ),
     "off_target_app": ("هذه الجلسة تشتغل في برنامج واحد بس", "this session only acts in its target app"),
+    "app_busy": (
+        "البرنامج اللي قدامك بطيء وما رد، فما بدأت فيها",
+        "the program in front is slow and did not answer, so I did not start",
+    ),
+    "app_slow": (
+        "طلبتها من البرنامج اللي قدامك وما رد لسه. شوف إذا صارت قبل ما تعيدها",
+        "the program in front was asked and has not answered yet; look whether it happened before trying again",
+    ),
     "stale_target": ("الشاشة تغيّرت، جرّب مرة ثانية", "the screen changed; try again"),
     "mode_unavailable": ("هذا الوضع غير متوفر", "that mode is not available"),
     "guide_mode": (
@@ -216,7 +256,19 @@ def step(line: str | Command, ar: bool) -> str:
             words = clean(found[1])
             return f"البحث عن «{words}»" if ar else f"search for “{words}”"
         name = clean(text.partition(" profile ")[0].removeprefix("https://").removeprefix("www."))
-        if name.startswith(("Files/", "Desktop/", "Downloads/", "Documents/", "Pictures/", "Music/", "Videos/")):
+        if name.startswith(
+            (
+                "Files/",
+                "Desktop/",
+                "Downloads/",
+                "Documents/",
+                "Pictures/",
+                "Music/",
+                "Videos/",
+                "Screenshots/",
+                "OneDrive/",
+            )
+        ):
             name = name.rpartition("/")[2]
         return f"فتح «{name}»" if ar else f"open “{name}”"
     if verb == "window":
@@ -232,12 +284,24 @@ def step(line: str | Command, ar: bool) -> str:
             what = what.rpartition("/")[2]
             verb = ("نقل", "move") if action == "move_files" else ("نسخ", "copy")
             return f"{verb[0]} «{what}» إلى {place}" if ar else f"{verb[1]} “{what}” to {place}"
+        if action == "rename_file":
+            what, _, new = name.rpartition(" > ")
+            what = what.rpartition("/")[2]
+            if ar:
+                return f"تغيير اسم «{what}» إلى «{new}»" if what else f"تغيير اسم الملف المحدد إلى «{new}»"
+            return f"rename “{what}” to “{new}”" if what else f"rename the selected file to “{new}”"
+        if action == "latest_file":
+            from .named import latest_label
+
+            return f"البحث عن {latest_label(name, True)}" if ar else f"look for {latest_label(name, False)}"
         if action == "delete_files":
             what = clean(str(p.args["text"]).rpartition("/")[2])
             return f"حذف «{what}» (إلى سلة المحذوفات)" if ar else f"delete “{what}” (to the Recycle Bin)"
-        if action == "save_as":
+        if action in ("save_as", "select_file"):
             name = clean(str(p.args["text"]).rpartition("/")[2])
         what = _WINDOW.get(action, ("تغيير", "change"))[i]
+        if name == FOLDER_IN_FRONT:
+            return f"{what} المجلد" if ar else f"{what} the folder"
         if ar:
             return f"{what} «{name}»" if name else f"{what} النافذة"
         return f"{what} “{name}”" if name else f"{what} the window"
@@ -253,6 +317,22 @@ def step(line: str | Command, ar: bool) -> str:
     return "الضغط على الشاشة" if ar else "click on the screen"
 
 
+def latest_found(what: str, name: str, at: float, ar: bool) -> str:
+    """ "آخر لقطة: Screenshot (12)، اليوم 9:15 صباحاً": the file's own name
+    and time, never what a model read off the screen."""
+    from .named import latest_label
+
+    when = datetime.fromtimestamp(at)
+    time = spoken_time(when, ar)
+    if when.date() == datetime.now().date():
+        time = f"{'اليوم' if ar else 'today'} {time}"
+    file = clean(re.sub(r"\.\w{1,5}$", "", name.rpartition("/")[2]))
+    label = latest_label(what, ar)
+    return f"{label}: {file}، {time}." if ar else f"{label[0].upper()}{label[1:]}: {file}, {time}."
+
+
+# A request for which nothing ran, whatever the model says about it.
+NOTHING_DONE = ("ما سويت شي على الجهاز لهذا الطلب.", "Nothing was done on the PC for this.")
 # Said after a direct command whose result nothing could check.
 UNPROVEN = {
     "differs": (
@@ -292,10 +372,11 @@ def why(error: str, reason: str, ar: bool) -> str:
     return _REFUSED[i] if "not confirmed" in reason else _BLOCKED[i]
 
 
-def _steps(lines, ar: bool) -> list[str]:
+def steps(lines, ar: bool) -> list[str]:
+    """What these lines do, each kind once, at most four."""
     out = []
     for x in lines:
-        if str(x).startswith(("wait ", "done", "say ")):
+        if (x.raw if isinstance(x, Command) else str(x)).startswith(("wait ", "done", "say ")):
             continue
         try:
             out.append(step(x, ar))
@@ -308,7 +389,7 @@ def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
     """What a job that stopped half way had done, and what it had not: the
     person is never left to guess where it stopped. `rest_unknown`: the
     steps after the stop were never planned (a model's job)."""
-    before, after = _steps(done, ar), _steps(left, ar)
+    before, after = steps(done, ar), steps(left, ar)
     text = ""
     if before:
         text += f" اللي قبلها تم: {'، '.join(before)}." if ar else f" Done before that: {', '.join(before)}."
@@ -319,6 +400,22 @@ def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
     elif rest_unknown:
         text += " وقفت هنا، وباقي الطلب ما انسوى." if ar else " I stopped there: the rest of the request was not done."
     return text
+
+
+def paused(why: str, filled: list[str], empty: list[str], ar: bool) -> str:
+    """A long job that stopped by itself: why ("still": nothing new came,
+    "long": it has taken its time), what the page holds, what it still lacks."""
+    if ar:
+        text = "وقفت: آخر خطوات ما جابت شي جديد." if why == "still" else "الشغل طوّل ولسا ما خلص."
+        text += f" اللي تعبّى: {'، '.join(filled)}." if filled else ""
+        text += f" الباقي: {'، '.join(empty)}." if empty else ""
+        return text + (" قل «كمل» لو تبغاني أكمل من نفس المكان." if why == "still" else " أكمل؟")
+    text = (
+        "I stopped: the last steps brought nothing new." if why == "still" else "This is taking long, and is not done."
+    )
+    text += f" Filled in: {', '.join(filled)}." if filled else ""
+    text += f" Still empty: {', '.join(empty)}." if empty else ""
+    return text + (" Say “continue” and I go on from the same place." if why == "still" else " Shall I go on?")
 
 
 def failed(line: str | Command, error: str, reason: str, ar: bool, done=(), left=(), rest_unknown=False) -> str:

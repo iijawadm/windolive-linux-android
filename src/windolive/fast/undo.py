@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..commands import LEVEL_ACTIONS, parse_line, quote
+from ..commands import FOLDER_IN_FRONT, LEVEL_ACTIONS, parse_line, quote
 from .matcher import key_of
 
 BARE_S = 15.0  # a bare "تراجع" is about our command only this soon after it
@@ -69,10 +69,14 @@ def _reverse(line: str) -> str | None:
         return f"press {back}" if back else None
     if verb == "window":
         name, action = str(p.args["text"]), p.args["action"]
+        if name == FOLDER_IN_FRONT:
+            name = ""  # it names no window: another one is in front by now
         if action == "desktop":
             return "window restore_all"
         if action == "move_files":
             return "window undo_files"  # asked about first (safety/gate.py)
+        if action == "rename_file":
+            return "window rename_back"  # the client knows what it was called
         if action in ("hide_icons", "show_icons"):
             return "window show_icons" if action == "hide_icons" else "window hide_icons"
         if action == "record_start":

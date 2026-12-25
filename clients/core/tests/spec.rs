@@ -136,6 +136,10 @@ fn client_payloads_fit_the_spec() {
             device: Some(Device {
                 recording: Some(true),
                 writing: Some(false),
+                found: Some(Found {
+                    name: "Desktop/a.png".into(),
+                    at: 1.5,
+                }),
             }),
         },
     );
@@ -192,6 +196,7 @@ fn client_payloads_fit_the_spec() {
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            unread: Some(true),
         },
     );
     keys_fit(
@@ -208,6 +213,7 @@ fn client_payloads_fit_the_spec() {
                 title: "notes.txt".into(),
                 minimized: true,
             }],
+            unread: Some(true),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

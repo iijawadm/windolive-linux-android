@@ -8,6 +8,8 @@ and the planner's: "وطي صوت كروم 20" is about one app, not the PC.
 
 from __future__ import annotations
 
+import re
+
 from .numbers import _VALUES, _number
 from .text import is_arabic, words
 
@@ -40,6 +42,57 @@ _MOST = {
     )
 }  # fmt: skip
 NAMES = {"volume": ("الصوت", "volume"), "brightness": ("السطوع", "brightness")}
+
+
+# What names a setting of the PC, or complains about it: a model may change it
+# only then. "إعدادات سطح المكتب" also made the screen brighter (0.9.18).
+_NAMES_IT = {
+    "sound": _SOUND
+    | _f(
+        "اكتم اكتمي اكتمه كتم اسكت سكت سكته اسمع اسمعه نسمع سماعه السماعه سماعات السماعات سبيكر السبيكر مزعج هدوء هادي "
+        "عالي واطي صامت الصامت mute unmute muted silent silence louder quieter loud quiet hear speaker speakers headphones audio"
+    ),
+    "brightness": _BRIGHT
+    | _f(
+        "مظلمه ظلام مظلم معتمه عتمه نور النور انور اظلم غامقه غامق فاتحه ساطعه عيوني عيني bright brighter dim dimmer dark darker"
+    ),
+    "bluetooth": _f("بلوتوث البلوتوث للبلوتوث سماعه السماعه سماعات السماعات bluetooth headphones headset"),
+    "wifi": _f(
+        "واي فاي وايفاي الوايفاي الواي للواي نت النت انترنت الانترنت للانترنت شبكه الشبكه اتصل اتصال الاتصال wifi wi fi "
+        "internet network online offline"
+    ),
+    "airplane": _f("طيران الطيران airplane flight aeroplane"),
+}
+_KEYS = {"volumeup": "sound", "volumedown": "sound", "mute": "sound"}
+_ACTIONS = {
+    "volume": "sound", "mute": "sound", "unmute": "sound",
+    "brightness": "brightness", "brighter": "brightness", "dimmer": "brightness",
+    "bluetooth_on": "bluetooth", "bluetooth_off": "bluetooth",
+}  # fmt: skip
+_SWITCHES = (
+    ("bluetooth", re.compile(r"^\W*(?:bluetooth|البلوتوث|بلوتوث)\b", re.I)),
+    ("wifi", re.compile(r"^\W*(?:wi-?\s?fi|wlan|واي[\s-]?فاي|الواي[\s-]?فاي)\b", re.I)),
+    ("airplane", re.compile(r"^\W*(?:airplane|aeroplane|flight) mode\b|^\W*(?:وضع )?الطيران\b", re.I)),
+)
+
+
+def changes(action: str = "", keys=(), switch: str = "") -> str | None:
+    """The setting of the PC that a `window` action, a key or the press of a
+    switch with this name changes; None: it changes none."""
+    if action:
+        return _ACTIONS.get(action)
+    if keys:
+        return next((_KEYS[k] for k in keys if k in _KEYS), None)
+    return next((what for what, name in _SWITCHES if name.search(switch)), None)
+
+
+def names(folded: list[str], what: str) -> bool:
+    """Do these words name that setting? A few words that only say up or down
+    ("وطيه شوي") are about the sound or the brightness set just before."""
+    said = {t for w in folded for t in (w, w.removeprefix("و") if len(w) > 3 else w)}
+    if said & _NAMES_IT[what]:
+        return True
+    return what in ("sound", "brightness") and len(folded) <= 4 and _verb(folded[0] if folded else "") in _UP | _DOWN
 
 
 def _spoken(token: str) -> str:

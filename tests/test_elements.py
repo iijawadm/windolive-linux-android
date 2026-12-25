@@ -322,6 +322,10 @@ def test_direct_pixel_click_on_send_asks_with_the_local_decider():
             await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
             await asyncio.sleep(0.05)
             await _refused(ws, asyncio.create_task(s.call("act", lines=["click 19 68"])), "click 19 68")
+            # The client's next picture, taken with the question gone. Windows
+            # counts in steps of 16 ms: one in the same step is no proof.
+            await asyncio.sleep(0.05)
+            await ws.send(frame(18))
             # A harmless target still runs without asking.
             work = asyncio.create_task(s.call("act", lines=["click 105 18"]))
             c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -505,3 +509,19 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+def test_a_slow_program_ends_the_wait_and_its_old_table_is_not_used():
+    async def run():
+        store = ElementStore()
+        store.put(table(FIELD, seq=1))
+        planner = asyncio.create_task(store.wait_for(2, W, H, timeout=5))
+        await asyncio.sleep(0)
+        store.receive(dict(table="t1", frame_seq=2, frame=[W, H], unread=True))
+        assert await asyncio.wait_for(planner, 1) is None
+        assert store.unread and store.latest is None
+        store.receive(payload(FIELD, table="t2", seq=3))
+        assert await store.wait_for(3, W, H, timeout=1)
+        assert not store.unread
+
+    asyncio.run(run())

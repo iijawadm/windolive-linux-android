@@ -24,7 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
-from ..elements import open_text
+from ..elements import UNREAD, open_text
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -146,6 +146,8 @@ def proof(cmd: Command, res) -> str:
         return UNSEEN if getattr(res, "opened_starting", False) else SEEN
     if cmd.verb == "press" and set(cmd.args["keys"]) & SHOWS_NOTHING:
         return SEEN  # a media or volume key: it cannot miss, and no screen shows it
+    if cmd.verb == "press" and getattr(res, "window_came", False):
+        return SEEN
     if cmd.verb == "press" and getattr(res, "copied", None) is not None:
         return SEEN if res.copied else NOT_COPIED
     return UNSEEN if cmd.verb in _HANDS else SEEN
@@ -160,8 +162,14 @@ LOOK_BEFORE_DONE = (
 # A press that changed the screen proves nothing where a file is saved: the
 # change can be the program's "the path does not exist" (0.9.13, "saved" said
 # three times over that window). The model looks at the result itself.
-# Only the order to save: "اختر عدم الحفظ" / "don't save" is a button to press.
-SAVES = re.compile(r"(?<![\u0600-\u06ff])و?ت?(?:[اإ]حفظ|تحفظ|حفظ(?=ي|ه|ها|\s))|(?<!n't )(?<!not )\bsave\b", re.I)
+# Only the order to save, wherever it stands in the sentence ("... واضغط حفظ",
+# "اضغط زر الحفظ"): "اختر عدم الحفظ", "لا تحفظ" and "don't save" are not one.
+SAVES = re.compile(
+    r"(?<![\u0600-\u06ff])(?<!عدم )(?<!لا )(?<!ما )(?<!بدون )(?<!غير )و?ت?(?:[اإ]حفظ|تحفظ|حفظ(?=ي|ه|ها|\s|[^\w]|$))"
+    r"|(?:[اإ]?ضغط\w*|دوس\w*|[اإ]نقر\w*|زر)\s+(?:على\s+|في\s+)?(?:زر\s+)?الحفظ(?!\w)"
+    r"|(?<!n't )(?<!not )\bsave\b",
+    re.I,
+)
 # Lines that can miss: the click lands beside its target, the text goes to
 # another field. `open` and `window` are checked by the client itself.
 CAN_MISS = frozenset({"click", "double", "drag", "type", "el_press", "el_type", "el_focus"})
@@ -264,6 +272,8 @@ def sends_keys(cmd: Command) -> bool:
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
+    # A job that stops at a limit, or gets nowhere, can go on later (`_pauses`).
+    goes_on: bool = False
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
@@ -610,6 +620,8 @@ class Brain:
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
+        self._cut_in = False  # the user interrupted the turn before this one
+        self._taken_over = False  # the interrupt under way is the user's, not ours
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -701,6 +713,7 @@ class Brain:
                 self._target_pending = False
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
+            self._taken_over = True
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -1899,9 +1912,13 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if getattr(self.elements, "unread", False):
+            self.feedback.append(UNREAD)
         if told := open_text(getattr(self.elements, "open", None) or []):
             self.feedback.append(told)  # read for this frame, so never an older list
         await self._looked(self.table)
+        if self._stands_still():
+            return 0, False  # no model is asked again
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1967,6 +1984,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            menu=(menu := self.menu()),
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -1983,7 +2001,13 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            menu=bool(menu),
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -2030,7 +2054,7 @@ class Brain:
             nonlocal n_cmds, done_queued, rejected
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
-            for p in parsed:
+            for p in self.read_as(parsed):
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -2521,6 +2545,16 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def menu(self) -> str:
+        """The app's fixed commands, for the prompt of a planner that may
+        name one of them; "" when there are none here."""
+        return ""
+
+    def read_as(self, parsed: list) -> list:
+        """The lines of a reply as they are to run (`command ID` stands for
+        that command's own lines)."""
+        return parsed
+
     def _owes(self) -> str | None:
         """A step the task is about that Windows refused, and nothing did
         since: then done is not true, whatever the model says."""
@@ -2531,10 +2565,38 @@ class Brain:
         asked which one): the run ends on it, and no model words it."""
         return None
 
+    def _stands_still(self) -> bool:
+        """Did the last turns bring nothing new? A brain without a record of
+        the request cannot tell; the repeat guard still stops it."""
+        return False
+
+    def _pauses(self, why: str) -> str | None:
+        """What to tell the user when a job stops by itself before it is done
+        ("max_turns", "timeout", "still"), if it can go on later."""
+        return None
+
     def _finished_by(self) -> str | None:
         """What was done, when the lines of this turn did the whole task and
         the client checked the result itself: no model has to look again."""
         return None
+
+    async def _read_result(self) -> str | None:
+        """The answer the user asked for, when the lines of this turn brought
+        it and the code read it and knows that it is right."""
+        return None
+
+    def _press_is_all(self) -> bool:
+        """Did the user ask for one press and nothing else?"""
+        return True
+
+    def _did_nothing(self) -> bool:
+        """Did no line of this request do anything on the PC? A brain without
+        a record of the request cannot tell."""
+        return False
+
+    def _wrong_result(self) -> bool:
+        """Is there a result that the code could check, and did not find right?"""
+        return False
 
     def _shown_done(self) -> bool:
         """Does anything but the model's word show that the request was done?
@@ -2612,11 +2674,12 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
+        limit = self.cfg.max_turns
         told_owed = False  # done was refused once because a step had failed
         looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
-        while turn < self.cfg.max_turns:
+        while turn < limit:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -2624,16 +2687,27 @@ class Brain:
             if self.clock.now() - start - self.waited_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
+            self._cut_in = False
             if self.interrupted.is_set():
                 await self._let_go_before_exit("interrupted")
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-                self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
-                    await asyncio.sleep(0.1)
+                # Our own refusal of a line, or a new plan, ends the turn the
+                # same way; nobody took over, so nobody is waited for.
+                if self._taken_over:
+                    self.print("interrupted: waiting for the user to be idle for 1.5 s")
+                    t0 = self.clock.now()
+                    while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                        await asyncio.sleep(0.1)
+                    # What the user takes for themselves is none of the job's
+                    # turns and none of its time.
+                    self.waited_s += self.clock.now() - t0
+                    limit += 1
+                    self._cut_in = True
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
+                    self._taken_over = False
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
@@ -2738,6 +2812,9 @@ class Brain:
                 break
             reread = blip_retried = False
             result.commands += n
+            if self._stands_still():
+                result.status = "still"
+                break
             self._wordy_turns = self._wordy_turns + 1 if getattr(self, "_turn_wordy", False) else 0
             if self._wordy_turns >= WORDY_TURNS_MAX and not self.killswitch.stopped:
                 # The model keeps talking instead of acting: say so instead
@@ -2788,9 +2865,13 @@ class Brain:
                 self._log("done_check", ok=True, reason="the client checked the only step")
                 result.status, result.summary = "done", did
                 break
+            if not self.cfg.dry_run and (told := await self._read_result()) is not None:
+                self._log("done_check", ok=True, reason="the code read the result and worked it out itself")
+                result.status, result.summary = "done", told
+                break
             if self._done_summary is not None and not self.cfg.dry_run and (owed := self._owes()) is not None:
                 self._log("done_check", ok=False, reason="done after its step failed")
-                if told_owed or turn >= self.cfg.max_turns:
+                if told_owed or turn >= limit:
                     result.status, result.summary = "unverified", ""
                     result.error = f"model said done after {owed}"
                     break
@@ -2816,9 +2897,13 @@ class Brain:
                     # the screen answered: a dialog closed, a page changed. No
                     # model has to look again (0.9.10: the weaker model used
                     # its extra look to reopen the program it had just closed).
+                    # That a press was answered is all of the request only when
+                    # a press was all of it (0.9.18: "select the latest
+                    # screenshot" was "done" after any press).
                     self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
-                    blind = offline = False
-                if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
+                    blind = False
+                    offline = not self._press_is_all()
+                if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < limit:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
                     looked += 1
@@ -2841,7 +2926,7 @@ class Brain:
                     )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
+                    if turn < limit:
                         self._done_summary = None
                         continue
                     result.status, result.summary = "unverified", summary
@@ -2864,7 +2949,7 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and turn < limit:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
@@ -2883,12 +2968,19 @@ class Brain:
                 # The offline decider answers 0.5 to every step_done, which
                 # is no opinion (0.9.17: "saved", with no save line at all).
                 # Then only the record of the request can show that it is done.
-                result.unseen = offline and not self._shown_done()
+                # And a request for which nothing ran was not done, whoever
+                # judged the screen (0.9.18: "done" for a tick in the app's own list).
+                result.unseen = (offline and not self._shown_done()) or self._did_nothing() or self._wrong_result()
                 break
             # Let the screen react before the next observation.
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
+        if result.status in ("max_turns", "timeout", "still") and (told := self._pauses(result.status)) is not None:
+            # Not a failure: the user says whether it goes on, and it goes on
+            # from here (Session.go_on).
+            self._log("paused", turn=turn, why=result.status)
+            result.status, result.summary, result.error = "asked", told, None
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

@@ -128,6 +128,37 @@ def wants_always(text: str) -> bool:
     return any(w in _ALWAYS for w in words) or any(p in every for p in pairs)
 
 
+_ALL = _f("كلها كلهم كلهن كل الكل جميعها جميعهم جميع الجميع all everything every")
+_BOTH = _f("كلتاهما ثنتينهم الثنتين ثنتينها اثنينهم الاثنين both")
+_WINDOWS = _f("نافذه النافذه نوافذ النوافذ شباك الشبابيك شبابيك window windows the of them it")
+
+
+def _without_verb(c: Choice, words: list[str]) -> list[str]:
+    """ "أغلق نافذة الطقس" answers "which window shall I close?": its verb
+    says again what the question is about. Any other verb is a new request."""
+    from .plan import action_of
+
+    line = parse_line(c.line)
+    about = line.args.get("action") if c.kind == "window" and getattr(line, "verb", "") == "window" else None
+    if not about or len(words) < 2:
+        return words
+    verb = words[0].removeprefix("و")
+    forms = (verb, *(verb.removesuffix(e) for e in ("هم", "ها", "ه")))
+    return words[1:] if any(action_of(v) == about for v in forms) else words
+
+
+def wants_all(c: Choice, text: str) -> bool:
+    """ "أغلقها كلها", to "which window shall I close?"."""
+    line = parse_line(c.line)
+    if c.kind != "window" or getattr(line, "verb", "") != "window" or line.args.get("action") != "close":
+        return False
+    if len(text) > 120 or "?" in text or "؟" in text:
+        return False
+    words = _without_verb(c, clean(text).folded)
+    every = _ALL | _BOTH if len(c.options) == 2 else _ALL
+    return bool(set(words) & every) and set(words) <= every | _WINDOWS | _FILLER
+
+
 def answer(c: Choice, text: str) -> str | None:
     """The option `text` picks: one of `c.options`, or the name as said when
     it may be one written in another alphabet ("مصطفى" for "mustafa"), which
@@ -135,7 +166,7 @@ def answer(c: Choice, text: str) -> str | None:
     if len(text) > 120 or "\n" in text.strip() or "?" in text or "؟" in text:
         return None
     w = clean(text)
-    words = [f for f in w.folded if f not in _ALWAYS]
+    words = _without_verb(c, [f for f in w.folded if f not in _ALWAYS])
     if not words or len(words) > 7:
         return None
     if [f for f in words if f != "اي"] in (["واحد"], ["وحده"]) and "اي" in words or words in (["any"], ["any", "one"]):

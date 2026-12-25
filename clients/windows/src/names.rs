@@ -19,7 +19,7 @@ pub enum Pick {
 
 /// At most this many choices are read out.
 const MAX_CHOICES: usize = 8;
-const MAX_CHOICE_CHARS: usize = 60;
+const MAX_CHOICE_CHARS: usize = windolive_client_core::lines::MAX_OPEN_CHARS;
 /// Fewer consonants than this say too little ("كود" would be any "code").
 const MIN_SOUNDS: usize = 3;
 
@@ -47,7 +47,13 @@ pub fn file(want: &str, have: &[String]) -> Result<String, usize> {
 /// A name that was heard, not read: every word said is in the file's name,
 /// one letter off at most ("العلم" and "علم"). Only when one file fits.
 fn near(wanted: &str, have: &[String]) -> Result<String, usize> {
-    let said: Vec<&str> = wanted.split(' ').filter(|w| w.chars().count() > 1).collect();
+    // A number is part of the name however short it is: "Report 2" is never
+    // "Report" (0.9.18). Other single letters are slips of the ear.
+    let number = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+    let said: Vec<&str> = wanted
+        .split(' ')
+        .filter(|w| w.chars().count() > 1 || number(w))
+        .collect();
     // One short word fits too much.
     if said.iter().map(|w| w.chars().count()).sum::<usize>() < 4 {
         return Err(0);
@@ -105,6 +111,7 @@ pub fn normalize(name: &str) -> String {
             'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
             'ة' => 'ه',
             'ى' => 'ي',
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
             c if c.is_alphanumeric() => c,
             _ => ' ',
         })
@@ -290,6 +297,22 @@ pub fn pick(want: &str, have: &[String]) -> Pick {
     distinct.first().map_or(Pick::None, |(i, _)| Pick::One(*i))
 }
 
+/// A name as a list of names shows it: one line, without the list's own `|`.
+fn one_line(name: &str) -> String {
+    let plain = name.replace(|c: char| c == '|' || c.is_control(), " ");
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Is `given` this `title` as a list showed it: with its `|` taken out, or
+/// cut at its end? A long title comes back from the brain that way, and it
+/// means that one window. Shorter than the shortest cut (the list of open
+/// windows, 48), the words are a person's and are matched as such.
+pub fn as_listed(given: &str, title: &str) -> bool {
+    const CUT: usize = 40;
+    let (given, shown) = (one_line(given), one_line(title));
+    given == shown && title.contains('|') || given.chars().count() >= CUT && shown.starts_with(&given)
+}
+
 /// `choose_app: Claude | Claude Dev`: the refusal that names the choices, for
 /// the brain to ask the person.
 pub fn choose(code: &str, names: &[String]) -> String {
@@ -297,12 +320,8 @@ pub fn choose(code: &str, names: &[String]) -> String {
         .iter()
         .take(MAX_CHOICES)
         .map(|n| {
-            let one: String = n
-                .chars()
-                .map(|c| if c == '|' || c.is_control() { ' ' } else { c })
-                .take(MAX_CHOICE_CHARS)
-                .collect();
-            one.split_whitespace().collect::<Vec<_>>().join(" ")
+            let one: String = one_line(n).chars().take(MAX_CHOICE_CHARS).collect();
+            one.trim_end().to_string()
         })
         .collect();
     format!("{code}: {}", list.join(" | "))
@@ -331,6 +350,17 @@ mod tests {
         assert_eq!(file("report 2026", &have), Ok(have[2].clone()));
         assert_eq!(file("report 2027", &have), Err(0));
         assert_eq!(file("تقرير", &have), Err(0));
+    }
+
+    #[test]
+    fn a_number_in_a_name_is_part_of_it() {
+        let have = names(&["Report.docx", "تقرير.docx"]);
+        assert_eq!(file("Report 2", &have), Err(0));
+        assert_eq!(file("تقرير 2", &have), Err(0));
+        let have = names(&["Report.docx", "Report 2.docx", "تقرير.docx", "تقرير 2.docx"]);
+        assert_eq!(file("Report 2", &have), Ok(have[1].clone()));
+        assert_eq!(file("تقرير ٢", &have), Ok(have[3].clone()));
+        assert_eq!(file("تقرير", &have), Ok(have[2].clone()));
     }
 
     #[test]
