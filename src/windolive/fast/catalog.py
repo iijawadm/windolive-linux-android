@@ -262,6 +262,9 @@ SEQUENCE = _folded(
 # Verb stems: a word made of "و" + one of these ("وافتح", "وابحث", "وارسله")
 # is a second job ("افتح يوتيوب وابحث عن ..."), so the request is not one
 # fast command (the planner takes it) unless matcher.COMPOUND reads it.
+# "tell me" too short for a stem: whole words only ("وقل لي"), so a name such
+# as "الكتب وقلم" is never cut.
+TELL = _folded({"قل", "قلي"})
 ACTION_STEMS = tuple(
     fold(w)
     for w in (

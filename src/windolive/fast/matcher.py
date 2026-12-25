@@ -94,7 +94,7 @@ class Words:
                 while b < len(self.text) and not self.text[b].isspace() and self.text[b] not in ".,!?؟،؛:":
                     b += 1  # signs right after the last word ("c++")
                 out.append(self.text[a:b])
-        return "".join(out).strip()
+        return without_open_mark("".join(out).strip())
 
     def __len__(self) -> int:
         return len(self.folded)
@@ -104,6 +104,23 @@ _DIACRITICS = re.compile(r"[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u0640]
 _APOSTROPHE = re.compile(r"(?<=\w)['’](?=\w)")
 _PLUS_PLUS = re.compile(r"(?i)\b(notepad|نوت ?باد|مفكر[ةه])\s*\+\+")
 _WORD = re.compile(r"[^\W_]+")
+
+
+# A closing quotation mark, and the one that opens it.
+_MARKS = {"»": "«", "”": "“", "’": "‘", '"': '"', "'": "'"}
+
+
+def without_open_mark(said: str) -> str:
+    """`said` without a closing mark whose opening one was left outside: a
+    name cut out of "باسم «تجربة»" starts at its first letter. A pair inside
+    the name stays ("خطة «العمل»")."""
+    while said and (first := _MARKS.get(said[-1])) is not None:
+        body = said[:-1]
+        paired = body.count(first) % 2 if first == said[-1] else body.count(first) > body.count(said[-1])
+        if paired:
+            break
+        said = body.rstrip()
+    return said
 
 
 def split(text: str) -> Words:
@@ -209,7 +226,9 @@ def clean(text: str) -> Words:
 
 
 def _second_job(word: str) -> bool:
-    """ "وافتح", "وابحث", "وارسله": a second job joined with و."""
+    """ "وافتح", "وابحث", "وارسله", "وقل": a second job joined with و."""
+    if word[:1] == "و" and word[1:] in catalog.TELL:
+        return True
     if len(word) < 4 or not word.startswith("و"):
         return False
     rest = word[1:]

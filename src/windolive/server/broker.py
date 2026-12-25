@@ -25,7 +25,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from .. import fast
-from ..commands import Command, parse_line
+from ..commands import FOLDER_IN_FRONT, Command, parse_line
 from .job import Job
 
 # Where a request comes from.
@@ -80,7 +80,7 @@ def fingerprint(lines) -> tuple[str, ...]:
             level = action in _LEVELS and text[:1] not in ("+", "-")
             if action not in _SETS and not level:
                 return ()
-            if action == "close" and not text:
+            if action == "close" and text in ("", FOLDER_IN_FRONT):
                 return ()  # the window in front: another one each time
             out.append(f"window {action} {text.casefold()}".strip())
         elif cmd.verb == "open":

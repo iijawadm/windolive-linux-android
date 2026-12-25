@@ -419,7 +419,9 @@ _DOC = _f(
 )
 # "في مجلد التجربة المفتوح الآن": the folder is named, the rest only says where it shows.
 _OPEN_NOW = _f("المفتوح المفتوحه مفتوح الان الحين حاليا مباشره open now directly")
-_NAMED = _f("باسم بعنوان اسمه اسمها سمه سمها وسمه وسمها as called named")
+# What stands between a thing and its name, everywhere a name is read.
+CALLED = _f("اسمه اسمها باسم باسمه باسمها بعنوان called named")
+_NAMED = CALLED | _f("سمه سمها وسمه وسمها as")
 _IN_PLACE = _f("في ب داخل جوا جوه على علي in inside on to")
 _BAD = re.compile(r'[\\/:*?"<>|]')
 

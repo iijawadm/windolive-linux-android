@@ -126,6 +126,9 @@ WINDOW_ACTIONS = (
     "hide_icons", "show_icons", "save_as", "teach", "lessons", "settings", "memory", "problems", "show_moved", "bluetooth_on", "bluetooth_off",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
+# `window close "folder in front"`: the folder window in front. The client
+# refuses it (window_not_found) when what is in front is not a folder.
+FOLDER_IN_FRONT = "folder in front"
 FILE_ACTIONS = ("move_files", "copy_files")  # the selected files; the name is where they go
 # "50" | "+10" | "-10" | "up 80" (never lowers) | "down 20" (never raises) |
 # "back" (as it was before the last change)
