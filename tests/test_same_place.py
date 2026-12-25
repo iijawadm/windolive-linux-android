@@ -51,6 +51,43 @@ def test_a_shade_a_tint_and_a_text_cursor_are_the_same_place():
     assert same_place(at(through_jpeg(field)), at(through_jpeg(cursor)))
 
 
+THEMED = {  # face and frame of a Windows button, as the pointer turns them
+    "rest": ((225, 225, 225), (173, 173, 173)),
+    "hover": ((229, 241, 251), (0, 120, 215)),
+    "pressed": ((204, 228, 247), (0, 84, 153)),
+    "dark accent": ((180, 180, 180), (60, 60, 60)),
+}
+
+
+def framed_button(state="rest", stripe=3, high=22, frame=True):
+    """A button wider than the looked-at place with its frame inside it, as on
+    a screen that reaches the brain scaled down."""
+    face, line = THEMED[state]
+    p = pictures.plain((W, H), (240, 240, 240))
+    top = 42 - high // 2
+    if frame:
+        pictures.paint(p, (10, top, 120, top + high), line)
+    pictures.paint(p, (11, top + 1, 119, top + high - 1), face)
+    for x in range(52, 78, stripe * 2):
+        pictures.paint(p, (x, 38, x + stripe - 1, 46), (0, 0, 0))
+    return p
+
+
+@pytest.mark.parametrize("state", ["hover", "pressed", "dark accent"])
+@pytest.mark.parametrize("high", [16, 20, 22])
+def test_a_frame_that_changes_color_is_the_same_button(state, high):
+    was, now = (at(through_jpeg(framed_button(s, high=high))) for s in ("rest", state))
+    assert same_place(was, now), difference_at(was, now)
+    other = at(through_jpeg(framed_button(state, stripe=5, high=high)))
+    assert not same_place(was, other), difference_at(was, other)
+
+
+def test_a_frame_in_only_one_picture_still_counts():
+    was = at(through_jpeg(framed_button("hover")))
+    now = at(through_jpeg(framed_button("hover", frame=False)))
+    assert difference_at(was, now)[1] < 1
+
+
 def test_another_window_or_button_is_another_place():
     was = through_jpeg(button_picture())
     assert not same_place(at(was), at(through_jpeg(pictures.plain((W, H), "white"))))

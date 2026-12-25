@@ -969,6 +969,10 @@ class LiveAgent:
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
+                elif not self.replying:
+                    # The model is done with a reply that still plays, so it has
+                    # nothing left to interrupt; one it still makes it ends itself.
+                    await self._talked_over()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
@@ -1101,11 +1105,15 @@ class LiveAgent:
         stop before their next line and answer that the user talked over
         them, and while the agent's voice is still playing the client is
         told to drop it (`interrupted`), as the server does on other models."""
-        s = self.s
         for cid, task in list(self._tool_tasks.items()):
             if not task.done():
                 self._barged.add(cid)
                 task.cancel()
+        await self._talked_over()
+
+    async def _talked_over(self) -> None:
+        """The user talks while the agent's voice still plays: it stops."""
+        s = self.s
         if s.clock.now() < self.voice.until + PLAYBACK_SLACK_S:
             self._voice_ended(self.voice.silenced())
             self.agent_text = ""

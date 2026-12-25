@@ -219,7 +219,7 @@ and `windolive-windows` both work by name in a new terminal (public #1105).
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
   the MSI's own database and fails unless it ships `windolive.cmd`, both
   `windolive-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `windolive.cmd`, the PATH entry,
+  `LICENSE.txt` with the third-party notices, the Start menu entry running `windolive.cmd`, the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.

@@ -358,6 +358,9 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// The program did not answer in time: no controls are known now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -373,6 +376,10 @@ pub struct AxResult {
     /// Full screen: the windows that are open now, the one in front first.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub open: Vec<OpenWindow>,
+    /// The program in front did not answer in time, so `elements` is empty
+    /// because nothing was read, not because it has no controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
 }
 
 /// One open window, as the planner is told of it: a name and a short title.
@@ -515,6 +522,9 @@ pub struct AxQuery {
     /// Draw each control's number over it for the person (full screen only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<bool>,
+    /// How long the brain waits for the answer, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

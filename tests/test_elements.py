@@ -506,3 +506,19 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+def test_a_slow_program_ends_the_wait_and_its_old_table_is_not_used():
+    async def run():
+        store = ElementStore()
+        store.put(table(FIELD, seq=1))
+        planner = asyncio.create_task(store.wait_for(2, W, H, timeout=5))
+        await asyncio.sleep(0)
+        store.receive(dict(table="t1", frame_seq=2, frame=[W, H], unread=True))
+        assert await asyncio.wait_for(planner, 1) is None
+        assert store.unread and store.latest is None
+        store.receive(payload(FIELD, table="t2", seq=3))
+        assert await store.wait_for(3, W, H, timeout=1)
+        assert not store.unread
+
+    asyncio.run(run())

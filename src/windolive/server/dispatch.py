@@ -124,14 +124,43 @@ READS_ITS_FRAME = frozenset({"inspect"})
 # the letters, lines and icons that stand out from the ground they are on.
 # Measured on Windows pictures (tests/test_same_place.py prints the values).
 REACH_X, REACH_Y = 32, 12  # pixels each way round the point: a word's worth
-TINT = 48  # the ground may turn this much lighter or darker (hover, focus)
+TINT = 64  # the ground may turn this much lighter or darker (pressed: 51)
 STANDS_OUT = 48  # a pixel this far from the ground is part of the drawing
 KEPT = 0.5  # the part of the drawing that has to be there both times
+FRAME_WIDTH = 3  # a control's own frame is a straight line, no thicker than this
 CURSOR_WIDTH = 4  # a change no wider than this is a text cursor
 SPECKS = 0.01  # the part of the place that JPEG alone may change
 
 FRESH_S = 1.5  # a picture this young needs no second look
 AFTER_ANSWER_S = 3.0  # the client sends about a picture a second: time for its question to leave the screen
+
+
+def _lines(p: np.ndarray, faint: int = STANDS_OUT // 3) -> np.ndarray:
+    """Where a thin line runs straight across half the place or more: a
+    control's frame, never a letter. By rows; transpose for the other way."""
+    off = np.zeros(p.shape[:2], bool)
+    height, width = off.shape
+    across = np.ones((height, width), bool)
+    for step in (-FRAME_WIDTH, FRAME_WIDTH):
+        beside = np.arange(height) + step
+        inside = (beside >= 0) & (beside < height)
+        far = np.abs(p[inside] - p[beside[inside]]).max(axis=2) > faint
+        across[inside] &= far  # past the edge of the place nothing is known
+    run = width // 2
+    for y in np.flatnonzero(across.sum(axis=1) >= run):
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], across[y].view(np.int8), [0]))))
+        for start, end in zip(edges[::2], edges[1::2], strict=True):
+            if end - start >= run:
+                off[y, start:end] = True
+    return off
+
+
+def _frame(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The lines of a control's frame that stand in both pictures. The pointer
+    and the focus give them another color, and they are the same round every
+    button: they tell nothing. A line in only one of the two still counts."""
+    turned = [p.transpose(1, 0, 2) for p in (a, b)]
+    return (_lines(a) & _lines(b)) | (_lines(turned[0]) & _lines(turned[1])).T
 
 
 def difference_at(a: Picture, b: Picture) -> tuple[float, float]:
@@ -140,11 +169,16 @@ def difference_at(a: Picture, b: Picture) -> tuple[float, float]:
     if a.size != b.size or not a.pixels.size:
         return 255.0, 0.0
     # Each pixel as its distance from the ground it is on.
-    grounds = [np.median(p.pixels, axis=(0, 1)) for p in (a, b)]
-    was, now = (p.pixels - ground for p, ground in zip((a, b), grounds, strict=True))
+    shown = [p.pixels.astype(np.float32) for p in (a, b)]
+    grounds = [np.median(p, axis=(0, 1)) for p in shown]
+    was, now = (p - ground for p, ground in zip(shown, grounds, strict=True))
     tint = float(np.abs(grounds[1] - grounds[0]).max())
-    drawn = np.maximum(np.abs(was), np.abs(now)).max(axis=2) > STANDS_OUT
-    changed = drawn & (np.abs(now - was).max(axis=2) > STANDS_OUT)
+    then, still = (np.abs(p).max(axis=2) > STANDS_OUT for p in (was, now))
+    same_color = np.abs(shown[1] - shown[0]).max(axis=2) <= STANDS_OUT
+    # The window round a control keeps its color when the control turns: it
+    # only seems to stand out from the new ground.
+    drawn = (then & still | (then | still) & ~same_color) & ~_frame(*shown)
+    changed = drawn & ~same_color & (np.abs(now - was).max(axis=2) > STANDS_OUT)
     columns = np.flatnonzero(changed.any(axis=0))
     if changed.mean() <= SPECKS or columns[-1] - columns[0] < CURSOR_WIDTH:
         return tint, 1.0
@@ -800,12 +834,15 @@ RECOVERY_HINTS |= {
     "recording_failed": "the recording did not work and there is no video. Tell the user so.",
     "folder_exists": "something with that name is there already. Tell the user with say, and ask for another name.",
     "folder_name": "Windows takes no folder with that name. Tell the user with say, and ask for another name.",
+    "app_busy": "the program in front is slow and did not answer, so nothing was sent to it. Look at the new "
+    "screenshot, then write the line again or do it another way.",
 }
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
     "files_no_latest", "app_refused", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
     "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_folder", "save_not", "save_unseen", "save_asks", "field_no_text",
+    "app_busy",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
 # Words that ask for the same text more than once.
@@ -1256,6 +1293,12 @@ class SessionBrain(Brain):
                 )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif str(error).startswith("app_slow") and self._recoveries < MAX_RECOVERIES:
+                self._recoveries += 1
+                self.feedback.append(
+                    f"{cmd.raw} was given to the program, which has not answered yet: it may still happen. Look at the "
+                    "new screenshot first, and write the line again only if it clearly did nothing."
+                )
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 if str(error).split(":")[0].strip() in CHOICE_ERRORS:
                     self.job.choices = (
