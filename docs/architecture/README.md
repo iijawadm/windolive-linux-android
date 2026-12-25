@@ -1,6 +1,6 @@
 # Architecture
 
-How WINDOLIVE is built, from the outside in (the [C4](https://c4model.com) way), as of 0.9.19. [بالعربي](#المعمارية)
+How WINDOLIVE is built, from the outside in (the [C4](https://c4model.com) way), as of 0.9.20. [بالعربي](#المعمارية)
 
 ## The complete structure
 
@@ -39,6 +39,7 @@ Python files are under `src/windolive/`, the others under `clients/`.
 | A window that hangs does not hold the app | `core/src/aside.rs` |
 | Asks "go on?" on a long job | `server/dispatch.py`, `server/session.py` |
 | Whole texts from a short request | `writing.py`, `fast/mail.py` |
+| Hands a long text over at the pace the program reads it | `windows/src/win/paste.rs` |
 | Allow, refuse or ask | `safety/gate.py` |
 | Proof before "done" | `server/job.py`, `server/dispatch.py` |
 
@@ -46,7 +47,7 @@ Python files are under `src/windolive/`, the others under `clients/`.
 
 # المعمارية
 
-كيف WINDOLIVE مبني، من برا لجوا (بطريقة [C4](https://c4model.com))، على نسخة 0.9.19. أسماء الملفات في الجدول الإنجليزي فوق.
+كيف WINDOLIVE مبني، من برا لجوا (بطريقة [C4](https://c4model.com))، على نسخة 0.9.20. أسماء الملفات في الجدول الإنجليزي فوق.
 
 ## الهيكل الكامل
 
