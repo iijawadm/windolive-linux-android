@@ -1705,6 +1705,8 @@ class LiveAgent:
         last, s = getattr(self, "last_delegate", None), self.s
         if last is None or sorted(last[0].split()) != sorted(_norm_step(text).split()):
             return None
+        if (up := getattr(s, "open_question", None)) is not None and up.step:
+            return None  # our question was spoken since: the same words are its answer (`answered_in_words`)
         ago = s.clock.now() - last[1]
         starts = [t for t, active in self.metrics.speech_events if active]
         limit = SAME_WORDS_S if starts else SAME_WORDS_BLIND_S
