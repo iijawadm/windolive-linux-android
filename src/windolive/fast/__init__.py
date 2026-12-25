@@ -33,6 +33,7 @@ from . import (
     named,
     numbers,
     own,
+    place,
     speak,
     teach,
     undo,
@@ -84,8 +85,10 @@ def _web_search_here(app: str | None) -> bool:
     return not name or name in _SHELL or _is_browser(app)
 
 
+LATEST = named.LATEST
+
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "nearest", "numbers", "plan",
+    "LATEST", "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "nearest", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 
@@ -276,13 +279,21 @@ _OPEN = frozenset(fold(w) for w in "افتح افتحي افتحلي open".split
 
 
 def lacks_object(text: str) -> str | None:
-    """ "open" or "write" for a request that is that one word: nobody can know
-    what to open or write. Other bare verbs ("send", "delete", "search") may
-    mean what is on the screen, so the planner looks at it first."""
+    """ "open" for a request that is that one word, "write" for one that asks
+    to write and does not say what ("اكتب في المفكرة"): nobody can know it.
+    Other bare verbs ("send", "delete", "search") may mean what is on the
+    screen, so the planner looks at it first."""
     w = clean(text).folded
-    if len(w) != 1:
-        return None
-    return "open" if w[0] in _OPEN else "write" if w[0] in _WRITE else None
+    if len(w) == 1 and w[0] in _OPEN:
+        return "open"
+    return "write" if place.lacks_text(text) else None
+
+
+def ask_what(verb: str, ar: bool) -> str:
+    """The question for what `lacks_object` found missing."""
+    if verb == "open":
+        return "وش أفتح لك؟" if ar else "What shall I open?"
+    return "وش أكتب لك؟" if ar else "What shall I write?"
 
 
 # Jobs with no direct command, so no verb of the catalogue.

@@ -930,11 +930,117 @@ fn a_file_is_moved_by_its_name() {
     assert!(other.exists(), "nothing else was touched");
     let start = Instant::now();
     let shown = b.input.window("show_moved", "");
+    // A new name, its ending kept, never one that is taken, and back again.
+    let inside = |n: &str| there.join(n);
+    std::fs::write(inside("b.txt"), "b").unwrap();
+    let rename = |b: &mut windolive_client_core::backend::Backends, old: &str, new: &str| {
+        let line = format!("Downloads/{name}/{old} > {new}");
+        b.input.window("rename_file", &line)
+    };
+    assert_eq!(rename(&mut b, "a", "التقرير النهائي").unwrap(), "files-rename");
+    assert!(inside("التقرير النهائي.txt").exists() && !inside("a.txt").exists());
+    let e = rename(&mut b, "b", "التقرير النهائي").unwrap_err();
+    assert!(e.starts_with("files_taken"), "{e}");
+    assert_eq!(std::fs::read_to_string(inside("التقرير النهائي.txt")).unwrap(), "a");
+    let e = rename(&mut b, "b 2", "c").unwrap_err();
+    assert!(e.starts_with("files_missing"), "{e}");
+    assert_eq!(b.input.window("rename_back", "").unwrap(), "files-rename");
+    assert!(inside("a.txt").exists() && inside("b.txt").exists());
     eprintln!("show moved: {shown:?} in {} ms", start.elapsed().as_millis());
     assert_eq!(shown.unwrap(), "files-shown");
     let _ = b.input.window("close", "Downloads");
     std::fs::remove_dir_all(&there).unwrap();
     std::fs::remove_dir_all(&other).unwrap();
+}
+
+/// "The latest file": by the file's own time, the hidden and the unfinished
+/// left out, one folder down when the folder itself has none; its name is
+/// then what every other line takes.
+#[test]
+fn the_latest_file_is_told_by_its_time_and_selected() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let name = format!("latest {}", std::process::id());
+    let dir = PathBuf::from(std::env::var("USERPROFILE").unwrap())
+        .join("Desktop")
+        .join(&name);
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    for (n, file) in ["z 9.png", "inner/deep.pdf", "a 1.png", "b.txt", "c.crdownload"]
+        .iter()
+        .enumerate()
+    {
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(dir.join(file), n.to_string()).unwrap();
+    }
+    let ask = |b: &mut windolive_client_core::backend::Backends, kind: &str| {
+        let via = b.input.window("latest_file", &format!("Desktop/{name}/{kind}"))?;
+        let found = b.input.device().and_then(|d| d.found).expect("the file's name");
+        assert_eq!(via, "files-latest");
+        assert!(b.input.device().unwrap().found.is_none(), "told once");
+        Ok::<_, String>(found)
+    };
+    let image = ask(&mut b, "image").unwrap();
+    assert_eq!(image.name, format!("Desktop/{name}/a 1.png"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert!((now.as_secs_f64() - image.at).abs() < 60.0, "{image:?}");
+    assert_eq!(ask(&mut b, "file").unwrap().name, format!("Desktop/{name}/b.txt"));
+    assert_eq!(
+        ask(&mut b, "pdf").unwrap().name,
+        format!("Desktop/{name}/inner/deep.pdf")
+    );
+    assert!(ask(&mut b, "video").unwrap_err().starts_with("files_no_latest"));
+    let start = Instant::now();
+    let shown = b.input.window("select_file", &image.name);
+    eprintln!("select file: {shown:?} in {} ms", start.elapsed().as_millis());
+    let sorted = b.input.window("sort_date", &format!("Desktop/{name}"));
+    let _ = b.input.window("close", &name);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(shown.unwrap(), "files-shown");
+    sorted.unwrap();
+}
+
+/// Win+PrintScreen counts only with its file. Whether this machine saves one
+/// is Windows' business; what is said has to be what happened.
+#[test]
+fn a_screenshot_is_taken_only_when_its_file_is_there() {
+    if !enabled() {
+        return;
+    }
+    use windolive_client_core::plan::PlannedEvent;
+
+    win::init().unwrap();
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    let last = |b: &mut windolive_client_core::backend::Backends| {
+        let _ = b.input.window("latest_file", "Files/screenshot");
+        b.input.device().and_then(|d| d.found)
+    };
+    let before = last(&mut b);
+    let (cmd, shot) = ("cmd".to_string(), "printscreen".to_string());
+    let keys = [
+        PlannedEvent::KeyDown { key: cmd.clone() },
+        PlannedEvent::KeyDown { key: shot.clone() },
+        PlannedEvent::KeyUp { key: shot },
+        PlannedEvent::KeyUp { key: cmd },
+    ];
+    let taken = b.input.post(&keys, Mode::Drive, None);
+    let after = last(&mut b);
+    eprintln!("screenshot: {taken:?}; before {before:?}, after {after:?}");
+    match taken {
+        Ok(via) => {
+            assert_eq!(via, "picture-saved");
+            assert_ne!(before, after);
+        }
+        Err(e) => {
+            assert!(e.starts_with("shot_none"), "{e}");
+            assert_eq!(before, after);
+        }
+    }
 }
 
 /// "Put it in the folder X" where X is a folder the user made, by its name
@@ -1469,6 +1575,41 @@ fn installed_apps_are_listed_without_shells() {
     }
 }
 
+/// A link that stayed registered after its app was removed is not taken for
+/// the app (Windows answers it with error 31), and a Store app starts by its
+/// id alone.
+#[test]
+fn a_leftover_link_is_no_app_and_a_store_app_starts_by_its_id() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let key = r"HKCU\Software\Classes\windolive-gone";
+    let reg = |args: &[&str]| {
+        let ok = std::process::Command::new("reg").args(args).status().unwrap().success();
+        assert!(ok, "reg {args:?}");
+    };
+    reg(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
+    let gone = win::launch::answers("windolive-gone");
+    reg(&["delete", key, "/f"]);
+    assert!(!gone, "nothing answers a leftover link");
+    assert!(win::launch::answers("ms-settings"), "Settings, a packaged app, answers");
+    assert!(!win::launch::answers("windolive-never-there"));
+
+    let (apps, _) = win::launch::apps(true);
+    let prefix = windolive_windows::launch::APPS_FOLDER;
+    let id = apps
+        .iter()
+        .filter_map(|(_, t)| t.to_string().strip_prefix(prefix).map(str::to_string))
+        .find(|id| id.starts_with("windows.immersivecontrolpanel") && id.contains('!'))
+        .expect("Settings is in the list of apps");
+    win::launch::store_open(&id, "").expect("the Store's way opens it");
+    let mut b = win::backends(None, false).unwrap();
+    let _ = b.input.window("close", "Settings");
+    let e = win::launch::store_open("Nobody.Here_1234567890abc!App", "").unwrap_err();
+    assert!(e.starts_with("open: Windows could not open it (code 0x"), "{e}");
+}
+
 /// Windows can take the low-level hooks off without a word. Input they miss
 /// is noticed, reported as the user's, and the hooks come back.
 #[test]
@@ -1718,6 +1859,15 @@ fn a_document_is_saved_by_name() {
     );
     let there = file.exists();
     let again = b.input.window("save_as", &line);
+    // A folder with that very name beside it: the file goes next to it, with
+    // its ending (0.9.18: Windows opened the folder and saved nothing).
+    let twin = format!("مجلد {}", std::process::id());
+    std::fs::create_dir_all(desktop.join(&twin)).unwrap();
+    let beside = b.input.window("save_as", &format!("Desktop/{twin}"));
+    let twin_file = desktop.join(format!("{twin}.txt"));
+    let twin_there = twin_file.is_file();
+    let _ = std::fs::remove_file(&twin_file);
+    let _ = std::fs::remove_dir_all(desktop.join(&twin));
     let _ = b.input.window("close", "Notepad");
     let _ = app.kill();
     let _ = app.wait();
@@ -1725,6 +1875,8 @@ fn a_document_is_saved_by_name() {
     assert_eq!(saved.unwrap(), "save-as", "{:?}", win::window::list());
     assert!(there);
     assert!(again.unwrap_err().starts_with("save_exists"));
+    assert_eq!(beside.unwrap(), "save-as");
+    assert!(twin_there);
 }
 
 /// 0.9.16 on a real PC, seen in a screen recording: a note with a line of

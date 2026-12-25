@@ -142,6 +142,7 @@ class FastSession:
                 "teach_pending",
                 "way_left",
                 "near_offer",
+                "paused_job",
             )
         }
         phrases = self._fast_phrases
@@ -601,10 +602,7 @@ class FastSession:
             return None  # these words may answer that question
         ar = arabic(said)
         if (verb := fast.lacks_object(text)) is not None:
-            if verb == "open":
-                q = "وش أفتح لك؟" if ar else "What shall I open?"
-            else:
-                q = "وش أكتب لك؟" if ar else "What shall I write?"
+            q = fast.ask_what(verb, ar)
             self.near_offer = (self.clock.now(), said, "")
         else:
             key = fast.key_of(text)
@@ -672,6 +670,17 @@ class FastSession:
             return None
         if fast.choices.is_cancel(text):
             return "تمام، ما سويت شي." if arabic(c.text) or arabic(text) else "OK, nothing was opened."
+        if fast.choices.wants_all(c, text):
+            # One question with their names on the screen, then all of them.
+            return fast.Plan(
+                (*(fast.choices.line_for(c, o) for o in c.options), *c.rest),
+                "إغلاق النوافذ كلها" if arabic(c.text) or arabic(text) else "close all the windows",
+                kind="close_all",
+                id="close_all",
+                clears_target=True,
+                request=c.text,
+                resume=not self.answer_finishes(c, c.line),
+            )
         option = fast.choices.answer(c, text)
         if option is None:
             return None
@@ -727,6 +736,12 @@ class FastSession:
 
         for resumed in range(3):
             choice, b.job.asking = b.job.asking, None
+            if result.status == "asked" and b.job.missing:
+                # Something only the user can say (Job.missing).
+                self.asked.add(t.id)
+                self.note_question(t.title, result.summary)
+                await self.emit("say", text=result.summary)
+                return b, result, True
             if result.status != "asked" or choice is None:
                 return b, result, False
             pick = self.learned_pick(choice) if resumed < 2 else None
@@ -757,6 +772,43 @@ class FastSession:
             result = await b.run(choice.text)
         return b, result, False
 
+    async def ask_to_go_on(self, t, b, request, told):
+        """A long job stopped by itself: the user hears where it stands, and a
+        yes, or "كمل", goes on with it from the same place."""
+        self.paused_job = (self.clock.now(), request, b.job)
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.asked.add(t.id)
+        self.note_question(request, told)
+        log(f"job paused: {b.job.paused}, {len(b.job.filled)} field(s) filled")
+        await self.emit("say", text=told)
+
+    def goes_on_with(self, text):
+        """((request, its record), "") when `text` tells a paused job to go
+        on, (None, reply) when it says no, None for any other request."""
+        up = self.paused_job
+        if up is None:
+            return None
+        t, request, job = up
+        waited = self.clock.now() - t
+        asked = job.paused == "long" and 0 <= waited <= QUESTION_S
+        if 0 <= waited <= WAY_WAITS_S and (fast.ways.goes_on(text) or asked and fast.is_yes(text)):
+            self.paused_job = self.open_question = None
+            return (request, job), ""
+        if asked and (fast.choices.is_cancel(text) or fast.is_yes_or_no(text)):
+            self.paused_job = self.open_question = None
+            return None, "تمام، وقفت هنا." if arabic(request) or arabic(text) else "OK, I stopped here."
+        self.paused_job = None  # another request: the screen is not that job's any more
+        return None
+
+    @staticmethod
+    def go_on_hint(job) -> str:
+        have = "; ".join(f"{k}: {v}" for k, v in job.filled.items())[:600]
+        return (
+            "This job was already under way, and the user said to go on with it. Go on from what the screenshot shows: "
+            "do not start over, and open nothing again."
+            + (f" Filled in already, read from the page: {have}." if have else "")
+        )
+
     def answer_finishes(self, choice, line) -> bool:
         """Is the request done once `line`, the refused line with the name
         picked, has run? Decided by the request's own words."""
@@ -785,9 +837,8 @@ class FastSession:
     def note_not_done(self, t, b) -> None:
         """The steps of this job that were refused and never worked later:
         the voice model is told, so it does not say they were done."""
-        worked = {e.removesuffix(" (ok)") for e in b.confirmed if e.endswith(" (ok)")}
         ar = arabic(t.title)
-        left = [fast.speak.step(c, ar) for c in b.refusals if c.raw not in worked]
+        left = [fast.speak.step(c, ar) for c in b.refusals]
         self.not_done[t.id] = list(dict.fromkeys(left))[:4]
         while len(self.not_done) > 32:
             self.not_done.pop(next(iter(self.not_done)))
@@ -810,8 +861,14 @@ class FastSession:
                 continue
             batch = []
             for line in lines[done:]:
-                if line in (fast.NUMBERS, fast.NO_NUMBERS):
+                if line in (fast.NUMBERS, fast.NO_NUMBERS) or (batch and fast.LATEST in line):
                     break
+                if fast.LATEST in line:
+                    # The file Windows found a line ago, by its exact name.
+                    if b.job.found is None:
+                        return done
+                    line = line.replace(fast.LATEST, b.job.found[0])
+                    b.gate.asked_for |= {line}
                 batch.append(line)
             before = len(b.timings)
             await b.raw(batch)
@@ -1167,6 +1224,12 @@ class FastSession:
             b.confirmed[:] = again.confirmed
             b.refused = again.refused
             return "ran" if again.refused is None else None
+        if code == "save_folder":
+            # Only the user can say another name.
+            q = fast.speak.why(error, "", arabic(run.text))
+            self.note_question(run.text, q)
+            await self.emit("say", text=q)
+            return "asked"
         return "planner" if code in NOT_THERE and self.planner_ready() else None
 
     def planner_ready(self) -> bool:

@@ -740,10 +740,26 @@ pub fn describe_line(line: &str) -> String {
         }
         "window" if nums.first() == Some(&"move_files") => rest.replacen("move_files", "move the files to", 1),
         "window" if nums.first() == Some(&"copy_files") => rest.replacen("copy_files", "copy the files to", 1),
+        "window" if nums.first() == Some(&"rename_back") => "give the file its old name back".into(),
+        "window" if nums.first() == Some(&"rename_file") => {
+            let what = rest.split_once(' ').map_or("", |(_, w)| w).trim().trim_matches('"');
+            let (what, new) = what.rsplit_once(" > ").unwrap_or(("the selected file", what));
+            let what = what.rsplit_once('/').map_or(what, |(_, n)| n);
+            format!("rename {what:?} to {new:?}")
+        }
         "window" if nums.first() == Some(&"delete_files") => {
             let what = rest.split_once(' ').map_or("", |(_, w)| w).trim().trim_matches('"');
             let what = what.rsplit_once('/').map_or(what, |(_, n)| n);
             format!("delete {what:?} to the Recycle Bin")
+        }
+        "window" if matches!(nums.first(), Some(&"latest_file" | &"select_file")) => {
+            let (action, what) = rest.split_once(' ').unwrap_or((rest, ""));
+            let verb = if action == "latest_file" {
+                "look for the latest"
+            } else {
+                "select"
+            };
+            format!("{verb} {}", what.trim())
         }
         "window" if nums.first() == Some(&"empty_bin") => "empty the Recycle Bin".into(),
         "window" if nums.first() == Some(&"save_as") => rest.replacen("save_as", "save the file as", 1),

@@ -102,6 +102,8 @@ fn check_missed() {
         .map(|mut w| w.missed(last_input, LAST_SEEN.load(Ordering::SeqCst), now()))
         .unwrap_or(false);
     if missed {
+        // It counts as a key, though no key was seen: the log tells them apart.
+        super::app::log("input: Windows had input that Windolive's own watch did not see");
         USER_INPUT.fetch_add(1, Ordering::SeqCst);
         MISSED.store(true, Ordering::SeqCst);
         // Nothing unseen is reported twice.

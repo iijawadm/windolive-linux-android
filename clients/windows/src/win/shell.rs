@@ -15,7 +15,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationSelectionItemPattern, TreeScope_Descendants,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_ListItemControlTypeId,
-    UIA_NamePropertyId, UIA_SelectionItemPatternId,
+    UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
 };
 use windows::Win32::UI::Shell::{
     FWF_NOICONS, IFolderView2, ILCreateFromPathW, ILFree, IShellBrowser, IShellDispatch, IShellItem, IShellWindows,
@@ -398,6 +398,36 @@ pub fn taskbar_buttons() -> Vec<(String, crate::cue::Area)> {
             }
         }
         Ok(buttons_seen)
+    })
+    .unwrap_or_default()
+}
+
+/// The words shown in the window `h`, read as a screen reader does: for a
+/// question whose text is no control of its own.
+pub fn texts(h: windows::Win32::Foundation::HWND) -> Vec<String> {
+    let h = h.0 as isize;
+    with_shell(move || {
+        let mut said = Vec::new();
+        // SAFETY: read-only UI Automation calls on a window of another
+        // program; a stale handle is an error.
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let text =
+                uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0))?;
+            let read = uia.CreateCacheRequest()?;
+            read.AddProperty(UIA_NamePropertyId)?;
+            let found =
+                uia.ElementFromHandle(super::probe::hwnd(h))?
+                    .FindAllBuildCache(TreeScope_Descendants, &text, &read)?;
+            for i in 0..found.Length()?.min(10) {
+                let name = found.GetElement(i)?.CachedName()?.to_string();
+                let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !line.is_empty() && !said.contains(&line) {
+                    said.push(line);
+                }
+            }
+        }
+        Ok(said)
     })
     .unwrap_or_default()
 }

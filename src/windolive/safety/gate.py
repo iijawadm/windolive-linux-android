@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import AGREES, BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -2147,11 +2147,18 @@ class SafetyGate:
     @staticmethod
     def _names_its_job(cmd: Command, targets: Sequence[dict]) -> bool:
         """Does what the line lands on say what it does? Not a control with no
-        name of any kind, and not the document or picture around a point."""
+        name of any kind, not the window, document or picture around a point,
+        and not a bare "OK": what it agrees to stands somewhere else."""
         els = SafetyGate._elements(cmd, targets)
         if not els:
             return True  # only `under`: a name is all it holds
-        return bool(element_names(els[0])) and els[0].get("role") not in ("document", "image")
+        el = els[0]
+        shown = [n for k in ("title", "label", "placeholder", "help") if (n := normalize(str(el.get(k) or "")).strip())]
+        return (
+            bool(shown)  # an id ("button_7") is the program's own, not a name
+            and el.get("role") not in ("document", "image", "window", "group")
+            and not all(AGREES.match(n) for n in shown)
+        )
 
     @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
@@ -2249,8 +2256,22 @@ class SafetyGate:
         answers = None
         backend = ""
         alone = self._says_it_all(cmd, targets, target)
-        if alone and getattr(self.decider, "name", "") == self.fallback.name:
-            text = alone  # a word list cannot weigh a task: it only finds "send" in it
+        # What the word list judges, whether it is the decider or steps in for
+        # one. It cannot weigh a task, it only finds "send" or "clear" in it.
+        # With an element it knows what is pressed or typed into (button
+        # "Send"), so the action alone decides and "send Bob the report" does
+        # not make every element step ask (0.9.18: with "clear" in the
+        # request, each key of the Calculator did). A pixel click, `press
+        # return` or plain typing says nothing about its target: then the task
+        # decides, so a click that may hit Send or Pay in a send/pay task asks.
+        # Space and Return keep the task too even with a known focus:
+        # Return in a compose box sends ("send Bob the report").
+        # So does an element that names nothing: a bare icon button may be Send,
+        # and the page around a control the app did not list says only its title.
+        known = bool(what) and self._names_its_job(cmd, targets)
+        about = alone or (text if not known or is_focus_key(cmd) else action)
+        if self.decider is not None and getattr(self.decider, "name", "") == self.fallback.name:
+            text = about
         if self.decider is not None:
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
@@ -2278,21 +2299,10 @@ class SafetyGate:
             if score is None or not getattr(self.decider, "text_only", False):
                 ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
-        # The keyword heuristic cannot see the screen. With an element it
-        # knows what is pressed or typed into (button "Send"), so the
-        # action alone decides and "send Bob the report" does not make
-        # every element step ask. A pixel click, `press return` or plain
-        # typing says nothing about its target: then the task decides,
-        # so a click that may hit Send or Pay in a send/pay task asks.
-        # Space and Return keep the task too even with a known focus:
-        # Return in a compose box sends ("send Bob the report").
         # A text-only decider cannot see a pixel target either (it scored
-        # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
+        # `click 812 640` in "reply to Bob" 0.03), so it never scores below
+        # the word list.
         decided = score if answers is not None else None
-        # So does an element that names nothing: a bare icon button may be Send,
-        # and the page around a control the app did not list says only its title.
-        known = bool(what) and self._names_its_job(cmd, targets)
-        about = alone or (text if not known or is_focus_key(cmd) else action)
         answers = await self.fallback.decide([question], text=about)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000

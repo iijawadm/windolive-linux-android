@@ -523,13 +523,17 @@ impl Input for WinInput {
     }
 
     fn open(&mut self, target: &str) -> Result<&'static str, String> {
-        super::launch::open(target)
+        match super::launch::in_blank_page(target) {
+            Some((h, url)) if self.held.is_empty() => self.go_to(h, &url),
+            _ => super::launch::open(target),
+        }
     }
 
     fn device(&self) -> Option<Device> {
         Some(Device {
             recording: Some(super::film::on()),
             writing: Some(super::window::writing()),
+            found: super::files::found(),
         })
     }
 
@@ -566,7 +570,11 @@ impl Input for WinInput {
             WindowAction::MoveFiles | WindowAction::CopyFiles => {
                 return super::files::send(name, action == WindowAction::CopyFiles);
             }
+            WindowAction::RenameFile => return super::files::rename(name),
+            WindowAction::RenameBack => return super::files::rename_back(),
             WindowAction::DeleteFiles => return super::files::delete(name),
+            WindowAction::LatestFile => return super::files::latest(name),
+            WindowAction::SelectFile => return super::files::select(name),
             WindowAction::ShowMoved => return super::files::show_moved(),
             WindowAction::BluetoothOn | WindowAction::BluetoothOff => {
                 return super::radio::bluetooth(action == WindowAction::BluetoothOn);
@@ -616,6 +624,12 @@ impl Input for WinInput {
                      or delete. If the user wants that, write: window undo_files"
                     .into(),
             ),
+            Mode::Drive if target.is_none() && crate::launch::opens_explorer(events, &self.held.names()) => {
+                self.open_explorer(events)
+            }
+            Mode::Drive if target.is_none() && crate::launch::saves_screen(events, &self.held.names()) => {
+                super::files::screenshot(|| self.drive(events, None))
+            }
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
@@ -640,6 +654,48 @@ impl WinInput {
         let down = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.to_string() });
         let up = keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.to_string() });
         self.drive(&down.chain(up).collect::<Vec<_>>(), None)
+    }
+
+    /// The address bar of the browser in front, `url`, Return.
+    fn go_to(&mut self, h: isize, url: &str) -> Result<&'static str, String> {
+        let down = |k: &str| PlannedEvent::KeyDown { key: k.into() };
+        let up = |k: &str| PlannedEvent::KeyUp { key: k.into() };
+        let events = [
+            down("control"),
+            down("l"),
+            up("l"),
+            up("control"),
+            PlannedEvent::Unicode { text: url.into() },
+            // What the address bar completes by itself is not part of it.
+            down("forwarddelete"),
+            up("forwarddelete"),
+            down("return"),
+            up("return"),
+        ];
+        self.drive(&events, None)?;
+        Ok(match super::launch::page_came(h) {
+            true => "open-link",
+            false => "open-starting",
+        })
+    }
+
+    /// Win+E, and the folder window it brings: Windows answers the keys at
+    /// once and opens the window later, or not at all.
+    fn open_explorer(&mut self, events: &[PlannedEvent]) -> Result<&'static str, String> {
+        let folders = || -> Vec<isize> {
+            let open = super::window::list().into_iter();
+            open.filter(|(_, w)| w.folder && !w.minimized).map(|(h, _)| h).collect()
+        };
+        let before = folders();
+        self.drive(events, None)?;
+        let came = || folders().iter().any(|h| !before.contains(h));
+        // A folder that was open already may take it as a tab of its own.
+        // SAFETY: a plain read.
+        let in_front = || folders().contains(&(unsafe { GetForegroundWindow() }.0 as isize));
+        if super::window::seen(came, Duration::from_secs(4)) || in_front() {
+            return Ok("explorer-open");
+        }
+        Err("window_unchanged: File Explorer did not open".into())
     }
 
     /// Ctrl+Z in File Explorer, once the user said yes to it: their answer

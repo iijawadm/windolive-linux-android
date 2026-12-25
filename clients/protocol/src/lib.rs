@@ -247,7 +247,7 @@ pub struct CommandResult {
 }
 
 /// State of the device that no screenshot and no sentence can tell the brain.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Device {
     /// The client's own screen recording is running.
@@ -258,6 +258,18 @@ pub struct Device {
     /// yes or no leaves the client, never the program's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writing: Option<bool>,
+    /// The file this very line looked for (`window latest_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Found>,
+}
+
+/// A file of the user's, as the lines name it ("Pictures/Screenshots/a.png").
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Found {
+    pub name: String,
+    /// The file's own time, in seconds since 1970 (UTC).
+    pub at: f64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

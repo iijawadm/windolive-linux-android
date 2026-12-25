@@ -5,24 +5,28 @@
 //! the shell's file operation: a file already there is never replaced, Ctrl+Z
 //! takes it back, and what arrived is looked at afterwards.
 
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use windolive_client_core::protocol::Found;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING,
-    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
-    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW,
-    SIGDN_FILESYSPATH, SVGIO_ALLVIEW, SVGIO_SELECTION,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, IShellItemArray,
+    SHCreateItemFromParsingName, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
+    SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH, SVGIO_ALLVIEW, SVGIO_SELECTION,
 };
 use windows::core::{HSTRING, PCWSTR};
 
 use super::shell;
 use crate::launch::{self, KnownFolder};
 
+/// Windows writes a large screen's picture within a second or two.
+const PICTURE: Duration = Duration::from_secs(6);
 /// Looking at a selection.
 const LOOK: Duration = Duration::from_secs(4);
 /// A large file to another disk takes a while; Windows shows its progress.
@@ -133,6 +137,14 @@ fn known(f: KnownFolder) -> Result<PathBuf, String> {
     Ok(PathBuf::from(super::launch::known_folder(f)?.to_os_string()))
 }
 
+/// The folders a place is told by, "Pictures/Screenshots" before
+/// "Screenshots".
+fn named_places() -> impl Iterator<Item = KnownFolder> {
+    KNOWN
+        .into_iter()
+        .chain([KnownFolder::Screenshots, KnownFolder::OneDrive])
+}
+
 /// The names in `dir`; only its folders when `dirs`. Hidden things are left
 /// out: the user does not see them.
 fn names_in(dir: &Path, dirs: bool) -> Vec<String> {
@@ -148,6 +160,24 @@ fn names_in(dir: &Path, dirs: bool) -> Vec<String> {
         })
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect()
+}
+
+/// The folders right inside `tops`.
+fn below(tops: &[PathBuf]) -> Vec<PathBuf> {
+    tops.iter()
+        .flat_map(|t| names_in(t, true).into_iter().map(|n| t.join(n)))
+        .take(400)
+        .collect()
+}
+
+/// The one thing in `dir` that is named `name`: by its exact name, or by the
+/// words of it. How many fit, when that is not one.
+fn named_in(dir: &Path, name: &str) -> Result<PathBuf, usize> {
+    let exact = dir.join(name);
+    if launch::takes_name(name) && exact.exists() {
+        return Ok(exact);
+    }
+    crate::names::file(name, &names_in(dir, false)).map(|n| dir.join(n))
 }
 
 /// Every thing named `name` in the user's folders: right in them, else one
@@ -179,12 +209,7 @@ fn anywhere(name: &str, dirs: bool, not_in: Option<&Path>) -> Vec<PathBuf> {
     if !found.is_empty() {
         return found;
     }
-    let below: Vec<PathBuf> = tops
-        .iter()
-        .flat_map(|t| names_in(t, true).into_iter().map(|n| t.join(n)))
-        .take(400)
-        .collect();
-    fits(&below)
+    fits(&below(&tops))
 }
 
 fn only(mut found: Vec<PathBuf>, name: &str, missing: &str) -> Result<PathBuf, String> {
@@ -203,11 +228,10 @@ fn only(mut found: Vec<PathBuf>, name: &str, missing: &str) -> Result<PathBuf, S
 
 /// A folder as the lines name it: "Desktop/Trip".
 fn spoken(dir: &Path) -> String {
-    KNOWN
-        .iter()
+    named_places()
         .find_map(|f| {
             let rest = dir
-                .strip_prefix(known(*f).ok()?)
+                .strip_prefix(known(f).ok()?)
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -236,7 +260,10 @@ pub fn dir(place: &launch::Place) -> Result<PathBuf, String> {
     };
     for name in inside {
         let have = names_in(&at, true);
-        at = match crate::names::file(name, &have) {
+        // "The pictures folder in OneDrive" is named "Pictures" on the disk.
+        let on_disk = || launch::folder(&crate::names::normalize(name)).map(|f| format!("{f:?}"));
+        let found = crate::names::file(name, &have);
+        at = match found.or_else(|n| on_disk().filter(|d| have.contains(d)).ok_or(n)) {
             Ok(found) => at.join(found),
             Err(0) => return Err(format!("files_folder: no folder named {name:?} in {}", spoken(&at))),
             Err(n) => return Err(format!("files_choose: {n} folders have that name in {}", spoken(&at))),
@@ -255,8 +282,8 @@ pub fn item(target: &str) -> Result<PathBuf, String> {
         return only(anywhere(name, false, None), name, "files_missing");
     }
     let at = dir(&launch::place(at)?)?;
-    match crate::names::file(name, &names_in(&at, false)) {
-        Ok(found) => Ok(at.join(found)),
+    match named_in(&at, name) {
+        Ok(found) => Ok(found),
         Err(0) => Err(format!("files_missing: nothing named {name:?} in {}", spoken(&at))),
         Err(n) => Err(format!("files_choose: {n} things have that name in {}", spoken(&at))),
     }
@@ -266,6 +293,98 @@ pub(super) fn remember(p: Option<PathBuf>) {
     if let (Some(p), Ok(mut last)) = (p.filter(|p| p.exists()), LAST.lock()) {
         *last = Some(p);
     }
+}
+
+/// What the last `latest_file` found, until its result is written.
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+
+pub fn found() -> Option<Found> {
+    FOUND.lock().ok()?.take()
+}
+
+/// The newest file in `dirs` that `fits` by its name, by the time `when`
+/// tells. Hidden files are left out, and every file is looked at, since the
+/// newest can be listed last.
+pub(super) fn newest(
+    dirs: &[PathBuf],
+    fits: impl Fn(&str) -> bool,
+    when: impl Fn(&Metadata) -> Option<SystemTime>,
+) -> Option<(SystemTime, PathBuf)> {
+    use std::os::windows::fs::MetadataExt;
+    dirs.iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|files| files.flatten())
+        .filter(|f| fits(&f.file_name().to_string_lossy()))
+        .filter_map(|f| {
+            let m = f.metadata().ok()?;
+            let shown = m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 == 0;
+            Some((when(&m).filter(|_| shown)?, f.path()))
+        })
+        .max()
+}
+
+/// When a file came to be what and where it is: a copied or downloaded one
+/// is new by the time it was made here, an edited one by its last change.
+fn came_about(m: &Metadata) -> Option<SystemTime> {
+    m.created().ok().max(m.modified().ok())
+}
+
+/// `window latest_file "Downloads/pdf"`: the newest file of that kind there
+/// (else one folder down), or in all of the user's folders. Nothing is
+/// touched; the result tells its name and its time (`Device::found`).
+pub fn latest(target: &str) -> Result<&'static str, String> {
+    let asked = launch::latest(target)?;
+    let look = |dirs: &[PathBuf]| newest(dirs, |n| launch::of_kind(asked.kind, n), came_about);
+    let (found, place) = match &asked.at {
+        Some(at) => {
+            let dir = [dir(at)?];
+            (look(&dir).or_else(|| look(&below(&dir))), spoken(&dir[0]))
+        }
+        None => {
+            let shots = known(KnownFolder::Screenshots).ok();
+            let mut dirs: Vec<PathBuf> = KNOWN.iter().filter_map(|f| known(*f).ok()).chain(shots).collect();
+            dirs.extend(below(&dirs));
+            (look(&dirs), "the user's folders".to_string())
+        }
+    };
+    let (at, path) = found.ok_or_else(|| format!("files_no_latest: no {} in {place}", asked.kind))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let found = Found {
+        name: format!("{}/{name}", spoken(path.parent().unwrap_or(&path))),
+        at: at.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()),
+    };
+    if let Ok(mut last) = FOUND.lock() {
+        *last = Some(found);
+    }
+    Ok("files-latest")
+}
+
+/// `window select_file "Desktop/NAME"`: its folder, with the file selected
+/// in it. It is not opened.
+pub fn select(target: &str) -> Result<&'static str, String> {
+    if shell::reveal(&item(target)?) {
+        Ok("files-shown")
+    } else {
+        Err("files_look: File Explorer did not open the folder".into())
+    }
+}
+
+/// Win+PrintScreen, by `press`: "taken" only once the picture's file is
+/// there. (0.9.18 on a laptop: said four times, and no new file.)
+pub fn screenshot(press: impl FnOnce() -> Result<&'static str, String>) -> Result<&'static str, String> {
+    // The folder is made with the first picture.
+    let last = || {
+        let dir = known(KnownFolder::Screenshots).ok()?;
+        newest(&[dir], |n| launch::of_kind("image", n), came_about)
+    };
+    let before = last();
+    press()?;
+    let new = || last().filter(|now| Some(now) != before.as_ref());
+    if super::window::seen(|| new().is_some(), PICTURE) {
+        remember(new().map(|(_, p)| p));
+        return Ok("picture-saved");
+    }
+    Err("shot_none: Windows saved no new picture in its Screenshots folder".into())
 }
 
 /// `window show_moved`: the folder the files went to, with the file selected.
@@ -294,8 +413,8 @@ fn send_named(what: &str, to: &str, copy: bool) -> Result<&'static str, String> 
             if from == dest {
                 return Err(format!("files_same: it is in {} already", spoken(&dest)));
             }
-            match crate::names::file(name, &look(&from)) {
-                Ok(f) => Ok(from.join(f)),
+            match named_in(&from, name) {
+                Ok(f) => Ok(f),
                 Err(0) => Err(format!("files_missing: nothing named {name:?} in {}", spoken(&from))),
                 Err(n) => Err(format!("files_choose: {n} things in {} have that name", spoken(&from))),
             }
@@ -396,6 +515,89 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
     }
 }
 
+/// What was renamed last: what it is now, and what it was.
+static RENAMED: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+
+/// `window rename_file "Desktop/OLD > NEW"`, or `"NEW"` for the one file that
+/// is selected. A name that is taken there already is never given twice, and
+/// it is looked at afterwards that the thing has the new one.
+pub fn rename(target: &str) -> Result<&'static str, String> {
+    let (source, said) = match target.rsplit_once(" > ") {
+        Some((what, said)) => (item(what.trim())?, said),
+        None => {
+            let mut picked = picked()?;
+            if picked.len() != 1 {
+                return Err(format!("files_choose: {} things are selected", picked.len()));
+            }
+            (picked.remove(0), target)
+        }
+    };
+    if main_folder(&source) {
+        return Err("files_kept: that is one of the user's main folders".into());
+    }
+    let old = source.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let to = source.with_file_name(launch::new_name(&old, said, source.is_dir())?);
+    give_name(&source, &to)?;
+    if let Ok(mut last) = RENAMED.lock() {
+        *last = Some((to, source));
+    }
+    Ok("files-rename")
+}
+
+/// `window rename_back`: the last renamed thing gets its old name again.
+pub fn rename_back() -> Result<&'static str, String> {
+    let last = RENAMED.lock().ok().and_then(|l| l.clone());
+    let (now, was) = last
+        .filter(|(now, _)| now.exists())
+        .ok_or("files_missing: nothing was renamed, or it is not there any more")?;
+    give_name(&now, &was)?;
+    if let Ok(mut last) = RENAMED.lock() {
+        *last = None;
+    }
+    Ok("files-rename")
+}
+
+fn give_name(source: &Path, to: &Path) -> Result<(), String> {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let (old, new) = (name(source), name(to));
+    if old == new {
+        return Err(format!("files_named: it is named {new:?} already"));
+    }
+    // Windows takes "report" and "Report" for one name.
+    if to.exists() && old.to_lowercase() != new.to_lowercase() {
+        return Err(format!("files_taken: there is something named {new:?} there already"));
+    }
+    let (path, given) = (HSTRING::from(source.as_os_str()), HSTRING::from(new.as_str()));
+    let done = shell::with_shell_for(WORK, move || {
+        // SAFETY: documented shell interfaces, released when dropped.
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&path, None)?;
+            let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            // No "yes to all": a name taken in this very moment fails.
+            work.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_SILENT)?;
+            work.RenameItem(&item, &given, None)?;
+            work.PerformOperations()?;
+            Ok(!work.GetAnyOperationsAborted()?.as_bool())
+        }
+    });
+    let there = || {
+        let have = to.parent().map(|d| names_in(d, false)).unwrap_or_default();
+        have.contains(&new) && !have.contains(&old)
+    };
+    if done == Some(true) && there() {
+        remember(Some(to.to_path_buf()));
+        return Ok(());
+    }
+    Err("files_failed: Windows did not rename it (it may be open in a program, or protected)".into())
+}
+
+/// Is it one of the user's main folders, or above one?
+fn main_folder(path: &Path) -> bool {
+    named_places()
+        .filter_map(|f| known(f).ok())
+        .any(|root| root.starts_with(path))
+}
+
 /// `window delete_files "Desktop/NAME"`: the one thing with that name, to the
 /// Recycle Bin. The user was asked, once and by that name, before this line
 /// ran. Nothing is touched when nothing has the name or several have, and one
@@ -403,11 +605,7 @@ pub fn send(to: &str, copy: bool) -> Result<&'static str, String> {
 /// the thing is gone from where it was.
 pub fn delete(target: &str) -> Result<&'static str, String> {
     let source = item(target)?;
-    if KNOWN
-        .iter()
-        .filter_map(|f| known(*f).ok())
-        .any(|root| root.starts_with(&source))
-    {
+    if main_folder(&source) {
         return Err("files_kept: that is one of the user's main folders, which is never deleted".into());
     }
     let path = HSTRING::from(source.as_os_str());

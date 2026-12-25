@@ -218,7 +218,8 @@ pub fn forward_progress(log: fn(&str)) {
     let _ = FORWARD.set(log);
 }
 
-/// A line worth the app's log while the brain runs.
+/// A line worth the app's log while the brain runs. How each request ended
+/// is one ("request 3 (voice): done in 1.2 s"): it holds no words of anyone.
 pub fn is_progress(line: &str) -> bool {
     [
         "planner:",
@@ -226,8 +227,12 @@ pub fn is_progress(line: &str) -> bool {
         "live check:",
         "timing:",
         "model call failed",
+        "request ",
+        "typed text (",
         "not sent:",
         "voice check:",
+        "consent:",
+        "calculator:",
     ]
     .iter()
     .any(|p| line.starts_with(p))
@@ -410,6 +415,13 @@ mod tests {
     /// port that was let go of can be another test's a moment later.
     fn nobodys_addr() -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], 1))
+    }
+
+    #[test]
+    fn how_a_request_ended_reaches_the_log() {
+        assert!(is_progress("request 3 (voice): unchecked in 4.1 s"));
+        assert!(is_progress("typed text (12 characters) read back: seen"));
+        assert!(!is_progress("Requests are off") && !is_progress("model says request 3"));
     }
 
     #[test]

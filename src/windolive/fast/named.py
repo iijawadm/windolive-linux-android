@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 from . import catalog
-from .files import _BAD, _COPY, _FILE, _MOVE, _PASTE, _THIS, _f, _place, _without_pronoun
+from .files import _BAD, _COPY, _FILE, _MOVE, _PASTE, _PLAYS, _THIS, _f, _place, _without_pronoun
 from .matcher import Words, _second_job
 from .text import fold, stem
 
@@ -102,8 +102,30 @@ def folder(w: Words, i: int, j: int, loose: bool = False) -> str:
             break
     if any(x in _INTO | _FROM for x in f[i:j]):
         return ""
-    name = _name(w, i, j)
+    # "مجلد الصور داخل ون درايف": the one there, not the user's own Pictures.
+    name = (root != "Files" and _known(["مجلد", *f[i:j]])) or _name(w, i, j)
     return f"{root}/{name}" if name else ""
+
+
+def places(w: Words) -> list[str]:
+    """Every folder the request names as a place ("على سطح المكتب", "في مجلد
+    الرحلة"), as the lines write it."""
+    f, out = w.folded, []
+    for i in range(len(f)):
+        glued = len(f[i]) > 3 and f[i][0] in "بل"
+        if not (f[i] in _AT | _INTO or glued):
+            continue
+        for j in range(min(len(f), i + 6), i, -1):
+            if found := folder(w, i, j):
+                out.append(found)
+                break
+    return list(dict.fromkeys(out))
+
+
+def inside(written: str, said: list[str]) -> bool:
+    """Is the folder a line writes one of those, or in one of them?"""
+    path = written.strip().lower()
+    return any(same_folder(p, written) or path.startswith(p.lower() + "/") for p in said)
 
 
 def _source(w: Words, i: int, j: int) -> tuple[str, str] | None:
@@ -167,6 +189,48 @@ def moves(w: Words) -> tuple[str, str] | None:
             return None
         return action, f"{at or 'Files'}/{name} > {to}" if name else to
     return None
+
+
+_RENAMES = _f("غير غيري غيرلي بدل بدلي عدل عدلي تغيير change")
+_RENAME = _f("rename")
+_ITS_NAME = _f("اسم name")
+_NAMES_AGAIN = _f("سم سمي سمه تسميه التسميه")
+# Things with a name that are no files: their name is a setting.
+_NO_FILE = _f(
+    "الجهاز جهازي الكمبيوتر كمبيوتري اللابتوب لابتوبي البروفايل بروفايلي الحساب حسابي المستخدم الشبكه شبكتي البلوتوث "
+    "الواي القروب المجموعه القناه الجروب computer pc laptop profile account user network bluetooth wifi group channel"
+)
+
+
+def renames(w: Words) -> str:
+    """ "غيّر اسم التقرير إلى التقرير النهائي" as `window rename_file` takes it:
+    "Files/التقرير > التقرير النهائي", or the new name alone for the file that
+    is selected. "" when it is not that, or could be read in two ways."""
+    f = w.folded
+    if not 4 <= len(f) <= MAX_WORDS or any(x in catalog.NEGATIONS for x in f) or set(f) & _NO_FILE:
+        return ""
+    i = 1
+    while i < len(f) and f[i] in _MINE:
+        i += 1
+    if f[0] in _RENAMES and i < len(f) and f[i] in _ITS_NAME:
+        i += 1
+    elif f[0] in _f("اعد عيد اعاده") and i < len(f) and f[i] in _NAMES_AGAIN:
+        i += 1
+    elif f[0] not in _RENAME:
+        return ""
+    while i < len(f) and f[i] in _f("of the"):
+        i += 1
+    into = [k for k in range(i + 1, len(f)) if f[k] in _f("الى الي ل to into") and f[k - 1] not in _THAT]
+    if len(into) != 1 or not (new := _name(w, into[0] + 1, len(f))) or ">" in new or "/" in new:
+        return ""
+    j = into[0]
+    if (what := _source(w, i, j)) is None:
+        # "the name of" says that it is a file, whatever its kind.
+        if not (name := _name(w, i, j)):
+            return ""
+        what = ("", name)
+    at, name = what
+    return f"{at or 'Files'}/{name} > {new}" if name else new
 
 
 _DELETE = _f("احذف احذفي احذفلي حذف تحذف delete")
@@ -236,6 +300,145 @@ def opens(w: Words) -> str:
     if (what := _source(w, i, len(f))) is None or not what[1]:
         return ""
     return f"{what[0] or 'Files'}/{what[1]}"
+
+
+# ------------------------------------------------------------ the latest one
+
+LATEST = "<latest>"  # in a line: the file that `window latest_file` found just before
+_LATEST = _f("اخر احدث اجدد last latest newest")
+_LATEST_AFTER = _f("الاخير الاخيره")
+_LATEST_KINDS = {
+    "screenshot": _f("لقطه اللقطه لقطات شاشه الشاشه للشاشه سكرين شوت سكرينشوت screenshot screen shot"),
+    "image": _f("صوره الصوره photo picture image"),
+    "video": _f("فيديو الفيديو مقطع المقطع video clip"),
+    "audio": _f("اغنيه الاغنيه صوتي الصوتي song audio"),
+    "pdf": _f("pdf بي دي اف"),
+    "word": _f("وورد الوورد ورد الورد word"),
+    "excel": _f("اكسل الاكسل excel"),
+    "document": _f("مستند المستند وثيقه الوثيقه document"),
+    "file": _f("ملف الملف file"),
+}
+_KINDS_AR = {
+    "screenshot": "لقطة", "image": "صورة", "video": "فيديو", "audio": "ملف صوتي", "pdf": "ملف PDF",
+    "word": "ملف وورد", "excel": "ملف إكسل", "document": "مستند", "file": "ملف",
+}  # fmt: skip
+_TOOK = _f("اخذتها اخذته خذيتها صورتها صورته سويتها سويته حفظتها حفظته عندي i took saved made have")
+_LOADED = _f("نزلتها نزلته نزلت حملتها حملته حملت downloaded")
+_SELECTS = _f("حدد حددي حددلي اختر اختار اختاري select highlight")
+_ASKS = _f("وش ايش شو ايه وشو ما متي what whats when")
+_ABOUT_IT = _f(
+    "هي هو كانت كان اسمها اسمه واسمها واسمه وتاريخها وتاريخه تاريخها تاريخ وقتها وقته ووقتها ووقته ومتي متي "
+    "is was s its name and date time the"
+)
+
+
+def _the_latest(w: Words, i: int, j: int, about: frozenset = frozenset()) -> str:
+    """ "FOLDER/KIND" of "آخر صورة في التنزيلات" (the words i..j), as `window
+    latest_file` takes it, else "". Every word has to fit: "آخر 3 صور" and
+    "آخر صورة للرحلة" are something else."""
+    f, at = w.folded, ""
+    for k in range(i + 1, j):
+        if (f[k] in _AT | _FROM or f[k][:1] == "ب") and (at := folder(w, k + (f[k] in _FROM), j)):
+            j = k
+            break
+    said = [x for x in f[i:j] if x not in _MINE | _THAT | about]
+    if not said or not (said[0] in _LATEST or said[-1] in _LATEST_AFTER):
+        return ""
+    loaded = bool(set(said) & _LOADED)
+    said = [x for x in said if x not in _LATEST | _LATEST_AFTER | _TOOK | _LOADED]
+    kinds = [k for k, names in _LATEST_KINDS.items() if set(said) & names]
+    if not said or not all(any(x in names for names in _LATEST_KINDS.values()) for x in said):
+        return ""
+    if len(kinds) == 2 and kinds[1] in ("file", "document"):
+        kinds.pop()  # "آخر ملف وورد"
+    if kinds == ["screenshot", "image"]:
+        kinds.pop()  # "صورة الشاشة"
+    if len(kinds) != 1:
+        return ""
+    if kinds == ["file"] and not at and not loaded:
+        return ""  # "افتح آخر ملف": the last one made, or the last one worked on?
+    return f"{at or ('Downloads' if loaded else 'Files')}/{kinds[0]}"
+
+
+def latest(w: Words) -> tuple[str, str, str] | None:
+    """(what to do with it, "FOLDER/KIND", where it goes) of "افتح آخر صورة",
+    "حدد آخر لقطة", "انقل آخر ملف من التنزيلات إلى سطح المكتب", "وش آخر صورة
+    وتاريخها": Windows knows which file is the newest, no model has to look
+    for it (0.9.18 selected one that was a year old)."""
+    f = w.folded
+    if not 2 <= len(f) <= MAX_WORDS or any(x in catalog.NEGATIONS - _ASKS for x in f):
+        return None
+    verb = next((v for v in (f[0], _without_pronoun(f[0])) if v in _MOVE | _COPY), "")
+    if verb == f[0]:
+        for j in range(3, len(f)):
+            into = f[j] in _INTO | _AT or (f[j][:1] == "ل" and len(f[j]) > 3)
+            if into and (to := folder(w, j, len(f))) and (what := _the_latest(w, 1, j)):
+                return ("copy_files" if verb in _COPY else "move_files"), what, to
+        return None
+    if f[0] in _SELECTS:
+        do = "select_file"
+    elif f[0] in _DELETE | _DELETE_A_FILE:
+        do = "delete_files"
+    elif f[0] in catalog.OPEN_VERBS or f[0] in _PLAYS:
+        do = "open"
+    elif f[0] in _ASKS:
+        what = _the_latest(w, 1, len(f), _ABOUT_IT)
+        return ("", what, "") if what else None
+    else:
+        return None
+    what = _the_latest(w, 1, len(f))
+    return (do, what, "") if what else None
+
+
+def latest_label(what: str, ar: bool) -> str:
+    kind = what.rpartition("/")[2]
+    return f"آخر {_KINDS_AR.get(kind, 'ملف')}" if ar else f"the latest {kind}"
+
+
+def about_latest(w: Words) -> bool:
+    """Does a longer request speak of a latest file ("افتح آخر صورة وارسلها")?"""
+    f = w.folded
+    kinds = frozenset().union(*_LATEST_KINDS.values())
+    return any(
+        (x in _LATEST and f[i + 1] in kinds) or (x in kinds and f[i + 1] in _LATEST_AFTER) for i, x in enumerate(f[:-1])
+    )
+
+
+_TAKES = _f("خذ خذلي خذي خد خود اخذ سوي سو اعمل اعملي صور صورلي صوري التقط take capture make")
+_SAVED_AT = re.compile(r"^و?(?:احفظ|حط|خل|ضع|انقل)(?:ها|ه|يها|يه)$")
+
+
+def screenshot_to(w: Words) -> str:
+    """The folder of "خذ لقطة شاشة واحفظها على سطح المكتب", else ""."""
+    f = w.folded
+    shot = _LATEST_KINDS["screenshot"]
+    k = next((k for k in range(2, len(f)) if _SAVED_AT.match(f[k])), None)
+    if k is None and "save" in f[2:]:
+        k = f.index("save")
+    if k is None or f[0] not in _TAKES:
+        return ""
+    if not set(f[1:k]) & shot or not set(f[1:k]) <= shot | _LATEST_KINDS["image"] | _MINE | _f("and a و ثم"):
+        return ""
+    i = k + 1 + (k + 1 < len(f) and f[k] == "save" and f[k + 1] == "it")
+    return folder(w, i, len(f))
+
+
+_DOCUMENT = _f(
+    "ملاحظه الملاحظه ملاحظات تقرير التقرير مستند المستند صوره الصوره فيديو الفيديو فاتوره الفاتوره عرض العرض جدول الجدول "
+    "كتاب الكتاب درس الدرس note report document photo picture video invoice presentation spreadsheet"
+)
+
+
+def one_to_open(w: Words) -> str:
+    """The file or folder that a part of a longer request opens by its name
+    ("افتح ملاحظة 1 واقرأ اللي فيها"), as `open` takes it, else ""."""
+    f = w.folded
+    end = next((k for k in range(2, len(f)) if f[k].startswith("و") and not f[k].startswith("وال")), len(f))
+    if found := opens(w.take(0, end)):
+        return found
+    if f and f[0] in catalog.OPEN_VERBS and end >= 3 and f[1] in _DOCUMENT and (name := _name(w, 1, end)):
+        return f"Files/{name}"
+    return ""
 
 
 def same_folder(said: str, written: str) -> bool:
@@ -342,4 +545,15 @@ def written_next(w: Words) -> str:
     return _said_text(w, i)
 
 
-__all__ = ["deletes", "folder", "moves", "note_text", "opens", "records_for", "same_folder", "seconds", "written_next"]
+__all__ = [
+    "deletes",
+    "folder",
+    "moves",
+    "note_text",
+    "opens",
+    "records_for",
+    "renames",
+    "same_folder",
+    "seconds",
+    "written_next",
+]

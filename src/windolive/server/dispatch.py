@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -7,6 +8,7 @@ import re
 import time
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from urllib.parse import unquote
 from contextlib import suppress
 
@@ -17,7 +19,8 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import DIFFERS, SAVES, SEEN, STOPPED_BEFORE_SEND, UNSEEN, Brain
 from ..brain.prompt import SWITCH_KEYS
-from ..clock import ActionTiming
+from ..clock import ActionTiming, spoken_time
+from ..config import STILL_TURNS
 from ..commands import (
     FILE_ACTIONS,
     COORD_VERBS,
@@ -33,17 +36,18 @@ from ..commands import (
     parse_line,
     quote,
 )
-from ..elements import _clean_text
-from ..fast import buttons, choices, figures, files, mail, named, place, speak
+from ..elements import OPEN_CHARS, _clean_text
+from ..fast import ask_what, buttons, choices, figures, files, lacks_object, levels, mail, named, place, speak, undo
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
-from ..fast.plan import closes_as_said, finishes, jobs, longer_name, named_browser
+from ..fast.plan import closes_a_window, closes_as_said, finishes, jobs, longer_name, named_browser, parts
 from ..fast.speak import REPEATED
 from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
 from ..picture import Picture
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
+from ..decide.local import risky
 from ..safety import plain
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, has_line_break, presses_return, window_closes
 from ..tasks.routines import Recording
@@ -264,8 +268,12 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k, spellings=False) or k)
 
 
+# A question that comes from the words of the request, not from what the line does.
+BY_WORDS = "risk "
+CLEARS_TEXT = re.compile(r'menuitem "(?:delete|حذف|مسح)(?:\s.*)?"', re.IGNORECASE)
 # What one yes covers for the rest of its request (Session.said_yes).
 REWRITE = "clear it and write"
+TOGETHER = "close them all"
 LIST_FIELD = "the focused element is combobox"
 FIELD_ROLES = frozenset({"field", "combobox"})
 
@@ -306,6 +314,8 @@ class WireGate(SafetyGate):
         self.unanswered = False  # the last question ran out of time
         # The lines a fast command runs: the request itself said them.
         self.asked_for: frozenset[str] = frozenset()
+        # Windows that are closed after one question naming them all.
+        self.together: tuple[str, ...] = ()
         self.held = session.held
         self.line = session.typed_line
 
@@ -339,6 +349,8 @@ class WireGate(SafetyGate):
         task = s.tasks.get(s.current) if s.current is not None else None
         if task is not None and self._rewrites(cmd, verdict):
             return plain.rewrite_question(task.title)
+        if task is not None and cmd.raw in self.together:
+            return plain.close_all_question([parse_line(x).args["text"] for x in self.together], task.title)
         return plain.question(
             cmd,
             verdict.reason,
@@ -362,6 +374,10 @@ class WireGate(SafetyGate):
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         asked = self.question(cmd, verdict)
+        # Why, for the app's log: the rule or the score, never the names or
+        # the text in it.
+        why = re.sub(r'"[^"]*"?', '"..."', verdict.reason)[:120]
+        log(f"consent: asked for {cmd.verb} ({why})")
         with s.waiting_for_user(), s.consent_open(asked):
             approved = await s.request(
                 key,
@@ -380,6 +396,8 @@ class WireGate(SafetyGate):
         if approved is True and s.current is not None:
             if self._rewrites(cmd, verdict):
                 s.said_yes.add((s.current, REWRITE))
+            elif cmd.raw in self.together:
+                s.said_yes.add((s.current, TOGETHER))
             elif verdict.reason.startswith(LIST_FIELD):
                 s.said_yes.add((s.current, verdict.reason))
         return approved is True
@@ -395,6 +413,10 @@ class WireGate(SafetyGate):
         page = s.writing is True
         el = command_element(cmd)
         role = str(el.get("role") or "") if el else ""
+        if page and v.reason.startswith(BY_WORDS) and self._stays_on_the_page(cmd, v.target):
+            # Only the word "clear" in the request made it ask (0.9.18: a
+            # click into the text, then a second question for the delete).
+            return True
         if cmd.verb in ("el_press", "el_focus"):
             return role in FIELD_ROLES or role == "document" and s.writing is not False
         if cmd.verb in ("type", "el_type"):
@@ -410,6 +432,26 @@ class WireGate(SafetyGate):
                 return False
             return page or self._in_a_field()
         return False
+
+    @staticmethod
+    def _stays_on_the_page(cmd, target: str) -> bool:
+        """A click or a key inside the writing program in front, on nothing
+        that sends, pays or deletes by its name; its menu's own "Delete"
+        clears the text that is selected."""
+        if cmd.verb == "press":
+            return not presses_return(cmd)
+        return cmd.verb in ("click", "double", "drag", "el_press", "el_focus") and (
+            not risky(target) or bool(CLEARS_TEXT.fullmatch(target))
+        )
+
+    def _harmless_sum(self, cmd, v) -> bool:
+        """A key or a sum that goes into the Calculator: it sends, pays and
+        deletes nothing, whatever word the request has in it."""
+        if not v.reason.startswith(BY_WORDS) or not CALCULATOR.search(str(self.s.state.get("frontmost_app") or "")):
+            return False
+        if cmd.verb == "press":
+            return len(cmd.args["keys"]) == 1 and not self.held_keys()
+        return cmd.verb in ("type", "el_type") and figures.keys_of(cmd.args["text"]) is not None
 
     def _in_a_field(self) -> bool:
         """The last thing this request put the keys into is a text box."""
@@ -433,6 +475,14 @@ class WireGate(SafetyGate):
 
     def _ordered_verdict(self, cmd, v):
         v = super()._ordered_verdict(cmd, v)
+        if v.action == "confirm" and self._harmless_sum(cmd, v):
+            return Verdict("allow", "a sum in the Calculator", v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and window_closes(cmd) and cmd.raw in self.together:
+            if (self.s.current, TOGETHER) not in self.s.said_yes:
+                return v  # the first of them: the question names them all
+            return Verdict("allow", "the user said yes to closing them all", v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and window_closes(cmd) and self._folder_window(cmd):
+            return Verdict("allow", "closing a folder's window loses nothing", v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and window_closes(cmd) and (cmd.raw in self.asked_for or self._told_to_close(cmd)):
             # "Close Chrome" is the yes. The window is asked to close as its X
             # does (never killed), so an app with unsaved work still asks.
@@ -445,6 +495,14 @@ class WireGate(SafetyGate):
             if REWRITE in yes and self._rewrites(cmd, v):
                 return Verdict("allow", "the user said yes to the whole request", v.risk, v.decision_ms, v.backend)
         return v
+
+    def _folder_window(self, cmd) -> bool:
+        """Is it a File Explorer window, by the client's own list of the open
+        windows? The name alone cannot tell: a program may have the same."""
+        name = " ".join(str(cmd.args.get("text") or "").split()).casefold()[:OPEN_CHARS]
+        table = getattr(getattr(self.s, "planning", None), "elements", None)
+        named = [w for w in getattr(table, "open", ()) if name and w["title"].casefold() == name]
+        return bool(named) and all(w["app"] == "File Explorer" for w in named)
 
     def _told_to_close(self, cmd) -> bool:
         """The model writes it, but the request itself says "close Edge"."""
@@ -670,6 +728,10 @@ class WireSink(Executor):
             # How the text came out, never the text: without it a half-written
             # line could not be explained from the log (0.9.17).
             log(f"typed text ({len(cmd.args['text'])} characters) read back: {result.typed}")
+        if cmd.verb == "press" and isinstance(observed, dict) and observed.get("via") == "explorer-open":
+            result.window_came = True
+        if cmd.verb == "window" and cmd.args.get("action") == "latest_file":
+            result.found = found_file(reply.get("device"))
         if cmd.verb == "press" and isinstance(observed, dict) and isinstance(observed.get("copied"), bool):
             result.copied = observed["copied"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -677,6 +739,15 @@ class WireSink(Executor):
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
         return result
+
+
+def found_file(device) -> tuple[str, float] | None:
+    """The file a client says it found (protocol: Device.found)."""
+    found = device.get("found") if isinstance(device, dict) else None
+    name, at = (found.get("name"), found.get("at")) if isinstance(found, dict) else (None, None)
+    if not isinstance(name, str) or not name.isprintable() or '"' in name or "/" not in name:
+        return None
+    return (name, float(at)) if isinstance(at, (int, float)) and math.isfinite(at) else None
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -736,11 +807,21 @@ RECOVERY_HINTS |= {
     "tell the user with say.",
     "files_undo": "File Explorer is in front, and undo there may take back an old move or delete. Only if the "
     "user asked to undo a change to their files, write window undo_files.",
+    "files_no_latest": "Windows looked, and there is no file of that kind there. Tell the user so with say.",
+    "app_refused": "the app is on this computer, but Windows refused every way to open it. Tell the user so with say. "
+    "Do not open its website, the Store or another app instead.",
+    "onedrive_off": "no OneDrive account is set up on this computer. Tell the user so with say, and do not open "
+    "OneDrive's sign-in window.",
+    "shot_none": "the keys were pressed and Windows saved no new picture. Tell the user that the screenshot was NOT "
+    "saved. Do not press them again.",
     "files_missing": "nothing in that folder has that name, and nothing was moved. Look at the folder for its exact "
     "name, or ask the user. Never move another one.",
     "files_kept": "that is one of the user's own main folders (Desktop, Documents...), which is never deleted. "
     "Tell the user so.",
     "files_choose": "several things there have that name. Write the line again with the whole name and its ending.",
+    "files_taken": "something there has that new name already, and nothing was renamed or replaced. Tell the user with "
+    "say, and ask for another name.",
+    "files_named": "it has that name already, so nothing was renamed. Tell the user so.",
     "files_none": "no file is selected in the folder in front. If an earlier request already moved it, open the "
     "folder it went to and look there. Press the file once (press #N) so it is selected, then "
     "write the same line again.",
@@ -766,6 +847,10 @@ RECOVERY_HINTS |= {
     "through the program's own menu, one step at a time, looking after each.",
     "save_exists": "a file with that name is there already and was not replaced. Tell the user with say, and ask for "
     "another name.",
+    "save_folder": "a folder there has that very name, and nothing was saved. Ask the user with say what the file "
+    "shall be called, and write nothing else.",
+    "save_not": "the document is still open and was NOT saved; the Save as window was closed again. Tell the user "
+    "exactly that with say. Never say it was saved.",
     "save_unseen": "the program did not open its Save as window. Look at the screen for what is in the way.",
     "save_asks": "the file is not on the disk yet. Look at the screen: the program may be asking something, and the "
     "user answers that. Never say it was saved.",
@@ -782,8 +867,8 @@ RECOVERY_HINTS |= {
 # Refused by the client before anything was posted: safe in every mode too.
 NOT_POSTED_ERRORS = (
     "taskbar_click", "open_not_front", "brightness", "brightness_same", "brightness_short", "volume", "files_undo", "folder_exists", "folder_name",
-    "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
-    "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_unseen", "save_asks", "field_no_text",
+    "files_no_latest", "app_refused", "onedrive_off", "shot_none", "files_missing", "files_choose", "files_kept", "files_none", "files_look", "files_same", "files_taken", "files_named", "files_failed", "files_place", "radio", "radio_none", "bin", "recording_unseen", "recording_none",
+    "recording_pick", "recording_other", "recording_failed", "files_folder", "icons", "save_app", "save_exists", "save_folder", "save_not", "save_unseen", "save_asks", "field_no_text",
     "app_busy",
 )  # fmt: skip
 ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("option", "d"))))
@@ -791,7 +876,16 @@ ADDRESS_KEYS = frozenset(map(frozenset, (("control", "l"), ("control", "t"), ("o
 TWICE = frozenset(
     fold(w) for w in "مرتين ثلاث مرات كرر كررها كرره كمان ثاني ثانيه again twice times repeat copies".split()
 )
+CLOSE_NAMES = re.compile(r"\s*(?:close|[إا]غلاق|[أا]غلق|×|✕)(?:\s|$)", re.IGNORECASE)
 CALCULATOR = re.compile(r"calculator|حاسبة", re.IGNORECASE)
+# The Calculator's own names for its display and for the keys of a sum: the
+# same in every language of Windows.
+DISPLAY_IDS = frozenset({"CalculatorResults", "CalculatorAlwaysOnTopResults"})
+SUM_KEY_IDS = re.compile(r"(?:num\d|plus|minus|multiply|divide|equal|decimalSeparator)Button", re.IGNORECASE)
+CLEAR_KEY_IDS = re.compile(r"clear(?:Entry)?Button|backSpaceButton", re.IGNORECASE)
+CLEARS_DISPLAY = ({"escape"}, {"delete"}, {"forwarddelete"})
+READ_WAITS_S = (0.15, 0.3, 0.6)  # the display changes a moment after the last key
+SWITCH_ROLES = frozenset({"button", "checkbox", "menuitem"})
 NEW_PAGE_NAMES = re.compile(r"\b(?:blank|new)\b|فارغ|جديد", re.IGNORECASE)
 MAX_AGAIN = 4  # copies of a step that already worked before the task stops
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
@@ -850,16 +944,21 @@ class SessionBrain(Brain):
         self._by = 0
         self._did_from = 0  # the record's steps before this one were looked at already
         self.job = Job()
-        self._again = 0
+        self._again = self._again_seen = 0
         self._told_language = False
         self._told_type_into = False
-        self._told_calculator = False
+        self._told_keys = False
+        self._changes = self._noted = 0  # what `_note_progress` has counted already
+        self._noted_once = False
+        self._read = None  # the last sum whose result was read, never twice
         self._blank_looks = 0  # turns in a row on a page that gives no text
         self._told_numbers = False
         self._planned = False  # a model writes the lines
         # (earlier request, Windolive's question) this request may be the
         # answer to: names in them were put before the user too.
         self.answers = ("", "")
+        self.meanings = ""  # what the user's own words in this request stand for («ذاكرتي»), or a lesson's next step
+        self._told_open = False
         self._address = ""  # "bar": the browser's address bar was just asked for; "open": its link opened
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
@@ -902,8 +1001,8 @@ class SessionBrain(Brain):
 
     @property
     def refusals(self) -> list[Command]:
-        """Every line of this brain that the client or the gate turned down."""
-        return [s.cmd for s in self.job.refusals(self._by)]
+        """The lines of this brain that were turned down and never made up for."""
+        return self.job.never_done(self._by)
 
     @property
     def _did(self) -> list[Command]:
@@ -926,7 +1025,85 @@ class SessionBrain(Brain):
             sent = self.last_result is not None and self.last_result[0] is cmd
             self.job.add(cmd, OK, proof=self.last_result[2] if sent else "", by=self._by)
 
+    @staticmethod
+    def _content(text: str) -> set[str]:
+        """The words and numbers of `text` that say something, in any of the
+        forms they are said in ("للدمام", "الدمام")."""
+        out = {n for n in figures.numbers(text)}
+        for w in re.findall(r"[^\W\d_]+", text):
+            w = fold(w)
+            for lead in ("و", "لل", "بال", "ال", "ل", "ب"):
+                if w.startswith(lead) and len(w) - len(lead) >= 3:
+                    w = w[len(lead) :]
+            if len(w) >= 3:
+                out.add(w)
+        return out
+
+    def _note_progress(self, table) -> None:
+        """What the last turn brought, read from Windows' own list of the
+        controls and from the record; never from what the model says."""
+        job = self.job
+        moved = (changes := getattr(self.ring, "changes", 0)) > self._changes
+        self._changes = changes
+        did = [s for s in job.worked(self._by, self._noted) if s.cmd.verb in MUTATING]
+        self._noted = len(job.steps)
+        app = self.frontmost_app() or ""
+        web = is_browser(app)
+        brought, names = {f"app:{app}"}, set()
+        elements = list(table.elements.values()) if table is not None else []
+        said = self._content(" ".join((self.task, *self.answers)))
+        job.empty = []
+        for el in elements:
+            name = " ".join(str(el.get("title") or el.get("label") or el.get("placeholder") or "").split())[:60]
+            if el.get("page"):
+                brought.add("page:" + str(el["page"]))
+            if el.get("role") not in FIELD_ROLES:
+                names.add(re.sub(r"\d+", "#", f"{el.get('role')}:{name}"))  # a clock or a counter is no news
+                continue
+            value = str(el.get("value") or "").strip()
+            if value and self._content(value) & said:
+                # A field counts when it holds what the user said; written
+                # wrong, or written again, it is no step forward.
+                job.filled[name or "?"] = value[:60]
+                brought.add(f"field:{name}={fold(value)}")
+            elif not value and name and el.get("enabled") is not False and (el.get("page") or not web):
+                job.empty.append(name)
+        for step in did:
+            line = step.cmd
+            if line.verb in ("type", "el_type"):
+                if not web and step.proof == SEEN:
+                    brought.add("wrote:" + line.args["text"])
+            elif step.proof == SEEN or moved and not (elements and line.verb == "scroll"):
+                el = command_element(line)
+                on = f"{el.get('role')}:{el.get('title') or el.get('label')}" if el else line.raw
+                brought.add(f"did:{line.verb}:{on}")
+            elif moved and (job.page_unread or getattr(self.elements, "unread", False)):
+                brought.add(f"moved:{changes}")
+        if self._noted_once or job.seen:
+            # A step skipped because it ran already is counted by its own guard
+            # (MAX_AGAIN), which says that very step was repeated.
+            skipped, self._again_seen = self._again > self._again_seen, self._again
+            job.note_progress(brought, names, counts=not (self._cut_in or skipped))
+        else:
+            job.seen |= brought | names
+        self._noted_once = True
+
+    def _long_job(self) -> bool:
+        return self.cfg.goes_on and self._planned and self.on_windows()
+
+    def _stands_still(self):
+        return self._long_job() and self.job.still >= STILL_TURNS
+
+    def _pauses(self, why):
+        if not self._long_job():
+            return None
+        self.job.paused = "still" if why == "still" else "long"
+        ar = any(is_arabic(w) for w in self.task.split())
+        return speak.paused(self.job.paused, list(self.job.filled.values())[-4:], self.job.empty[:4], ar)
+
     async def _looked(self, table) -> None:
+        if self._planned and self.on_windows():
+            self._note_progress(table)
         if not (self._planned and table is not None and self.on_windows() and is_browser(self.frontmost_app())):
             return
         inside = [e for e in table.elements.values() if e.get("page") or e.get("role") == "document"]
@@ -1176,6 +1353,13 @@ class SessionBrain(Brain):
             self.job.just_ran = self._once(cmd)
             if cmd.verb == "press" and "printscreen" in cmd.args["keys"]:
                 s.last_picture = (s.clock.now(),)
+            if (found := self.last_result[1].found) is not None:
+                self.job.found = found
+                when = spoken_time(datetime.fromtimestamp(found[1]), False)
+                self.feedback.append(
+                    f'Windows looked: the newest one is "{found[0]}", from {when}. That is the file the user means. '
+                    "Write that exact name in the next line, and look for no other."
+                )
             self._recoveries = 0
             if self.job.owed is not None and self._makes_up_for(cmd, self.job.owed[0]):
                 self.job.owed = None
@@ -1191,7 +1375,11 @@ class SessionBrain(Brain):
         """The action of a line whose result is what a task is about: when it
         fails, nothing else on the screen shows that."""
         action = cmd.args.get("action") if cmd.verb == "window" else ""
-        return action if action in (*FILE_ACTIONS, "delete_files", "save_as", "record_start", "record_stop") else ""
+        return (
+            action
+            if action in (*FILE_ACTIONS, "rename_file", "delete_files", "save_as", "record_start", "record_stop")
+            else ""
+        )
 
     def _makes_up_for(self, cmd, action) -> bool:
         """May this line, which worked, have done what the refused one did not?"""
@@ -1214,7 +1402,15 @@ class SessionBrain(Brain):
         named = [o for o in choice.options if (w := {fold(x) for x in re.findall(r"\w+", o)}) and w <= said]
         return len(named) == 1
 
+    def _press_is_all(self):
+        return not self.on_windows() or buttons.only_a_press(clean(self.task).folded) and not jobs(self.task)
+
+    def _did_nothing(self):
+        return self.on_windows() and self._planned and not self.job.acted()
+
     def _asks(self):
+        if self.job.missing:
+            return ask_what(self.job.missing, any(is_arabic(w) for w in self.task.split()))
         return choices.question(self.job.asking) if self.job.asking is not None else None
 
     def _finished_by(self):
@@ -1299,13 +1495,21 @@ class SessionBrain(Brain):
         2. A delete goes only to a name the user said (or that Windolive
            put before them in its question): never to one the model chose.
         3. A text that was written is not written a second time beside itself.
+        4. A text that nobody gave is not made up: the user is asked for it.
+        5. A setting of the PC that the request does not name stays as it is.
+        6. What is made, saved or moved goes to the place the request names.
         """
+        if (why := self._other_setting(cmd) or self._other_folder(cmd)) is not None:
+            return why
         if cmd.verb in ("type", "el_type"):
+            if self._text_is_missing():
+                self.job.missing = "write"
+                return "the user did not say what to write, and is asked for it now"
             return self._written_already(cmd)
         if cmd.verb != "window":
             return None
         action, text = cmd.args.get("action"), str(cmd.args.get("text") or "")
-        named_files = action == "delete_files" or action in FILE_ACTIONS and " > " in text
+        named_files = action in ("delete_files", "rename_file") or action in FILE_ACTIONS and " > " in text
         if (named_files or action == "empty_bin") and any(
             s.state == OK and s.cmd.raw == cmd.raw for s in self.job.steps
         ):
@@ -1313,7 +1517,7 @@ class SessionBrain(Brain):
                 "Windows did exactly this already in this request, and checked it. It is not done twice: go on with "
                 "what is left of the request, or write done if nothing is left"
             )
-        if action == "delete_files":
+        if action == "delete_files" and not (self.job.found and text == self.job.found[0]):
             name = re.sub(r"\.\w{1,5}$", "", text.rpartition("/")[2].strip())
             heard = " ".join((self.task, *self.answers))
             said = {stem(w) for w in (*split(heard).folded, *clean(heard).folded)}
@@ -1324,6 +1528,96 @@ class SessionBrain(Brain):
                     "it, and write nothing else"
                 )
         return None
+
+    @staticmethod
+    def _picks_a_file(cmd) -> bool:
+        """A line that works on one file: by its name, or by a double click."""
+        text = str(cmd.args.get("text") or "")
+        if cmd.verb == "open":
+            return "/" in text and "://" not in text and " new folder " not in text
+        action = cmd.args.get("action") if cmd.verb == "window" else ""
+        return (
+            cmd.verb == "double"
+            or action in ("select_file", "delete_files", "rename_file")
+            or (action in FILE_ACTIONS and " > " in text)
+        )
+
+    def _text_is_missing(self) -> bool:
+        """ "اكتب في المفكرة", and no words to write: 0.9.18 wrote a greeting
+        of its own and called it done. The question before may hold them
+        ("اكتب مرحبا" ... "وين أكتبه؟" ... "اكتبه في المفكرة")."""
+        if lacks_object(self.task) != "write":
+            return False
+        before = self.answers[0]
+        return not (before and place.asks_to_write(before) and lacks_object(before) is None)
+
+    def _heard(self) -> list[str]:
+        """The words this request rests on: its own, those of the question it
+        answers, and what the user's own words in it stand for."""
+        return clean(" ".join((self.task, *self.answers, self.meanings))).folded
+
+    def _other_setting(self, cmd) -> str | None:
+        what = None
+        if cmd.verb == "window":
+            what = levels.changes(action=str(cmd.args.get("action") or ""))
+        elif cmd.verb == "press":
+            what = levels.changes(keys=cmd.args["keys"])
+        elif cmd.verb == "el_press" and (el := command_element(cmd)) and el.get("role") in SWITCH_ROLES:
+            # A row of the Settings app's own list only shows its page.
+            what = next((w for n in element_names(el) if (w := levels.changes(switch=n))), None)
+        if what is None or levels.names(self._heard(), what):
+            return None
+        return (
+            f"it changes the PC's {what}, and the user did not speak of that. Leave the settings nobody asked about "
+            "as they are, and go on with what was asked"
+        )
+
+    def _other_folder(self, cmd) -> str | None:
+        """A new folder or a saved file, put where the user did not say."""
+        text = str(cmd.args.get("text") or "")
+        if cmd.verb == "open" and undo.NEW_FOLDER in text:
+            where = text.partition(undo.NEW_FOLDER)[0]
+        elif cmd.verb == "window" and cmd.args.get("action") == "save_as" and "/" in text:
+            where = text.rpartition("/")[0]
+        else:
+            return None
+        said = named.places(clean(self.task))
+        if not said or named.inside(where, said):
+            return None
+        return f'the user said where it goes: "{said[-1]}". Write that folder in the line, not "{where}"'
+
+    def _closes_by_hand(self, cmd) -> str | None:
+        """0.9.18: "close the window about X" was a press on a cross, which
+        closed another window. Windows closes the one that is named, and looks
+        that this one is gone."""
+        if cmd.verb == "press":
+            by_hand = set(cmd.args["keys"]) == {"option", "f4"}
+        else:
+            el = command_element(cmd) if cmd.verb == "el_press" else None
+            by_hand = bool(el) and any(CLOSE_NAMES.match(n) for n in element_names(el))
+        if not by_hand or not closes_a_window(self.task):
+            return None
+        return (
+            'a cross or a key closes whatever is there, which may be another window. Write window close "NAME" with '
+            "that window's title as the list of open windows names it"
+        )
+
+    def _opens_by_name(self, cmd) -> str | None:
+        """A named file is opened by its name, which Windows finds, before
+        anything is clicked by its looks. Said once: what the user means may
+        be inside the window in front."""
+        if cmd.verb not in ("click", "double") or self._told_open or is_browser(self.frontmost_app()):
+            return None
+        if any(s.cmd.verb == "open" for s in self.job.steps):
+            return None
+        name = next((n for part in parts(self.task) if (n := named.one_to_open(clean(part)))), "")
+        if not name:
+            return None
+        self._told_open = True
+        return (
+            f"the user named what to open. Write open {quote(name)}: Windows finds it by its name, wherever it is. Only "
+            "if that fails, or it is something inside the window in front, click it"
+        )
 
     def _written_already(self, cmd) -> str | None:
         """0.9.17: asked to look at what it had written, a weak model wrote
@@ -1351,6 +1645,134 @@ class SessionBrain(Brain):
                     return None
         return None
 
+    def _in_calculator(self) -> bool:
+        return bool(CALCULATOR.search(self.frontmost_app() or ""))
+
+    def _sum_by_hand(self, cmd) -> str | None:
+        """A sum goes into the Calculator once, whole, as typed keys. 0.9.17:
+        "press #5" for the digit 5 pressed the memory key that had number 5 in
+        the list. 0.9.18: 12*7= was typed, then pressed again key by key over
+        the right answer."""
+        if not self._in_calculator():
+            return None
+        asked = figures.asked_sum(self.task)
+        if asked is None and len(figures.numbers(self.task)) < 2:
+            return None
+        write = f'type "{asked[0]}="' if asked else 'type "25*4=" (with the user\'s numbers)'
+        by_key = (
+            "a number after # is a place in the list, never the digit on the key. Write the whole sum in one line "
+            f"instead: {write}, then read the result"
+        )
+        if cmd.verb in ("el_press", "click", "double"):
+            el = command_element(cmd) or (self._hit(cmd.args["x"], cmd.args["y"]) if "x" in cmd.args else None) or {}
+            key = str(el.get("id") or "")
+            if SUM_KEY_IDS.fullmatch(key):
+                return by_key
+            if cmd.verb != "el_press" or CLEAR_KEY_IDS.fullmatch(key) or self._told_keys:
+                return None
+            self._told_keys = True  # a key whose job nobody knows: said once
+            return by_key
+        if (
+            cmd.verb == "press"
+            and asked
+            and len(cmd.args["keys"]) == 1
+            and re.fullmatch(r"[\d+*/.-]", cmd.args["keys"][0])
+        ):
+            return f"write the whole sum in one line: {write}"
+        if cmd.verb not in ("type", "el_type"):
+            return None
+        text = cmd.args["text"].strip()
+        keys = figures.keys_of(text)
+        if asked and re.fullmatch(r"[\d\s.,+*/=×÷−-]+", text) and (keys != asked[0] or not text.endswith("=")):
+            return f"the user's sum is {asked[0]}. Write it whole, in one line: {write}"
+        if keys and self._on_display(keys):
+            return (
+                f"{keys}= is in the Calculator already, and a second time would change the result. Read what it shows "
+                "and tell the user"
+            )
+        return None
+
+    def _on_display(self, keys: str) -> bool:
+        """Is this sum the last thing written, and nothing cleared it since?"""
+        for step in reversed(self.job.worked()):
+            line = step.cmd
+            if line.verb in ("type", "el_type"):
+                return figures.keys_of(line.args["text"]) == keys
+            if line.verb == "press" and set(line.args["keys"]) in CLEARS_DISPLAY:
+                return False
+            if line.verb == "el_press" and CLEAR_KEY_IDS.fullmatch(str((command_element(line) or {}).get("id") or "")):
+                return False
+        return False
+
+    async def _read_result(self) -> str | None:
+        """A sum was written into the Calculator: the code reads the display
+        and works the sum out itself. The same number ends a request that was
+        only the sum; any other number is never told as the answer."""
+        step = next((s for s in reversed(self.job.worked()) if s.cmd.verb in MUTATING), None)
+        if step is None or step is self._read or step.cmd.verb not in ("type", "el_type") or not self._in_calculator():
+            return None
+        if not self.on_windows() or (keys := figures.keys_of(step.cmd.args["text"])) is None:
+            return None
+        again, self._read = self._read is not None, step
+        asked = figures.asked_sum(self.task)
+        right = figures.worked_out(asked[0] if asked else keys)
+        self.job.sum, self.job.display = keys, ""
+        shows = None
+        for wait in READ_WAITS_S if right is not None else ():
+            await asyncio.sleep(wait)
+            if (shows := await self._display()) is not None and figures.same(shows, right):
+                break
+        if shows is None:
+            log("calculator: the display could not be read")
+            self.feedback.append(
+                f"{keys}= is written, and the Calculator's display could not be read as text. Do not write it again: "
+                "tell the user what the screenshot shows."
+            )
+            return None
+        self.job.display = figures.plain(shows)
+        if figures.same(shows, right):
+            log("calculator: the display and the worked-out result are the same")
+            self._read = self.job.proved(step)
+            if asked and asked[1]:
+                ar = any(is_arabic(w) for w in self.task.split())
+                return f"الجواب {self.job.display}" if ar else f"The answer is {self.job.display}"
+            self.feedback.append(
+                f"The Calculator shows {self.job.display}, and that is right. Leave the Calculator as it is and go on "
+                "with the rest of the task."
+            )
+            return None
+        log("calculator: the display and the worked-out result differ")
+        if not again:
+            self._done_summary = None  # one more try, from an empty display
+        self.feedback.append(
+            f"The Calculator shows {self.job.display}, but {asked[0] if asked else keys} is {figures.plain(right)}. "
+            + (
+                "It was written twice: do not write it again, and tell the user with say that the result could not be "
+                "confirmed."
+                if again
+                else f'Something was there before it. Write press escape, then type "{asked[0] if asked else keys}=".'
+            )
+        )
+        return None
+
+    async def _display(self):
+        """The number on the Calculator's display, from Windows' own text."""
+        ask = getattr(self.executor.s, "ax_reply", None)
+        reply = await ask(1.2) if ask is not None else None
+        for el in (reply or {}).get("elements") or ():
+            if isinstance(el, dict) and el.get("id") in DISPLAY_IDS:
+                return figures.shown(str(el.get("title") or ""))
+        return None
+
+    def _wrong_result(self):
+        """A sum whose answer the code did not find on the display."""
+        if not self.job.sum:
+            return False
+        last = next(
+            (s for s in reversed(self.job.worked()) if figures.keys_of(str(s.cmd.args.get("text") or ""))), None
+        )
+        return last is None or last.proof != SEEN
+
     def _better_way(self, cmd) -> str | None:
         """Why this line is surely not what the user asked for, and what is;
         None for every other line."""
@@ -1365,21 +1787,10 @@ class SessionBrain(Brain):
             if is_arabic(self.task) and not is_arabic(text) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4:
                 self._told_language = True
                 return "the user speaks Arabic. Write the same line again with its words in Arabic"
-        if (why := self._other_numbers(cmd)) is not None:
+        if (why := self._other_numbers(cmd) or self._opens_by_name(cmd) or self._closes_by_hand(cmd)) is not None:
             return why
-        if (
-            cmd.verb == "el_press"
-            and not self._told_calculator
-            and CALCULATOR.search(self.frontmost_app() or "")
-            and len(figures.numbers(self.task)) >= 2
-        ):
-            # 0.9.17: "press #5" for the digit 5 pressed the memory key that
-            # had number 5 in the list.
-            self._told_calculator = True
-            return (
-                "a number after # is a place in the list, never the digit on the key. Write the whole sum in one line "
-                'instead: type "25*4=" (with the user\'s numbers), then read the result'
-            )
+        if (why := self._sum_by_hand(cmd)) is not None:
+            return why
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
             if keys == {"cmd", "x"} and not POWER_WORDS & set(words):
@@ -1483,6 +1894,12 @@ class SessionBrain(Brain):
                 if not named.same_folder(to, line.rpartition(" > ")[2]):
                     # Moved to where it was already, and called done (0.9.9).
                     return f'the user said where it goes: "{to}". Write that folder in the line'
+        if self.job.found is None and named.about_latest(clean(self.task)) and self._picks_a_file(cmd):
+            return (
+                "which file is the newest is Windows' to say, not yours to read off the screen. Write window "
+                'latest_file "FOLDER/KIND" first ("Files/screenshot", "Downloads/pdf", "Pictures/image"; kinds: file, '
+                "image, screenshot, video, audio, document, pdf, word, excel): its answer is the exact name to use"
+            )
         if cmd.verb == "drag" and files.moves_files(words) and not {"اسحب", "drag"} & set(words):
             return (
                 "a drag drops a file wherever it lands. Select the file with one press, then write window move_files "

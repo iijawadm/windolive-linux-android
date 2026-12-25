@@ -34,6 +34,36 @@ def local_now() -> str:
     return f"{day} {now:%Y-%m-%d %H:%M}"
 
 
+_DAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+_MONTHS = (
+    "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split(),
+    "January February March April May June July August September October November December".split(),
+)
+
+
+def spoken_time(when: datetime, ar: bool, now: datetime | None = None) -> str:
+    """A time as a person says it: 13:02:56 is "1:02 ظهراً"; with its day
+    when that is not today, and its year when that is not this one."""
+    now = now or datetime.now()
+    h = when.hour
+    if ar:
+        part = "صباحاً" if h < 12 else "ظهراً" if h < 15 else "عصراً" if h < 18 else "مساءً"
+    else:
+        part = "AM" if h < 12 else "PM"
+    clock = f"{h % 12 or 12}:{when.minute:02d} {part}"
+    days = (now.date() - when.date()).days
+    if days == 0:
+        return clock
+    if days == 1:
+        return f"{'أمس' if ar else 'yesterday'} {clock}"
+    day = f"{when.day} {_MONTHS[0 if ar else 1][when.month - 1]}"
+    if when.year != now.year:
+        day += f" {when.year}"
+    if 0 < days < 7:
+        day = f"{_DAYS[when.weekday()]} {day}" if ar else f"{when:%A} {day}"
+    return f"{day}، {clock}" if ar else f"{day}, {clock}"
+
+
 class SessionClock:
     """Seconds since session start on the monotonic clock."""
 

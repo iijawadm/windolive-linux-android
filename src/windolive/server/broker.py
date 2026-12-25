@@ -211,9 +211,13 @@ class Broker:
     # ---------------------------------------------------- what may be said
     def backs(self, claim: str, since: float) -> bool:
         """Is there a result behind the voice's `claim` (`claimed`)? `since`:
-        when the user last spoke."""
+        when the user last spoke. The claim is about what was asked or ended
+        since then; only when there is no such request, about an older one
+        (0.9.18: a window closed minutes before backed "I closed it")."""
         now = self.now()
         ended = [r for r in self.requests if r.ended_t is not None and now - r.ended_t <= BACKED_S]
+        if any(r.asked_t >= since for r in self.requests) or any(r.ended_t >= since for r in ended):
+            ended = [r for r in ended if r.asked_t >= since or r.ended_t >= since]
         done = [r for r in ended if r.state == DONE]
         if claim == "busy":
             return any(r.state in (WAITING, RUNNING, CONSENT) for r in self.requests)
@@ -254,11 +258,10 @@ class Broker:
             if state == DONE and (steps := speak.steps(self.last_ended().steps, ar)):
                 known = f"{known[:-1]}: {('، ' if ar else ', ').join(steps)}."
         else:
-            known = _NOTHING[i]
+            known = speak.NOTHING_DONE[i]
         return known if state == stand else f"{_BEFORE[i]} {known}"
 
 
-_NOTHING = ("ما سويت شي على الجهاز لهذا الطلب.", "Nothing was done on the PC for this.")
 _BEFORE = (
     "ما بدأ طلب جديد من بعد آخر كلامك. اللي قبله:",
     "No new request began since the user last spoke. The one before it:",

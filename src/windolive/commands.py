@@ -122,7 +122,8 @@ WINDOW_ACTIONS = (
     "minimize", "maximize", "restore", "front", "close", "left", "right",
     "desktop", "restore_all", "sort_date", "sort_name", "sort_size", "sort_type",
     "undo_files", "brighter", "dimmer", "volume", "brightness", "mute", "unmute",
-    "move_files", "copy_files", "delete_files", "empty_bin", "record_start", "record_stop",
+    "move_files", "copy_files", "rename_file", "rename_back", "delete_files", "latest_file", "select_file", "empty_bin",
+    "record_start", "record_stop",
     "hide_icons", "show_icons", "save_as", "teach", "lessons", "settings", "memory", "problems", "show_moved", "bluetooth_on", "bluetooth_off",
 )  # fmt: skip
 LEVEL_ACTIONS = ("volume", "brightness")
@@ -438,11 +439,24 @@ def _window_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | No
         )
     if action in FILE_ACTIONS and not name:
         return Rejected(raw=raw, reason=f'window {action} needs a folder: window {action} "Desktop"', index=index)
-    if action == "delete_files" and not all(x.strip() for x in (name.rpartition("/")[0], name.rpartition("/")[2])):
+    if action == "rename_file":
+        what, to, new = name.rpartition(" > ")
+        at, _, old = what.rpartition("/")
+        if not new.strip() or not (at.strip() and old.strip() if to else "/" not in new and ">" not in new):
+            return Rejected(
+                raw=raw,
+                reason='window rename_file needs a folder, a name and the new name: window rename_file "Desktop/Old > '
+                'New" ("Files/Old > New" when the folder was not said)',
+                index=index,
+            )
+    if action in ("delete_files", "latest_file", "select_file") and not all(
+        x.strip() for x in (name.rpartition("/")[0], name.rpartition("/")[2])
+    ):
+        what = "image" if action == "latest_file" else "Old report"
         return Rejected(
             raw=raw,
-            reason='window delete_files needs a folder and a name: window delete_files "Desktop/Old report" '
-            '("Files/Old report" when the folder was not said)',
+            reason=f"window {action} needs a folder and {'a kind of file' if what == 'image' else 'a name'}: "
+            f'window {action} "Desktop/{what}" ("Files/{what}" when the folder was not said)',
             index=index,
         )
     if action == "save_as" and not all(x.strip() for x in (name.partition("/")[0], name.partition("/")[2])):

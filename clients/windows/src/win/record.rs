@@ -68,13 +68,8 @@ fn places() -> Vec<PathBuf> {
 
 /// The newest video in `dirs`, by when it was made.
 pub fn newest(dirs: &[PathBuf]) -> Option<PathBuf> {
-    dirs.iter()
-        .filter_map(|d| std::fs::read_dir(d).ok())
-        .flat_map(|files| files.flatten())
-        .filter(|f| f.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")))
-        .filter_map(|f| Some((f.metadata().ok()?.created().ok()?, f.path())))
-        .max()
-        .map(|(_, path)| path)
+    let video = |n: &str| n.to_ascii_lowercase().ends_with(".mp4");
+    super::files::newest(dirs, video, |m| m.created().ok()).map(|(_, path)| path)
 }
 
 /// The last recording there is.

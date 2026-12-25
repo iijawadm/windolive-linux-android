@@ -967,7 +967,7 @@ impl<T: Transport> Client<T> {
                     at,
                     error: Some(if waited.contains(id) { APP_BUSY } else { STOPPED_ERROR }.into()),
                     observed: None,
-                    device,
+                    device: device.clone(),
                 }));
                 let mut cut = std::mem::take(&mut self.cut);
                 cut.extend(cmd_ids);
@@ -1566,9 +1566,9 @@ impl<T: Transport> Client<T> {
             cmd_id: id.clone(),
             ok: false,
             at,
-            error: Some("bad_command: interrupted by the user".into()),
+            error: Some(format!("bad_command: interrupted by the user ({})", e.kind.shown())),
             observed: None,
-            device,
+            device: device.clone(),
         }));
         let nack = InputNack {
             scope,
