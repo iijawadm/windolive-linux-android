@@ -568,11 +568,10 @@ class Session(QueueSession, FastSession):
         self.broker = Broker()  # the one door; the app's sessions share the hub's
         self._cut = ""  # what ended the conversation a job belonged to
         self.jobs = Jobs()  # one record per request: what was asked, tried, answered and how it ended
-        self.open_question = None  # (brain clock, request, question): the next request may answer it
+        self.open_question = None  # OpenQuestion (fast_session.py): the next request may answer it
         self.last_picture = None  # (brain clock,): when a screenshot was last taken here
         self.last_fast_said = ""  # the words of the last fast command, for "لا، قصدي ..."
         self.fast_offer = ""  # said after the next fast command ran (an offer to keep a correction)
-        self.near_offer = None  # (brain clock, request, action id | ""): a "do you mean ...?" that waits
         self.teach_pending = None  # (brain clock, phrase, meaning): a lesson that would slow a fast command down
         self.way_left = None  # (brain clock, name, steps): a shown job waiting for the user's password
         self.numbered = None  # (brain clock, ElementTable, asked in Arabic): the numbers drawn on the app in front
@@ -1455,12 +1454,25 @@ class Session(QueueSession, FastSession):
         via = observed.get("via") if isinstance(observed, dict) else None
         log(f"timing: first action ({verb}, {via or 'done'}) {took:.2f} s after the request")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, context="", learn=None):
+    async def start(
+        self,
+        text,
+        mode=None,
+        provider=None,
+        decider=None,
+        key=None,
+        user=False,
+        context="",
+        learn=None,
+        linked=None,
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
         learn: the request may become a fast phrase when the planner does it
-        (default: user tasks; Live passes True for the user's spoken jobs)."""
+        (default: user tasks; Live passes True for the user's spoken jobs).
+        linked: (command id, sure) when the voice model says which fixed
+        command the words mean (`Session.linked` decides)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1485,7 +1497,7 @@ class Session(QueueSession, FastSession):
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             learnable = user if learn is None else learn
-            if (started := self.fast_start(text, app, mode, decider, user, learnable)) is not None:
+            if (started := self.fast_start(text, app, mode, decider, user, learnable, linked)) is not None:
                 return started
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
@@ -1874,7 +1886,7 @@ class Session(QueueSession, FastSession):
         known to have worked, in real control, and took only steady lines
         (learned.py). The model's word that it worked teaches nothing."""
         text = self.fast_learn.pop(t.id, None)
-        if text is None or result.status != "done" or result.unseen:
+        if text is None or result.status != "done" or result.unseen or b.job.linked:
             return
         if b.cfg.dry_run or b.cfg.guide or self.mode != "drive":
             return
@@ -1897,6 +1909,7 @@ class Session(QueueSession, FastSession):
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False, run=None):
         """Run an instant command as a task of its own (src/windolive/instant.py)."""
+        self.question_left()
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:

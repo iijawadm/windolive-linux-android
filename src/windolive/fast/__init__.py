@@ -47,7 +47,7 @@ from .matcher import guarded as _guarded
 from .matcher import nearest
 from .plan import finishes
 from .plan import JOB_VERBS as _JOBS
-from .plan import NO_NUMBERS, NUMBERS, Plan, Target, again, jobs
+from .plan import ASK, NO_NUMBERS, NUMBERS, PART, RUN, Plan, Target, again, jobs, link
 from .text import fold, words
 
 warm()
@@ -85,7 +85,7 @@ def _web_search_here(app: str | None) -> bool:
 
 
 __all__ = [
-    "Match", "NO_NUMBERS", "NUMBERS", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "mine", "own", "match", "named", "nearest", "numbers", "plan",
+    "ASK", "Match", "NO_NUMBERS", "NUMBERS", "PART", "RUN", "Phrases", "Plan", "Target", "again", "attempt", "buttons", "choices", "figures", "files", "finishes", "is_correction", "is_yes_or_no", "jobs", "key_of", "later", "levels", "link", "mine", "own", "match", "named", "nearest", "numbers", "plan",
     "sends_picture", "speak", "steady_lines", "teach", "undo", "ways",
 ]  # fmt: skip
 

@@ -1256,6 +1256,34 @@ def attempt(text: str) -> Plan | None:
     return None
 
 
+RUN, ASK, PART = "run", "ask", "part"  # what comes of a link
+
+
+def link(text: str, command: str, sure: bool, app_is_browser: bool = False) -> tuple[catalog.Action | None, str]:
+    """A model says that `text` means the fixed command `command`. It only
+    proposes; what comes of it is decided here:
+
+    (action, RUN)   it is sure, and nothing in the words speaks against it
+    (action, ASK)   "do you mean ...?" first: not sure, one word, a question, a "do not"
+    (action, PART)  the words hold more jobs than this one
+    (None, why)     not linked: no such command, or the words name something else"""
+    action = next((a for a in catalog.ACTIONS if a.id == command), None)
+    if action is None:
+        return None, "there is no command with that id"
+    if action.browser_only and not app_is_browser:
+        return None, "it works only in a web browser, and none is in front"
+    w = clean(text)
+    if action.id == "screenshot" and any(f in files.LATEST or stem(f) in files.LATEST for f in w.folded):
+        return None, "the user means a screenshot that exists, and this takes a new one"
+    named_one = attempt(text)
+    if named_one is not None and named_one.kind == "window":
+        return None, "the user named a window, and this is about the one in front"
+    why = guarded(text, w)
+    if why in ("sequence", "two jobs"):
+        return action, PART
+    return action, RUN if sure and why is None and len(w) >= 2 else ASK
+
+
 # --------------------------------------------------------------- the whole
 
 _JOIN = re.compile(

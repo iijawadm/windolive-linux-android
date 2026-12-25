@@ -123,7 +123,7 @@ def where_is_it(f: list[str], last_lines) -> bool:
     )
 
 
-_LATEST = _f("اخر last latest")
+LATEST = _f("اخر last latest")
 _PLAYS = _f("افتح افتحي افتحلي افتحه افتحها فتح شغل شغلي شغله شغلها وريني ورني وريه open play show")
 _OF_IT = _f(
     "تسجيل التسجيل تسجيلي فيديو الفيديو شاشه الشاشه للشاشه مقطع المقطع اللي الي سجلته سجلتها سجلناه لي هو هذا الان الحين "
@@ -137,14 +137,14 @@ _SHOWS = _f("وريني ورني وريه show")
 def last_recording(f: list[str], last_lines=()) -> bool:
     """ "افتح آخر تسجيل", "شغل الفيديو اللي سجلته"; and right after a recording
     ended, "افتحه" and "افتح تسجيل الشاشة" as well."""
-    if not f or len(f) > 7 or f[0] not in _PLAYS or not set(f[1:]) <= _OF_IT | _LATEST:
+    if not f or len(f) > 7 or f[0] not in _PLAYS or not set(f[1:]) <= _OF_IT | LATEST:
         return False
     rest = set(f[1:])
     if any(str(x).startswith("window record_stop") for x in last_lines):
         return True
     if f[0] in _SHOWS and rest & _VIDEO_ITSELF:
         return True  # "وريني تسجيل الشاشة": there is only the one that was made
-    return bool(rest & _VIDEO_ITSELF and rest & _LATEST) or bool(rest & _MADE)
+    return bool(rest & _VIDEO_ITSELF and rest & LATEST) or bool(rest & _MADE)
 
 
 _FOLDER_SAID = _f("مجلد المجلد ملف الملف مكان المكان folder place location")

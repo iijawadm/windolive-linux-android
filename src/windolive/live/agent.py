@@ -19,7 +19,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 
@@ -163,10 +163,31 @@ TOOLS = [
     ),
 ]
 
+
 # Smart mode: the voice model talks and hands every job on the computer to
 # the planner, which works from a fresh screenshot each step. No act or find:
 # a fast voice model guessing clicks from a 1 fps video is what went wrong.
-SMART_TOOLS = [t for t in TOOLS if t.name in {"check", "say", "remember", "forget", "task"}]
+def _links(tool: ToolSpec) -> ToolSpec:
+    """The task tool of a voice that has the list of fixed commands
+    (LINK_PROMPT): it may name the one that the request means."""
+    schema = tool.parameters
+    more = {
+        "command": {
+            "type": "string",
+            "description": "With delegate or change: the id of the fixed command the request means, from the list in "
+            "your instructions. Leave it out when none fits.",
+        },
+        "sure": {
+            "type": "boolean",
+            "description": "With command: true only when the request is clearly that command.",
+        },
+    }
+    return replace(tool, parameters={**schema, "properties": {**schema["properties"], **more}})
+
+
+SMART_TOOLS = [
+    _links(t) if t.name == "task" else t for t in TOOLS if t.name in {"check", "say", "remember", "forget", "task"}
+]
 
 SMART_PROMPT = f"""You are Windolive, a voice assistant that runs the user's {"Windows PC" if sys.platform == "win32" else "Mac"} for them. You hear the user live and see their screen as a video.
 
@@ -204,6 +225,12 @@ Other voices: you may also hear a phone call, a video, music or another assistan
 If a delegated task fails because the AI service is busy or offline, say so once, briefly; do not repeat the explanation every turn.
 
 Answer in the language the user speaks (Arabic when they speak Arabic). Keep replies short."""
+
+COMMAND_ID = re.compile(r"[a-z]+(?:_[a-z]+)*")
+LINK_PROMPT = """
+
+Fixed commands: the app does each of these at once. The user may ask for one in any language, dialect or wording. When you delegate such a request, still pass the user's own words as text, and add command = its id. Set sure = true only when the request is clearly that command and nothing more; when it may be, or you did not hear it all, set sure = false and the app asks the user "do you mean ...?". Use an id from this list and no other. Leave command out when the request is about something else, holds several jobs, or names an app, a window, a file or a text that the command does not cover.
+"""
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -644,6 +671,8 @@ class LiveAgent:
             f"\n\nThe user's clock when this conversation began: {local_now()}. For the time or the date later on, use "
             "the clock in the newest answer of a tool, never another time zone."
         )
+        if self.smart and self._has_fixed_commands():
+            prompt += LINK_PROMPT + fast.catalog.menu()
         if self.memory is not None:
             try:
                 prompt += self.memory.prompt_block()
@@ -657,6 +686,10 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+
+    def _has_fixed_commands(self) -> bool:
+        windows = getattr(self.s, "fast_windows", None)
+        return windows is not None and bool(windows())
 
     async def _auto_learn(self) -> None:
         """Save the steps that ran for the last request as a way, without
@@ -1336,9 +1369,11 @@ class LiveAgent:
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
-    async def tool_task(self, op: str = "status", text: str = "") -> dict:
+    async def tool_task(self, op: str = "status", text: str = "", command: str = "", sure: bool = False) -> dict:
         if op in SENDING_OPS and text.strip() and (ran := self._ran_already()) is not None:
             return ran
+        if COMMAND_ID.fullmatch(str(command)):
+            return await self._task(op, text, linked=(command, sure is True))
         return await self._task(op, text)
 
     def _ran_already(self) -> dict | None:
@@ -1405,7 +1440,7 @@ class LiveAgent:
         await self._until_quiet()
         await self.backend.send_text(NUDGE_NOTE.format(text))
 
-    async def _task(self, op: str = "status", text: str = "") -> dict:
+    async def _task(self, op: str = "status", text: str = "", linked: tuple[str, bool] | None = None) -> dict:
         s = self.s
         if op in ("delegate", "change"):
             if not text.strip():
@@ -1433,6 +1468,9 @@ class LiveAgent:
                         "About the user (use it to pick apps, sites and profiles; it does not change "
                         "how you answer: command lines only): " + "; ".join(facts)[:800]
                     )
+            # For the app's own log: how much was heard, never the words.
+            link = f"linked to {linked[0]!r}, {'sure' if linked[1] else 'not sure'}" if linked else "no fixed command"
+            print(f"live step: a request of {len(text.split())} words, {link}", file=sys.stderr, flush=True)
             try:
                 # The live model wrote this text: never a user task for memory.
                 # It is the user's spoken job in a few words, so a job that
@@ -1443,6 +1481,7 @@ class LiveAgent:
                     user=False,
                     context=context,
                     learn=True,
+                    linked=linked,
                     started=lambda t, said=text: self._queued_started(said, t),
                 )
             except ValueError as exc:

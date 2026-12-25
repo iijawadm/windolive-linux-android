@@ -53,6 +53,10 @@ class Job:
     # The client asked which one and the request names none: the code puts
     # the question (fast.choices.Choice), never the model.
     asking: object | None = None
+    # A fixed command the planner says the request may mean: the code asks
+    # "do you mean ...?" (fast.catalog.Action).
+    near: object | None = None
+    linked: bool = False  # a fixed command ran because the model said so: its words are not learned from that
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from .. import fast, instant
 from ..commands import element_name, parse_line, quote
@@ -23,6 +24,7 @@ from ..platforms import resolve_platform
 
 PICTURE_S = 900.0  # "أرسل التصوير" is about the last screenshot for this long
 TARGET_S = 180.0  # "صغرها" is about the last command's window for this long
+MAX_REQUEST = 2000  # characters of a request that a question is about
 QUESTION_S = 180.0  # a new request may answer the planner's question for this long
 DRAFT_S = 600.0  # "send it to Sami" is about the message opened without a receiver for this long
 UNDO_DEEP = 20  # how many direct commands are kept for "تراجع", newest last
@@ -104,6 +106,22 @@ def freehand_hint(text):
     return FREEHAND_HINT if _FREEHAND & set(fast.words(text)) else None
 
 
+NOT_IT = "not it"
+
+
+class OpenQuestion(NamedTuple):
+    """The one question of ours that waits for an answer."""
+
+    t: float  # brain clock
+    request: str  # what it is about
+    question: str
+    # What answers it: "yes" (do you mean `about`?), "name" (what to open or
+    # write), "" (any words: the planner is told of the question), NOT_IT (the
+    # words after it were another request: only that one's planner is told).
+    waits: str = ""
+    about: str = ""  # "yes": the fixed command's id
+
+
 class FastSession:
     """Mixed into Session. State: `_fast_phrases`, `last_fast`,
     `fast_runs`, `fast_choice`, `fast_target`, `fast_done`,
@@ -135,7 +153,6 @@ class FastSession:
                 "last_picture",
                 "teach_pending",
                 "way_left",
-                "near_offer",
             )
         }
         phrases = self._fast_phrases
@@ -164,7 +181,8 @@ class FastSession:
             return
         shift = short["t0"] - self.clock.t0_mono  # that session's clock -> this one's
         for name, (t, *rest) in short["marks"].items():
-            setattr(self, name, (t + shift, *rest))
+            made = OpenQuestion._make if name == "open_question" else tuple
+            setattr(self, name, made((t + shift, *rest)))
         if (c := short["choice"]) is not None:
             self.fast_choice = replace(c, t=c.t + shift)
         self.fast_ops = [replace(o, t=o.t + shift) for o in short.get("ops", [])]
@@ -201,8 +219,16 @@ class FastSession:
             self.fast_ops.pop()
         self._undo_t = self.clock.now()
 
-    def note_question(self, request: str, question: str) -> None:
-        self.open_question = (self.clock.now(), str(request)[:300], str(question)[:400])
+    def note_question(self, request: str, question: str, waits: str = "", about: str = "") -> None:
+        # A request may hold a whole message, and its last words count.
+        self.open_question = OpenQuestion(
+            self.clock.now(), str(request)[:MAX_REQUEST], str(question)[:400], waits, about
+        )
+
+    def question_left(self) -> None:
+        """A direct command ran instead of an answer: the question is over."""
+        if self.open_question is not None and self.open_question.waits == NOT_IT:
+            self.open_question = None
 
     def question_hint(self) -> str | None:
         """For the planner: the question the user may be answering now. Told
@@ -251,8 +277,9 @@ class FastSession:
                 target = fast.Target(name) if name and p.args["action"] != "close" else None
         self.note_target(target)
 
-    def fast_start(self, text, app, mode, decider, user, learn):
-        """The task that does `text` without a model, or None."""
+    def fast_start(self, text, app, mode, decider, user, learn, linked=None):
+        """The task that does `text` without a model, or None. `linked`:
+        (command id, sure), what the voice model says the words mean."""
         if not self.fast_windows():
             return None
         phrases = self.fast_phrases()
@@ -327,7 +354,7 @@ class FastSession:
             else:
                 self._fast_write(mine.used, used)
             return started
-        return self._fast_rest(text, said, app, mode, decider, user, learn, phrases)
+        return self._fast_rest(text, said, app, mode, decider, user, learn, phrases, linked)
 
     def fast_mine(self):
         """«ذاكرتي» of this user: on disk only while Memory is on."""
@@ -415,7 +442,7 @@ class FastSession:
         hint, self.mine_hint = self.mine_hint, None
         return hint
 
-    def _fast_rest(self, text, said, app, mode, decider, user, learn, phrases):
+    def _fast_rest(self, text, said, app, mode, decider, user, learn, phrases, linked=None):
         """`text` (the request, with the user's own words already read as
         what they mean) as a direct command, or None."""
         if (name := fast.teach.watch(text)) is not None:
@@ -472,6 +499,14 @@ class FastSession:
                 intent.kind != "open" or "://" in intent.text or intent.text.startswith("mailto:")
             ):
                 return None  # start() runs it
+            action, how = self.linked(text, *linked) if linked else (None, "")
+            if action is not None and how == fast.RUN:
+                # The model knows the wording, the code knows the command: it
+                # runs like any other, and its words are not learned from this.
+                log(f"fast command: linked to {action.id!r}")
+                return self._run_plan(said, self._known_plan(action, said), mode, decider, user, False)
+            if action is not None and how == fast.ASK and self.open_question is None:
+                return self.start_question(said, self.ask_near(said, action), user=user)
             plan = fast.attempt(text, platform=self.platform, phrases=phrases)
             if plan is None and intent is not None and not phrases.blocked(fast.key_of(text)):
                 line = f"open {quote(intent.text)}"
@@ -485,7 +520,7 @@ class FastSession:
                     tries=True,
                 )
         if plan is None and (question := self._near_question(text, said, app, phrases)) is not None:
-            return self.start_reply(said, question, user=user)
+            return self.start_question(said, question, user=user)
         if plan is None:
             log(f"fast command: none ({why})")
             if (hint := freehand_hint(text)) and not self.mine_hint:
@@ -599,7 +634,7 @@ class FastSession:
                 q = "وش أفتح لك؟" if ar else "What shall I open?"
             else:
                 q = "وش أكتب لك؟" if ar else "What shall I write?"
-            self.near_offer = (self.clock.now(), said, "")
+            about, waits = "", "name"
         else:
             key = fast.key_of(text)
             if phrases.blocked(key):
@@ -607,20 +642,59 @@ class FastSession:
             near = fast.nearest(text, fast.files.is_browser(app or ""))
             if near is None:
                 return None
-            q = f"تقصد «{near.label}»؟" if ar else f"Do you mean “{near.said(False)}”?"
-            self.near_offer = (self.clock.now(), said, near.id)
+            return self.ask_near(said, near)
         self.last_fast = None  # "لا" now answers the question; it corrects nothing
-        self.note_question(said, q)
+        self.note_question(said, q, waits, about)
         log("fast command: not clear enough; the user is asked")
         return q
+
+    @staticmethod
+    def near_words(said, action) -> str:
+        return f"تقصد «{action.label}»؟" if arabic(said) else f"Do you mean “{action.said(False)}”?"
+
+    def ask_near(self, said, action) -> str:
+        """The question "do you mean ...?" about a fixed command, noted: a
+        yes runs it (`_near_answer`)."""
+        q = self.near_words(said, action)
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.note_question(said, q, "yes", action.id)
+        log(f"fast command: may be {action.id!r}; the user is asked")
+        return q
+
+    def linked(self, text, command, sure):
+        """What comes of a model's word that `text` means the fixed command
+        `command` (fast/plan.py `link`)."""
+        if self.fast_phrases().blocked(fast.key_of(text)):
+            return None, "the user said that these words mean something else"
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else "")
+        return fast.link(text, command, bool(sure), fast.files.is_browser(app))
+
+    @staticmethod
+    def _known_plan(action, said, **more):
+        """A fixed command as a plan for the request `said`."""
+        return fast.Plan(
+            action.lines,
+            action.label,
+            kind="action",
+            id=action.id,
+            key=fast.key_of(said),
+            scroll=action.scroll,
+            clears_target=True,
+            **more,
+        )
 
     def _near_answer(self, text):
         """What an answer to `_near_question` does: a Plan, a reply, or None
         when `text` is a new request (the planner still hears the question)."""
-        up, self.near_offer = self.near_offer, None
-        if up is None or not 0 <= self.clock.now() - up[0] <= QUESTION_S:
+        up = self.open_question
+        if up is not None and up.waits == NOT_IT:
+            self.open_question = None  # it was about the request before this one
             return None
-        _, said, about = up
+        if up is None or not up.waits or not 0 <= self.clock.now() - up.t <= QUESTION_S:
+            return None
+        self.open_question = up._replace(waits=NOT_IT)  # asked once: other words are a new request
+        said, about = up.request, up.about
         ar = arabic(said) or arabic(text)
         if fast.choices.is_cancel(text):
             self.open_question = None
@@ -644,15 +718,7 @@ class FastSession:
             return None
         self.open_question = None
         action = next(a for a in fast.catalog.ACTIONS if a.id == about)
-        return fast.Plan(
-            action.lines,
-            action.label,
-            kind="action",
-            id=action.id,
-            scroll=action.scroll,
-            request=said,
-            means=(said, action.said(arabic(said))),
-        )
+        return replace(self._known_plan(action, said), key="", request=said, means=(said, action.said(arabic(said))))
 
     # ----------------------------------------------------------- the choice
     def _fast_answer(self, text, app):
@@ -719,6 +785,13 @@ class FastSession:
         `_fast_answer` reads the answer. (brain, result, the code asked)."""
         from .session import NoModel
 
+        if result.status == "asked" and b.job.asking is None and b.job.near is not None:
+            near, b.job.near = b.job.near, None
+            question = self.ask_near(t.title, near)
+            self.asked.add(t.id)
+            await self.emit("say", text=question)
+            result.summary = question
+            return b, result, True
         for resumed in range(3):
             choice, b.job.asking = b.job.asking, None
             if result.status != "asked" or choice is None:
@@ -1090,6 +1163,12 @@ class FastSession:
         self.quick_task = t.id
         self.job = asyncio.create_task(self._reply(t, reply))
         return self.describe(t)
+
+    def start_question(self, text, question, user=False):
+        """A task that only asks: its answer comes before whatever waits."""
+        started = self.start_reply(text, question, user=user)
+        self.asked.add(started["task_id"])
+        return started
 
     async def _reply(self, t, reply):
         await self.publish_tasks()

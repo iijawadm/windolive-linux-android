@@ -20,8 +20,10 @@ from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
+    MENU_VERBS,
     MUTATING,
     Command,
+    Rejected,
     client_line,
     command_element,
     describe_command,
@@ -32,9 +34,10 @@ from ..commands import (
 )
 from ..elements import _clean_text
 from ..fast import buttons, choices, figures, files, mail, named, place, speak
+from ..fast.catalog import menu as fixed_commands
 from ..fast.matcher import clean, split
 from ..fast.matcher import match as match_fast
-from ..fast.plan import closes_as_said, finishes, jobs, longer_name, named_browser
+from ..fast.plan import ASK, closes_as_said, finishes, jobs, longer_name, named_browser
 from ..fast.speak import REPEATED
 from ..fast.text import fold, is_arabic, stem
 from ..instant import is_browser
@@ -1012,8 +1015,38 @@ class SessionBrain(Brain):
         named = [o for o in choice.options if (w := {fold(x) for x in re.findall(r"\w+", o)}) and w <= said]
         return len(named) == 1
 
+    def menu(self):
+        return fixed_commands(scrolls=False) if self._planned and self.on_windows() and not self.cfg.guide else ""
+
+    def read_as(self, parsed):
+        """`command ID` and `suggest ID` (commands.MENU_VERBS): the model
+        proposes, `Session.linked` decides. After a question nothing of the
+        reply runs."""
+        out = []
+        for p in parsed:
+            if self.job.near is not None:
+                break
+            if isinstance(p, Command) and p.verb in MENU_VERBS:
+                out.extend(self._linked(p))
+            else:
+                out.append(p)
+        return out
+
+    def _linked(self, p) -> list:
+        action, how = self.executor.s.linked(self.task, p.args["id"], p.verb == "command")
+        if action is None or action.scroll:
+            why = how if action is None else "write a scroll line for it"
+            return [Rejected(raw=p.raw, reason=f"{why}. Do what the user asked in the usual way", index=p.index)]
+        if how == ASK or p.verb == "suggest":
+            self.job.near = action
+            return []
+        self.job.linked = True
+        return [parse_line(line, index=p.index) for line in action.lines]
+
     def _asks(self):
-        return choices.question(self.job.asking) if self.job.asking is not None else None
+        if self.job.asking is not None:
+            return choices.question(self.job.asking)
+        return self.executor.s.near_words(self.task, self.job.near) if self.job.near is not None else None
 
     def _finished_by(self):
         did, self._did_from = self._did, len(self.job.steps)
