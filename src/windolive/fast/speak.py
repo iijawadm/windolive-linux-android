@@ -195,6 +195,10 @@ _WHY = {
         "البرنامج اللي قدامك علّق وما يقرأ الكتابة، فما كملت الكتابة. شوف اللي انكتب وقل لي من جديد",
         "the program in front stopped reading the keyboard, so the typing was not finished; look at what is there",
     ),
+    "type_not_taken": (
+        "البرنامج اللي قدامك ما أخذ الكتابة. افتح صفحة أو اضغط المكان اللي تبغى الكتابة فيه وقل لي من جديد",
+        "the program in front did not take the text; open a page or press the place to write in, and say it again",
+    ),
     "recording_none": ("ما فيه تسجيل شغال الحين", "nothing is being recorded now"),
     "folder_exists": ("فيه مجلد أو ملف بنفس الاسم من قبل", "something with that name is already there"),
     "folder_name": ("ويندوز ما يقبل هذا الاسم", "Windows does not take that name"),

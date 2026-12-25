@@ -1707,18 +1707,83 @@ fn a_stop_cuts_a_long_text_while_it_is_typed() {
         .posted
         .borrow()
         .iter()
-        .filter(|(_, e)| e.to_string().starts_with("text"))
+        .filter(|(_, e)| e.to_string().starts_with("unicode"))
         .count();
     let all: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     assert!(
         !all.iter().any(|e| e.contains("return")),
         "Enter never pressed: {all:?}"
     );
-    assert!(
-        typed <= 1 || all.len() < TYPE_PIECE * 3,
-        "only the first piece went out: {}",
-        all.len()
+    assert_eq!(typed, 1, "only the first piece went out: {all:?}");
+}
+
+/// A program that takes one piece of a text and is slow about it.
+struct Slow {
+    inner: Box<dyn Input>,
+}
+
+impl Input for Slow {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        std::thread::sleep(Duration::from_millis(30));
+        self.inner.post(events, mode, target)
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.inner.release_all()
+    }
+}
+
+/// 0.9.19: Word took 31 s for one line; the brain had called it failed at 30.
+#[test]
+fn a_line_a_slow_program_holds_up_ends_by_itself_and_says_so() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windolive_client_core::session::{TYPE_MOST, TYPE_PIECE};
+
+    assert!(TYPE_MOST < Duration::from_secs(30), "the brain's wait for a line");
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    backends.input = Box::new(Slow { inner: backends.input });
+    let mut cfg = ClientConfig::new("windolive-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.type_most = Duration::from_millis(50);
+    let brain = Rc::new(RefCell::new(Brain(brain_end)));
+    brain
+        .borrow_mut()
+        .say("session.created", json!({"session": "s_1", "brain": "windolive/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.borrow_mut().expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.borrow_mut().idle() {}
+    let text = "a".repeat(TYPE_PIECE * 6);
+    brain.borrow_mut().say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", &format!("type \"{text}\""))]}),
     );
+    for _ in 0..4 {
+        c.pump(Duration::from_millis(20)).unwrap();
+    }
+    let ran = brain.borrow_mut().expect("computer.command.results")["results"].clone();
+    let error = ran[0]["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("type_app_busy"), "{ran}");
+    let pieces = h
+        .posted
+        .borrow()
+        .iter()
+        .filter(|(_, e)| e.to_string().starts_with("unicode"))
+        .count();
+    assert!((1..6).contains(&pieces), "{pieces} pieces");
 }
 
 // ---------------------------------------------- the open windows, for the planner

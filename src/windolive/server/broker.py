@@ -319,6 +319,9 @@ _CLAIMS = tuple(
         ),
     )
 )
+# "لسه أشتغل عليه" says that it is under way, as "أشتغل عليه" does: there
+# "still" denies nothing (0.9.19: said 3 s after the request had ended).
+_STILL = re.compile(r"(?<!\w)(?:لسه|لسا)(?!\w)")
 # "ما تم", "لسه ما خلصت", "before it is done": no claim.
 _NOT = re.compile(
     r"(?<!\w)(?:ما|مو|مب|مش|لم|لن|لا|لسه|لسا|إذا|اذا|لو|لما|لين|حتى|قبل|بعد ما|هل|not|never|no|if|when|until|once|"
@@ -361,6 +364,8 @@ def claimed(text: str) -> str | None:
         for kind, words in _CLAIMS:
             for m in words.finditer(piece):
                 before = " ".join(piece[: m.start()].split()[-4:])
+                if kind == "busy":
+                    before = _STILL.sub("", before)
                 if not _NOT.search(before):
                     return kind
     return None

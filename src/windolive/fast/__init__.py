@@ -277,6 +277,20 @@ def is_yes(text: str) -> bool:
     return is_yes_or_no(text) and not _NO & set(words(text[:80]))
 
 
+def after_yes(text: str) -> str | None:
+    """ "أيوه، اضغط F" -> "اضغط F": what is said after a yes in the same
+    breath, "" for a yes alone; None when `text` does not begin with one."""
+    if not isinstance(text, str):
+        return None
+    if is_yes(text):
+        return ""
+    said = text.split()
+    n = 0
+    while n < len(said) and fold(said[n].strip(" .،,!:")) in _YES_NO - _NO:
+        n += 1
+    return " ".join(said[n:]) if n else None
+
+
 _WRITE = frozenset(fold(w) for w in "اكتب اكتبي اكتبلي write type".split())
 _OPEN = frozenset(fold(w) for w in "افتح افتحي افتحلي open".split())
 
@@ -345,17 +359,37 @@ _ENGLISH = frozenset(
 )
 
 
+# What people say before the job itself: an answer ("لا، ..."), or that it was
+# asked already ("أنا قلت لك ...").
+_BEFORE_IT = _YES_NO | frozenset(fold(w) for w in "خلاص يعني انا انت قلت قلتلك لك تقدر تقدري بس اول i said".split())
+
+
+def _names_a_job(text: str) -> bool:
+    """Is the first word that says something in `text` a job's verb, in any
+    of its spoken forms: told ("احفظ", "احفظي"), with its object on it
+    ("احفظها"), or asked for ("ممكن تحفظها")?"""
+    said = clean(text).folded
+    while said and said[0] in _BEFORE_IT:
+        said = said[1:]
+    if not said:
+        return False
+    first = said[0]
+    told = {first, "ا" + first[1:], first[1:]} if first.startswith("ت") and len(first) >= 3 else {first}
+    on_it = {bare for verb in told if (bare := _plan._pronoun(verb))}
+    if len(clean(text)) < 2:
+        told = on_it  # one word is a request only with its object on it: "احفظها", not "احفظ"
+    told |= on_it
+    told |= {verb[:-1] for verb in told if verb.endswith("ي") and len(verb) >= 4}
+    return bool(told & (_JOBS | _JOBS_BY_MODEL | _plan.files.SAVE_VERBS | _plan.catalog.TELL))
+
+
 def asks_for_something(text: str) -> bool:
     """Is there any sign of a request in `text`: a job's verb, or a question?
     Words of a language the code does not read count as a request, since
     nothing can be said about them."""
     if not isinstance(text, str) or not text.strip():
         return False
-    if (first := clean(text)).folded and (verb := first.folded[0]).startswith("ت") and len(first) >= 2:
-        # "ممكن تحجز لي فندق", "أبغاك ترد على سامي": the "you do it" form.
-        if {verb[1:], "ا" + verb[1:]} & (_JOBS | _JOBS_BY_MODEL):
-            return True
-    if sounds_like_a_job(text) or _guarded(text, clean(text)) in ("question", "two jobs"):
+    if _names_a_job(text) or _guarded(text, clean(text)) in ("question", "two jobs"):
         return True
     return not any(is_arabic(w) for w in text.split()) and not _ENGLISH & set(text.lower().split())
 
@@ -382,12 +416,12 @@ def ask_what(verb: str, ar: bool) -> str:
 _JOBS_BY_MODEL = _WRITE | frozenset(
     fold(w)
     for w in "احجز احجزلي ارسل ارسلي ابعث احسب ترجم لخص املا اضغط احذف امسح قارن رد سو سوو جهز حول اشتر اشتري عدل "
-    "وقع عبي عبئ شيك تاكد تحقق صمم ارسم انشئ ابني كمل نظم رتب حط ضيف اضف ازل بدل غير صحح دقق راجع اقرا اشرح حمل ثبت "
+    "تخطى تخط تجاوز انزل كنسل الغ الغي اعد وقع عبي عبئ شيك تاكد تحقق صمم ارسم انشئ ابني كمل نظم رتب حط ضيف اضف ازل بدل غير صحح دقق راجع اقرا اشرح حمل ثبت "
     "شارك اطبع استخرج اختر اختار انقر ادفع ادخل عطني اعطني هات جيب علمني ساعدني نفذ جرب خطط "
     "book send calculate translate summarize fill press click delete compare reply make create find check edit change "
     "add remove fix read explain buy order sign convert download install update upload share schedule plan draft design "
     "build help tell give get choose select rename turn set enter submit pay switch start run draw move put sort "
-    "organize clean list count test".split()
+    "organize clean list count test skip".split()
 )
 
 

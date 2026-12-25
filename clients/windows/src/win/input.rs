@@ -441,15 +441,19 @@ type Run<'a> = dyn FnMut(&[PlannedEvent], &mut keys::Hands) -> Result<(), String
 /// text. Ok(None): the clipboard could not be borrowed and nothing was sent;
 /// the caller types the words with keys. Ok(Some(false)): pasted, and what
 /// the clipboard held could not be put back (said in the result, not hidden).
+/// `type_not_taken`: the program answers and never read the text, so it was
+/// not written, and nothing more of the line is sent.
 fn paste(words: &str, run: &mut Run<'_>, held: &mut keys::Hands) -> Result<Option<bool>, String> {
     let before = super::ax::focused_text();
     let Some(kept) = super::paste::keep() else {
         return Ok(None);
     };
-    if !super::paste::put(words) {
+    let Some(offer) = super::paste::Offer::new(words) else {
         super::paste::restore(&kept);
         return Ok(None);
-    }
+    };
+    // SAFETY: a plain read.
+    let reader = probe::pid_of(unsafe { GetForegroundWindow() });
     let key = |key: &str, down: bool| match down {
         true => PlannedEvent::KeyDown { key: key.into() },
         false => PlannedEvent::KeyUp { key: key.into() },
@@ -463,11 +467,20 @@ fn paste(words: &str, run: &mut Run<'_>, held: &mut keys::Hands) -> Result<Optio
         ],
         held,
     );
-    if sent.is_ok() {
-        super::paste::taken(before.as_deref());
-    }
+    // A program that is busy has the keys still ahead of it: it is waited for
+    // before "not taken" is said, and before the clipboard changes under it.
+    let taken = sent.and_then(|()| {
+        if offer.taken(before.as_deref(), reader) {
+            return Ok(());
+        }
+        caught_up()?;
+        if offer.taken(before.as_deref(), reader) {
+            return Ok(());
+        }
+        Err("type_not_taken: the program in front did not take the text".to_string())
+    });
     let back = super::paste::restore(&kept);
-    sent.map(|()| Some(back))
+    taken.map(|()| Some(back))
 }
 
 /// How long one answer of the app in front is waited for, how many answers

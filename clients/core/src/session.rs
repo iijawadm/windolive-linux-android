@@ -28,6 +28,11 @@ use crate::transport::{Incoming, Transport};
 /// The most characters of a long `type` that go out before the client looks
 /// for a stop again (about a second of typing).
 pub const TYPE_PIECE: usize = 60;
+/// The longest one line may type. The brain waits 30 s for a line and then
+/// calls it failed, so a line that a slow program holds up ends here first
+/// and says so, instead of still being typed after it was called failed
+/// (0.9.19, in Word: the text was finished 1.4 s after that).
+pub const TYPE_MOST: Duration = Duration::from_secs(20);
 /// How long a typed text is given to show before it is read again.
 const TYPED_READ_MS: u64 = 120;
 /// A program fills the clipboard a moment after Ctrl+C: looked at for 0.7 s.
@@ -63,6 +68,8 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// [`TYPE_MOST`], shorter in tests.
+    pub type_most: Duration,
 }
 
 impl ClientConfig {
@@ -75,6 +82,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            type_most: TYPE_MOST,
         }
     }
 }
@@ -1217,8 +1225,8 @@ impl<T: Transport> Client<T> {
         state
     }
 
-    /// `type` of a long text, a piece at a time, looking for a stop between
-    /// pieces. What was typed stays; the rest never goes out.
+    /// A text for the keyboard, a piece at a time, looking for a stop and at
+    /// the time between pieces. What was typed stays; the rest never goes out.
     fn type_in_pieces(
         &mut self,
         text: &str,
@@ -1227,9 +1235,15 @@ impl<T: Transport> Client<T> {
     ) -> Result<&'static str, String> {
         let chars: Vec<char> = text.chars().collect();
         let mut via = "";
+        let began = Instant::now();
         for (i, piece) in chars.chunks(TYPE_PIECE).enumerate() {
             if i > 0 && self.stop_arrived()? {
                 return Err(STOPPED_ERROR.into());
+            }
+            if i > 0 && began.elapsed() >= self.cfg.type_most {
+                return Err(
+                    "type_app_busy: the app in front takes the text too slowly, so the rest was not typed".into(),
+                );
             }
             let events = plan::plan(
                 &Line::Type {
@@ -1492,8 +1506,7 @@ impl<T: Transport> Client<T> {
         let via = match (self.act_now(target, &current, &action), action) {
             (Err(e), AxAction::Insert(text)) if e == TYPE_KEYS && self.cfg.mode == Mode::Drive => {
                 let before = self.b.input.focused_text();
-                let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
-                match self.b.input.post(&events, self.cfg.mode, self.binding()) {
+                match self.type_in_pieces(&text, &m, self.binding()) {
                     Ok(via) => {
                         typed = Some(self.typed(before.as_deref(), &text));
                         via
