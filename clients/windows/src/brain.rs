@@ -406,6 +406,12 @@ mod tests {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
     }
 
+    /// Port 1: nothing listens there, and no other test can take it. A free
+    /// port that was let go of can be another test's a moment later.
+    fn nobodys_addr() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 1))
+    }
+
     #[test]
     fn the_bundled_python_is_one_folder_above_bin() {
         let root = std::env::temp_dir().join(format!("windolive-brain-layout-{}", std::process::id()));
@@ -468,7 +474,7 @@ mod tests {
     #[test]
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
         let exe = Path::new("windolive-windows.exe");
-        let addr = free_addr();
+        let addr = nobodys_addr();
         assert!(
             ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT, &[])
                 .unwrap()
@@ -494,9 +500,8 @@ mod tests {
         // The launcher's brain has gone: the token is not offered to whatever
         // comes next; the run goes on as if no launcher were involved (here
         // outside an install, so nothing starts and nothing is verified).
-        // (Port 1: nothing listens there, and no other test can take it.)
-        let gone = "ws://127.0.0.1:1/v1/session";
-        let ensured = ensure_with(gone, exe, START_WAIT, token).unwrap();
+        let gone = format!("ws://{}/v1/session", nobodys_addr());
+        let ensured = ensure_with(&gone, exe, START_WAIT, token).unwrap();
         assert!(ensured.started.is_none() && ensured.owner_token.is_none());
     }
 
@@ -522,7 +527,7 @@ mod tests {
     #[test]
     fn a_brain_that_exits_at_once_reports_its_own_output() {
         let cmd = sh("echo 'brain python: test'; echo 'ModuleNotFoundError: No module named windolive' >&2; exit 3");
-        let addr = free_addr();
+        let addr = nobodys_addr();
         let err = StartedBrain::start(cmd, addr, START_WAIT).err().unwrap();
         assert!(
             err.starts_with(&format!("the brain exited (exit code 3) before it listened on {addr}.")),
@@ -539,7 +544,7 @@ mod tests {
     #[test]
     fn a_silent_brain_that_never_listens_is_stopped() {
         let start = Instant::now();
-        let err = StartedBrain::start(sh("exec sleep 30"), free_addr(), Duration::from_millis(500))
+        let err = StartedBrain::start(sh("exec sleep 30"), nobodys_addr(), Duration::from_millis(500))
             .err()
             .unwrap();
         assert!(err.contains("did not listen"), "{err}");
