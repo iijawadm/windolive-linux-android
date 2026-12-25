@@ -102,6 +102,27 @@ def test_another_window_or_button_is_another_place():
     assert not same(light, dark)
 
 
+@pytest.mark.parametrize("x, y", [(0, 0), (4, 6), (W - 1, H - 1), (W - 5, 6), (65, 0), (0, 42)])
+def test_a_place_at_the_edge_of_the_screen_is_compared_too(x, y):
+    # Letters across the whole screen: something to tell it by at every edge.
+    screens = []
+    for stripe in (3, 3, 5):
+        p = pictures.plain((W, H), (240, 240, 240))
+        for left in range(0, W, stripe * 2):
+            pictures.paint(p, (left, 0, left + stripe - 1, 10), (0, 0, 0))
+            pictures.paint(p, (left, 37, left + stripe - 1, 47), (0, 0, 0))
+            pictures.paint(p, (left, H - 10, left + stripe - 1, H), (0, 0, 0))
+        screens.append(through_jpeg(p))
+    was, now, other = screens
+    assert same(was, now, x, y)
+    assert not same(was, other, x, y), difference_at(was, other, place(x, y))
+
+
+def test_a_place_off_the_screen_is_another_place():
+    p = pictures.plain((W, H), "white")
+    assert difference_at(p, p, (W, 0, W + 5, 5)) == (255.0, 0.0)
+
+
 def test_a_picture_of_another_size_is_another_place():
     assert difference_at(pictures.plain((17, 17)), pictures.plain((17, 9))) == (255.0, 0.0)
 

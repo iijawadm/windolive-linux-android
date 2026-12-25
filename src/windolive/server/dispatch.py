@@ -188,7 +188,11 @@ def difference_at(a: Picture, b: Picture, box: tuple[int, int, int, int] | None 
     a text cursor came or went)."""
     if a.size != b.size or not a.pixels.size:
         return 255.0, 0.0
+    # Near the edge of the screen the place is the part that is on it.
     left, top, right, bottom = box or (0, 0, a.width, a.height)
+    left, top, right, bottom = max(0, left), max(0, top), min(a.width, right), min(a.height, bottom)
+    if left >= right or top >= bottom:
+        return 255.0, 0.0
     # A frame can stand on the very edge of the place: it is looked for in a
     # little more than the place.
     x, y = max(0, left - FRAME_WIDTH), max(0, top - FRAME_WIDTH)
@@ -234,12 +238,7 @@ def changed_at(cmd, frame, latest) -> bool:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (
-        max(0, min(x, u) - REACH_X),
-        max(0, min(y, v) - REACH_Y),
-        min(frame.width, max(x, u) + REACH_X + 1),
-        min(frame.height, max(y, v) + REACH_Y + 1),
-    )
+    box = (min(x, u) - REACH_X, min(y, v) - REACH_Y, max(x, u) + REACH_X + 1, max(y, v) + REACH_Y + 1)
     return not same_place(Picture.from_jpeg(frame.jpeg), Picture.from_jpeg(latest.jpeg), box)
 
 
