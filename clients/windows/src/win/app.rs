@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use windolive_client_core::consent::{self, Gate};
 use windolive_client_core::door::{self, Entry};
+use windolive_client_core::lane::Voice;
 use windolive_client_core::runner::Typed;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -141,8 +142,9 @@ enum Job {
     /// Keys or the model changed in Settings: start the brain again with them.
     Restart,
     Run(Request, bool),
-    /// A Live conversation with this live model; `bool`: real control.
-    Live(Option<String>, bool),
+    /// A Live conversation with this live model; `bool`: real control. The
+    /// microphone is open already.
+    Live(Option<String>, bool, Voice),
 }
 
 struct Ui {
@@ -1489,16 +1491,56 @@ fn live_start(provider: Option<String>) {
         s.live = true;
         s.muted = false;
     });
+    TAKEN_BACK.store(false, Ordering::SeqCst);
     show("Connecting the live conversation…", Phase::Listening);
+    // The microphone opens now, next to the connection and not after it.
+    let voice = Voice::open(
+        Box::new(|| {
+            let audio = DeskAudio::open()?;
+            if live_wanted() {
+                show("I can hear you, go ahead. Still connecting…", Phase::Listening);
+            }
+            Ok(Box::new(audio) as _)
+        }),
+        Box::new(live_wanted),
+    );
+    let voice = match voice {
+        Ok(voice) => voice,
+        Err(e) => return live_over(&Err(e)),
+    };
     UI.with(|ui| {
         if let Some(ui) = ui.borrow().as_ref() {
             // SAFETY: a timer on our own window.
             unsafe {
                 let _ = KillTimer(Some(ui.main), TIMER_HIDE);
             }
-            let _ = ui.jobs.send(Job::Live(provider, drive));
+            let _ = ui.jobs.send(Job::Live(provider, drive, voice));
         }
     });
+}
+
+/// The person has not ended the conversation.
+fn live_wanted() -> bool {
+    !LIVE_STOP.load(Ordering::SeqCst)
+}
+
+/// The conversation is over, or never started: the bar says how it went.
+fn live_over(result: &Result<(), String>) {
+    LIVE_ON.store(false, Ordering::SeqCst);
+    let (text, phase) = match result {
+        Ok(()) => ("Conversation ended".to_string(), Phase::Done),
+        Err(e) => (
+            app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
+            Phase::Problem,
+        ),
+    };
+    show(&text, phase);
+    if let Some(&main) = MAIN.get() {
+        // SAFETY: posting to our own window.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(main as _)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn talk_tick(hwnd: HWND) {
@@ -1885,8 +1927,9 @@ fn worker(rx: Receiver<Job>) {
                 continue;
             }
             Job::Run(request, drive) => (request, drive),
-            Job::Live(provider, drive) => {
-                let result = ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive));
+            Job::Live(provider, drive, voice) => {
+                let result =
+                    ensure_brain(&exe, &mut brain).and_then(|ensured| run_live(ensured, provider, drive, voice));
                 LIVE_ON.store(false, Ordering::SeqCst);
                 if let Some(b) = brain.as_ref().and_then(|b| b.started.as_ref()) {
                     for t in b.take_timings() {
@@ -1902,20 +1945,7 @@ fn worker(rx: Receiver<Job>) {
                         brain = None;
                     }
                 }
-                let (text, phase) = match &result {
-                    Ok(()) => ("Conversation ended".to_string(), Phase::Done),
-                    Err(e) => (
-                        app::fit(&app::plain_problem(e.lines().next().unwrap_or("Live mode stopped"))),
-                        Phase::Problem,
-                    ),
-                };
-                show(&text, phase);
-                if let Some(&main) = MAIN.get() {
-                    // SAFETY: posting to our own window.
-                    unsafe {
-                        let _ = PostMessageW(Some(HWND(main as _)), WM_DONE, WPARAM(0), LPARAM(0));
-                    }
-                }
+                live_over(&result);
                 continue;
             }
         };
@@ -2012,10 +2042,11 @@ struct DeskAudio {
 
 impl DeskAudio {
     fn open() -> Result<DeskAudio, String> {
-        let player = super::audio::Player::open().map_err(|e| log(&e)).ok();
+        // The microphone first: the person is talking already.
+        let recorder = Recorder::start()?;
         Ok(DeskAudio {
-            recorder: Recorder::start()?,
-            player,
+            recorder,
+            player: super::audio::Player::open().map_err(|e| log(&e)).ok(),
             cushion: app::Cushion::default(),
             gate: app::MicGate::default(),
         })
@@ -2079,13 +2110,15 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
     }
 }
 
-/// One Live conversation on the worker thread: the microphone streams to
-/// the brain's live model, its voice plays on the speakers, the bar shows
+/// One Live conversation on the worker thread: the microphone (open since
+/// the shortcut) streams to the brain's live model, its voice plays on the speakers, the bar shows
 /// the conversation, and real control follows the Settings choice.
-fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bool) -> Result<(), String> {
-    // No microphone, or one Windows blocks: said at once, before the person
-    // is asked to share the screen for a talk that cannot start.
-    drop(Recorder::start()?);
+fn run_live(
+    ensured: &crate::brain::Ensured,
+    provider: Option<String>,
+    drive: bool,
+    voice: Voice,
+) -> Result<(), String> {
     let mut a = app::args(&ensured.url, Request::Text(String::new()), drive);
     a.text = None;
     let gate = Gate::new(consent::default_path(), false, Box::new(ask_consent));
@@ -2098,12 +2131,11 @@ fn run_live(ensured: &crate::brain::Ensured, provider: Option<String>, drive: bo
             progress(&line);
         }
     });
-    TAKEN_BACK.store(false, Ordering::SeqCst);
     let live = windolive_client_core::runner::LiveHooks {
         provider,
         speak: true,
-        audio: Box::new(|| Ok(Box::new(DeskAudio::open()?) as _)),
-        keep_going: Box::new(|| !LIVE_STOP.load(Ordering::SeqCst)),
+        voice,
+        keep_going: Box::new(live_wanted),
         typed: Box::new(|| TYPED.lock().ok()?.pop_front()),
     };
     crate::live_on_desktop(
@@ -2215,7 +2247,8 @@ struct Recorder {
 /// Keys up sooner than this after the press: a tap, not a hold.
 const TAP: Duration = Duration::from_millis(450);
 
-const BUFFERS: usize = 10;
+/// 3 s: nothing said is lost while the speaker opens after the microphone.
+const BUFFERS: usize = 30;
 const BUFFER_BYTES: usize = 4800; // 100 ms
 
 impl Recorder {

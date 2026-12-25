@@ -406,6 +406,10 @@ const TABLE: &[(&str, &str)] = &[
         "أوقف المهمة، وبعدين أقفل البرنامج…",
     ),
     ("Connecting the live conversation…", "أوصّل المحادثة المباشرة…"),
+    (
+        "I can hear you, go ahead. Still connecting…",
+        "أسمعك، تكلّم. لسّه أوصّل المحادثة…",
+    ),
     ("Live: I'm listening.", "مباشر: أسمعك."),
     (
         "Preview only: real control is off, so I only show the steps.",
@@ -1426,6 +1430,7 @@ mod tests {
             "It was not saved. Nothing was changed.",
             "Conversation ended",
             "Connecting the live conversation…",
+            "I can hear you, go ahead. Still connecting…",
         ] {
             texts.push(t.into());
         }

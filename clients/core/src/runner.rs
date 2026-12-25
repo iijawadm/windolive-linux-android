@@ -16,7 +16,7 @@ use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
-use crate::lane::{Hush, Lane, OpenAudio};
+use crate::lane::{Hush, Voice};
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -232,7 +232,18 @@ pub fn run_with_output(
         return Err(TASK_TIMEOUT.into());
     }
     let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
-    let Some(mut c) = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, true)? else {
+    let Some(mut c) = open_session(
+        client_name,
+        a,
+        cfg,
+        verified,
+        backends,
+        &mut hooks,
+        &mut output,
+        true,
+        &mut || Ok(()),
+    )?
+    else {
         return Ok(());
     };
     if hooks.wrong {
@@ -297,8 +308,9 @@ pub struct LiveHooks {
     pub provider: Option<String>,
     /// The agent answers out loud.
     pub speak: bool,
-    /// Opens the microphone and the speaker, on the voice lane (lane.rs).
-    pub audio: OpenAudio,
+    /// The microphone and the speaker, opened when the person started the
+    /// conversation (lane.rs).
+    pub voice: Voice,
     /// False: the person ended the conversation.
     pub keep_going: Box<dyn FnMut() -> bool>,
     /// What the person typed or pressed meanwhile (one at a time).
@@ -334,13 +346,27 @@ pub fn run_live(
     mut live: LiveHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    if !(live.keep_going)() {
+        return Ok(()); // ended while the brain was starting
+    }
     let (cfg, verified) = session_config(client_name, a, &backends, &hooks)?;
-    let mut c = open_session(client_name, a, cfg, verified, backends, &mut hooks, &mut output, false)?
-        .expect("a live run always shares the screen");
+    let voice = &mut live.voice;
+    let mut c = open_session(
+        client_name,
+        a,
+        cfg,
+        verified,
+        backends,
+        &mut hooks,
+        &mut output,
+        false,
+        &mut || voice.ready(),
+    )?
+    .expect("a live run always shares the screen");
+    c.live_start(live.provider.as_deref(), live.speak)?;
     // From here on the voice has a thread of its own: no command, screen grab
     // or question on screen makes it stop.
-    let hush = to_lane(&mut c, live.audio)?;
-    c.live_start(live.provider.as_deref(), live.speak)?;
+    let hush = to_lane(&mut c, live.voice)?;
     let mut progress = hooks.progress.take();
     let mut show = |line: String| {
         if let Some(p) = progress.as_mut() {
@@ -418,10 +444,10 @@ pub fn run_live(
 type Link = Box<dyn Transport + Send>;
 
 /// Put the voice lane between the session and its socket.
-fn to_lane(c: &mut Client<Link>, audio: OpenAudio) -> Result<Hush, String> {
+fn to_lane(c: &mut Client<Link>, voice: Voice) -> Result<Hush, String> {
     let started = c.started();
     let socket = std::mem::replace(c.transport(), Box::new(Gone));
-    let lane = Lane::start(socket, started, audio)?;
+    let lane = voice.join(socket, started)?;
     let hush = lane.hush();
     *c.transport() = Box::new(lane);
     Ok(hush)
@@ -487,6 +513,7 @@ fn open_session(
     hooks: &mut RunHooks,
     output: &mut impl FnMut(String),
     bare_ok: bool,
+    before_sharing: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<Client<Link>>, String> {
     let t: Link = Box::new(WsTransport::connect(&a.brain, Duration::from_secs(5))?);
     let mut c = Client::new(cfg, t, backends);
@@ -510,6 +537,9 @@ fn open_session(
         output(NO_SCREEN_SENT.into());
         return Ok(None);
     }
+    // A talk that cannot start (no microphone) says so before the person is
+    // asked to share the screen for it.
+    before_sharing()?;
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -944,7 +974,7 @@ mod tests {
         let live = LiveHooks {
             provider: None,
             speak: true,
-            audio: Box::new(move || Ok(Box::new(Speaker(speaker)) as _)),
+            voice: Voice::open(Box::new(move || Ok(Box::new(Speaker(speaker)) as _)), Box::new(|| true)).unwrap(),
             keep_going: Box::new(|| true),
             typed: Box::new(move || boxed.pop()),
         };
