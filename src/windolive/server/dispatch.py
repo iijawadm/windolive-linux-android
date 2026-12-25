@@ -20,6 +20,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import DIFFERS, SAVES, SEEN, STOPPED_BEFORE_SEND, UNSEEN, Brain
 from ..brain.prompt import SWITCH_KEYS
 from ..clock import ActionTiming, spoken_time
+from ..config import STILL_TURNS
 from ..commands import (
     FILE_ACTIONS,
     COORD_VERBS,
@@ -878,6 +879,8 @@ class SessionBrain(Brain):
         self._told_language = False
         self._told_type_into = False
         self._told_keys = False
+        self._changes = self._noted = 0  # what `_note_progress` has counted already
+        self._noted_once = False
         self._read = None  # the last sum whose result was read, never twice
         self._blank_looks = 0  # turns in a row on a page that gives no text
         self._told_numbers = False
@@ -953,7 +956,82 @@ class SessionBrain(Brain):
             sent = self.last_result is not None and self.last_result[0] is cmd
             self.job.add(cmd, OK, proof=self.last_result[2] if sent else "", by=self._by)
 
+    @staticmethod
+    def _content(text: str) -> set[str]:
+        """The words and numbers of `text` that say something, in any of the
+        forms they are said in ("للدمام", "الدمام")."""
+        out = {n for n in figures.numbers(text)}
+        for w in re.findall(r"[^\W\d_]+", text):
+            w = fold(w)
+            for lead in ("و", "لل", "بال", "ال", "ل", "ب"):
+                if w.startswith(lead) and len(w) - len(lead) >= 3:
+                    w = w[len(lead) :]
+            if len(w) >= 3:
+                out.add(w)
+        return out
+
+    def _note_progress(self, table) -> None:
+        """What the last turn brought, read from Windows' own list of the
+        controls and from the record; never from what the model says."""
+        job = self.job
+        moved = (changes := getattr(self.ring, "changes", 0)) > self._changes
+        self._changes = changes
+        did = [s for s in job.worked(self._by, self._noted) if s.cmd.verb in MUTATING]
+        self._noted = len(job.steps)
+        app = self.frontmost_app() or ""
+        web = is_browser(app)
+        brought, names = {f"app:{app}"}, set()
+        elements = list(table.elements.values()) if table is not None else []
+        said = self._content(" ".join((self.task, *self.answers)))
+        job.empty = []
+        for el in elements:
+            name = " ".join(str(el.get("title") or el.get("label") or el.get("placeholder") or "").split())[:60]
+            if el.get("page"):
+                brought.add("page:" + str(el["page"]))
+            if el.get("role") not in FIELD_ROLES:
+                names.add(re.sub(r"\d+", "#", f"{el.get('role')}:{name}"))  # a clock or a counter is no news
+                continue
+            value = str(el.get("value") or "").strip()
+            if value and self._content(value) & said:
+                # A field counts when it holds what the user said; written
+                # wrong, or written again, it is no step forward.
+                job.filled[name or "?"] = value[:60]
+                brought.add(f"field:{name}={fold(value)}")
+            elif not value and name and el.get("enabled") is not False and (el.get("page") or not web):
+                job.empty.append(name)
+        for step in did:
+            line = step.cmd
+            if line.verb in ("type", "el_type"):
+                if not web and step.proof == SEEN:
+                    brought.add("wrote:" + line.args["text"])
+            elif step.proof == SEEN or moved and not (elements and line.verb == "scroll"):
+                el = command_element(line)
+                on = f"{el.get('role')}:{el.get('title') or el.get('label')}" if el else line.raw
+                brought.add(f"did:{line.verb}:{on}")
+            elif moved and job.page_unread:
+                brought.add(f"moved:{changes}")
+        if self._noted_once or job.seen:
+            job.note_progress(brought, names, counts=not self._cut_in)
+        else:
+            job.seen |= brought | names
+        self._noted_once = True
+
+    def _long_job(self) -> bool:
+        return self.cfg.goes_on and self._planned and self.on_windows()
+
+    def _stands_still(self):
+        return self._long_job() and self.job.still >= STILL_TURNS
+
+    def _pauses(self, why):
+        if not self._long_job():
+            return None
+        self.job.paused = "still" if why == "still" else "long"
+        ar = any(is_arabic(w) for w in self.task.split())
+        return speak.paused(self.job.paused, list(self.job.filled.values())[-4:], self.job.empty[:4], ar)
+
     async def _looked(self, table) -> None:
+        if self._planned and self.on_windows():
+            self._note_progress(table)
         if not (self._planned and table is not None and self.on_windows() and is_browser(self.frontmost_app())):
             return
         inside = [e for e in table.elements.values() if e.get("page") or e.get("role") == "document"]

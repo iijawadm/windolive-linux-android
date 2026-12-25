@@ -272,6 +272,8 @@ def sends_keys(cmd: Command) -> bool:
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
+    # A job that stops at a limit, or gets nowhere, can go on later (`_pauses`).
+    goes_on: bool = False
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
@@ -618,6 +620,7 @@ class Brain:
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
+        self._cut_in = False  # the user interrupted the turn before this one
         self._taken_over = False  # the interrupt under way is the user's, not ours
         self.task_from_partial = False
         self._done_summary: str | None = None
@@ -1912,6 +1915,8 @@ class Brain:
         if told := open_text(getattr(self.elements, "open", None) or []):
             self.feedback.append(told)  # read for this frame, so never an older list
         await self._looked(self.table)
+        if self._stands_still():
+            return 0, False  # no model is asked again
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2541,6 +2546,16 @@ class Brain:
         asked which one): the run ends on it, and no model words it."""
         return None
 
+    def _stands_still(self) -> bool:
+        """Did the last turns bring nothing new? A brain without a record of
+        the request cannot tell; the repeat guard still stops it."""
+        return False
+
+    def _pauses(self, why: str) -> str | None:
+        """What to tell the user when a job stops by itself before it is done
+        ("max_turns", "timeout", "still"), if it can go on later."""
+        return None
+
     def _finished_by(self) -> str | None:
         """What was done, when the lines of this turn did the whole task and
         the client checked the result itself: no model has to look again."""
@@ -2640,11 +2655,12 @@ class Brain:
         result = RunResult("max_turns")
         self._wordy_turns, self._turn_wordy, self._last_prose = 0, False, ""
         turn = 0
+        limit = self.cfg.max_turns
         told_owed = False  # done was refused once because a step had failed
         looked = 0  # how often the model was sent back to look before done
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
-        while turn < self.cfg.max_turns:
+        while turn < limit:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -2652,6 +2668,7 @@ class Brain:
             if self.clock.now() - start - self.waited_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
+            self._cut_in = False
             if self.interrupted.is_set():
                 await self._let_go_before_exit("interrupted")
                 released = self.executor.release_all()
@@ -2661,8 +2678,14 @@ class Brain:
                 # same way; nobody took over, so nobody is waited for.
                 if self._taken_over:
                     self.print("interrupted: waiting for the user to be idle for 1.5 s")
+                    t0 = self.clock.now()
                     while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                         await asyncio.sleep(0.1)
+                    # What the user takes for themselves is none of the job's
+                    # turns and none of its time.
+                    self.waited_s += self.clock.now() - t0
+                    limit += 1
+                    self._cut_in = True
                     self.feedback.append("The user interrupted; re-check the screen before acting.")
                     self._taken_over = False
                 self.interrupted.clear()
@@ -2770,6 +2793,9 @@ class Brain:
                 break
             reread = blip_retried = False
             result.commands += n
+            if self._stands_still():
+                result.status = "still"
+                break
             self._wordy_turns = self._wordy_turns + 1 if getattr(self, "_turn_wordy", False) else 0
             if self._wordy_turns >= WORDY_TURNS_MAX and not self.killswitch.stopped:
                 # The model keeps talking instead of acting: say so instead
@@ -2826,7 +2852,7 @@ class Brain:
                 break
             if self._done_summary is not None and not self.cfg.dry_run and (owed := self._owes()) is not None:
                 self._log("done_check", ok=False, reason="done after its step failed")
-                if told_owed or turn >= self.cfg.max_turns:
+                if told_owed or turn >= limit:
                     result.status, result.summary = "unverified", ""
                     result.error = f"model said done after {owed}"
                     break
@@ -2858,7 +2884,7 @@ class Brain:
                     self._log("done_check", ok=True, reason="the control was pressed and the screen changed")
                     blind = False
                     offline = not self._press_is_all()
-                if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < self.cfg.max_turns:
+                if blind and looked < (LOOKS if self._turn_unseen & CAN_MISS else 1) and turn < limit:
                     # The offline check cannot see the screen, so nobody has
                     # seen what these lines did: the model looks once itself.
                     looked += 1
@@ -2881,7 +2907,7 @@ class Brain:
                     )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
+                    if turn < limit:
                         self._done_summary = None
                         continue
                     result.status, result.summary = "unverified", summary
@@ -2904,7 +2930,7 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and turn < limit:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
@@ -2931,6 +2957,11 @@ class Brain:
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
+        if result.status in ("max_turns", "timeout", "still") and (told := self._pauses(result.status)) is not None:
+            # Not a failure: the user says whether it goes on, and it goes on
+            # from here (Session.go_on).
+            self._log("paused", turn=turn, why=result.status)
+            result.status, result.summary, result.error = "asked", told, None
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

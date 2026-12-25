@@ -20,6 +20,7 @@ DENIED = "denied"  # the safety gate or the user said no
 REFUSED = "refused"  # the code did not send it: not what was asked, or a repeat
 SKIPPED = "skipped"  # never sent: a stop, an interrupt or an earlier refusal
 
+NEW_NAMES = 3  # controls nobody saw before: another page, another list
 KEPT = 32  # records a session keeps, newest last
 
 
@@ -82,6 +83,14 @@ class Job:
     # display showed after them ("" when it could not be read).
     sum: str = ""
     display: str = ""
+    # Is a long job getting somewhere? Everything it has brought so far (a page
+    # or a window that opened, a control that was used, a field that holds
+    # what the user said), and how many turns in a row brought nothing new.
+    seen: set[str] = field(default_factory=set)
+    filled: dict[str, str] = field(default_factory=dict)  # field -> what it holds, read from the page
+    empty: list[str] = field(default_factory=list)  # the named fields the page still shows empty
+    still: int = 0
+    paused: str = ""  # it stopped by itself and can go on: "still" or "long" (fast/speak.py)
     placed: bool = False  # the model was told once where this request works (fast/place.py)
     read: set[str] = field(default_factory=set)  # the numbers the web pages of this request showed, as text
     page_unread: bool = False  # the person was told that a page could only be seen, not read
@@ -157,6 +166,16 @@ class Job:
             return False
         return did[-1].proof == "seen"  # brain.loop SEEN
 
+    def note_progress(self, brought: set[str], names: set[str], counts: bool = True) -> bool:
+        """After a turn: did it bring anything new? `brought`: what counts by
+        itself; `names`: the controls on the screen, new when several are (one
+        is a counter or an advert). `counts` False: the user interrupted that
+        turn, so it says nothing about the job."""
+        new = bool(brought - self.seen) or len(names - self.seen) >= NEW_NAMES
+        self.seen |= brought | names
+        self.still = 0 if new else self.still + int(counts)
+        return new
+
     def end(self, outcome: str, summary: str = "") -> None:
         self.outcome, self.summary = outcome, summary
 
@@ -173,6 +192,12 @@ class Jobs:
             job = self._by_id[task_id] = Job(task_id, said)
             while len(self._by_id) > KEPT:
                 self._by_id.pop(next(iter(self._by_id)))
+        return job
+
+    def go_on(self, task_id: int, job: Job) -> Job:
+        """The same job under the task that continues it."""
+        job.id, job.outcome, job.summary, job.still, job.paused = task_id, "", "", 0, ""
+        self._by_id[task_id] = job
         return job
 
     def get(self, task_id: int) -> Job | None:

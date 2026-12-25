@@ -388,6 +388,22 @@ def so_far(done, left, ar: bool, rest_unknown: bool = False) -> str:
     return text
 
 
+def paused(why: str, filled: list[str], empty: list[str], ar: bool) -> str:
+    """A long job that stopped by itself: why ("still": nothing new came,
+    "long": it has taken its time), what the page holds, what it still lacks."""
+    if ar:
+        text = "وقفت: آخر خطوات ما جابت شي جديد." if why == "still" else "الشغل طوّل ولسا ما خلص."
+        text += f" اللي تعبّى: {'، '.join(filled)}." if filled else ""
+        text += f" الباقي: {'، '.join(empty)}." if empty else ""
+        return text + (" قل «كمل» لو تبغاني أكمل من نفس المكان." if why == "still" else " أكمل؟")
+    text = (
+        "I stopped: the last steps brought nothing new." if why == "still" else "This is taking long, and is not done."
+    )
+    text += f" Filled in: {', '.join(filled)}." if filled else ""
+    text += f" Still empty: {', '.join(empty)}." if empty else ""
+    return text + (" Say “continue” and I go on from the same place." if why == "still" else " Shall I go on?")
+
+
 def failed(line: str | Command, error: str, reason: str, ar: bool, done=(), left=(), rest_unknown=False) -> str:
     """ "ما قدرت على فتح «X»: ما لقيت ...", what had worked before it and
     what was left undone after it."""

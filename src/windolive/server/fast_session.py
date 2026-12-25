@@ -136,6 +136,7 @@ class FastSession:
                 "teach_pending",
                 "way_left",
                 "near_offer",
+                "paused_job",
             )
         }
         phrases = self._fast_phrases
@@ -764,6 +765,43 @@ class FastSession:
             b.private_hints.append(hint)
             result = await b.run(choice.text)
         return b, result, False
+
+    async def ask_to_go_on(self, t, b, request, told):
+        """A long job stopped by itself: the user hears where it stands, and a
+        yes, or "كمل", goes on with it from the same place."""
+        self.paused_job = (self.clock.now(), request, b.job)
+        self.last_fast = None  # "لا" now answers the question; it corrects nothing
+        self.asked.add(t.id)
+        self.note_question(request, told)
+        log(f"job paused: {b.job.paused}, {len(b.job.filled)} field(s) filled")
+        await self.emit("say", text=told)
+
+    def goes_on_with(self, text):
+        """((request, its record), "") when `text` tells a paused job to go
+        on, (None, reply) when it says no, None for any other request."""
+        up = self.paused_job
+        if up is None:
+            return None
+        t, request, job = up
+        waited = self.clock.now() - t
+        asked = job.paused == "long" and 0 <= waited <= QUESTION_S
+        if 0 <= waited <= WAY_WAITS_S and (fast.ways.goes_on(text) or asked and fast.is_yes(text)):
+            self.paused_job = self.open_question = None
+            return (request, job), ""
+        if asked and (fast.choices.is_cancel(text) or fast.is_yes_or_no(text)):
+            self.paused_job = self.open_question = None
+            return None, "تمام، وقفت هنا." if arabic(request) or arabic(text) else "OK, I stopped here."
+        self.paused_job = None  # another request: the screen is not that job's any more
+        return None
+
+    @staticmethod
+    def go_on_hint(job) -> str:
+        have = "; ".join(f"{k}: {v}" for k, v in job.filled.items())[:600]
+        return (
+            "This job was already under way, and the user said to go on with it. Go on from what the screenshot shows: "
+            "do not start over, and open nothing again."
+            + (f" Filled in already, read from the page: {have}." if have else "")
+        )
 
     def answer_finishes(self, choice, line) -> bool:
         """Is the request done once `line`, the refused line with the name

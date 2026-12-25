@@ -1,7 +1,9 @@
 """What went wrong on his PC with 0.9.18 (25 December 2026), one test each."""
 
 import asyncio
+import json
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from brain_host import as_brain_host
@@ -825,3 +827,107 @@ def test_what_is_no_single_sum(said):
 )
 def test_the_display_is_read_as_a_number(text, n):
     assert figures.shown(text) == n
+
+
+# ---------------------------------------------------------------- long jobs
+BOOK = "احجز لي رحلة من الرياض للدمام يوم الخميس"
+
+
+def page(*fields, extra=()):
+    els = [key("موقع الرحلات", role="document")]
+    els += [key(name, role="field", page="موقع الرحلات", **({"value": v} if v else {})) for name, v in fields]
+    return els + [key(x, page="موقع الرحلات") for x in extra]
+
+
+def long_brain(pc, said=BOOK):
+    pc.s.state["frontmost_app"] = "Google Chrome"
+    b = pc.s.brain(planning=True)
+    b._planned, b.task, b.job = True, said, Job(1, said)
+    return b
+
+
+def looks(b, els):
+    b._note_progress(SimpleNamespace(elements=dict(enumerate(els, 1))) if els is not None else None)
+    return b.job.still
+
+
+def test_a_field_counts_only_with_what_he_said_in_it(monkeypatch):
+    async def script(pc):
+        b = long_brain(pc)
+        assert looks(b, page(("من", ""), ("إلى", ""))) == 0
+        assert looks(b, page(("من", "الرياض (RUH)"), ("إلى", ""))) == 0
+        assert b.job.filled == {"من": "الرياض (RUH)"} and b.job.empty == ["إلى"]
+        assert looks(b, page(("من", "الرياض (RUH)"), ("إلى", "الظهران"))) == 1, "not the city he said"
+        assert looks(b, page(("من", "الرياض (RUH)"), ("إلى", ""))) == 2, "the same field again"
+        assert looks(b, page(("من", "الرياض (RUH)"), ("إلى", "الدمام (DMM)"))) == 0
+
+    play(monkeypatch, script, planner="done")
+
+
+def test_a_turn_he_interrupted_is_not_counted(monkeypatch):
+    async def script(pc):
+        b = long_brain(pc)
+        looks(b, page(("من", "")))
+        b._cut_in = True
+        assert [looks(b, page(("من", ""))) for _ in range(5)] == [0] * 5
+        b._cut_in = False
+        assert looks(b, page(("من", ""))) == 1
+        assert looks(b, page(("من", ""), extra=("بحث", "الخميس", "ذهاب فقط"))) == 0, "another list came up"
+
+    play(monkeypatch, script, planner="done")
+
+
+def flying(turns):
+    """A page that brings something new on each of `turns` turns."""
+    return [f'window front "صفحة {i}"\n' for i in range(turns)]
+
+
+def test_a_job_goes_on_past_ten_turns_while_it_gets_somewhere(monkeypatch):
+    async def script(pc):
+        await pc.ask("رتب لي الصفحات كلها", wait=60)
+        assert len([x for x in pc.lines if x.startswith("window front")]) == 14
+        assert not any("أكمل؟" in x for x in pc.said)
+
+    play(monkeypatch, script, planner=flying(14) + ['done "تم"\n'], decider="local")
+
+
+def test_four_turns_with_nothing_new_stop_it_and_go_on_picks_it_up(monkeypatch):
+    async def script(pc):
+        await pc.ask(BOOK, wait=60)
+        assert len(pc.said) == 1 and pc.said[0].startswith("وقفت"), pc.said
+        first = last_job(pc)
+        assert first.outcome == "asked"
+        await pc.ask("كمل", wait=60)
+        assert last_job(pc) is first, "one record, one job"
+        assert pc.lines[-1].startswith("window front") or "window front" in " ".join(pc.lines)
+
+    still = [f"wait {n}\n" for n in (101, 102, 103, 104, 105, 106)]
+    built = play(monkeypatch, script, planner=[*still[:5], 'window front "الدفع"\ndone "تم"\n'], decider="local")
+    assert any("already under way" in json.dumps(m, default=str) for m in built)
+
+
+def test_after_its_time_it_asks_and_a_yes_goes_on(monkeypatch):
+    from windolive.server import session
+
+    monkeypatch.setattr(session, "LONG_TURNS", 3)
+
+    async def script(pc):
+        await pc.ask("رتب لي الصفحات كلها", wait=60)
+        assert pc.said and pc.said[-1].endswith("أكمل؟")
+        assert await pc.ask("نعم", wait=60) == [
+            'window front "صفحة 3"',
+            'window front "صفحة 4"',
+            'window front "صفحة 5"',
+        ]
+        await pc.ask("لا", wait=60)
+        assert "وقفت هنا" in pc.said[-1]
+
+    play(monkeypatch, script, planner=flying(9), decider="local")
+
+
+def test_limits_he_set_himself_are_kept(monkeypatch):
+    async def script(pc):
+        assert not pc.s.long_jobs()
+        assert pc.s.brain(planning=True).cfg.max_turns == 5
+
+    play(monkeypatch, script, planner="done", max_turns=5)
