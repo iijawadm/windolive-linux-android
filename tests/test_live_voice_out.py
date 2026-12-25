@@ -174,3 +174,34 @@ def test_an_answer_that_was_cut_is_not_heard_later(cut):
         assert agent.voice.until == voice_out.NOT_PLAYING
 
     live(go)
+
+
+def stops_told(s):
+    return [c for c in s.emit.await_args_list if c.kwargs.get("interrupted")]
+
+
+def test_talking_over_a_reply_the_model_has_finished_stops_it():
+    """It is made faster than it is heard. The model has nothing left to
+    interrupt then, and OpenAI and Qwen send nothing about it."""
+
+    async def go(s, agent, heard):
+        agent.has_words = True
+        await agent._on_event(words("طيب "))
+        await agent._on_event(LiveEvent("audio_out", audio=PIECE * 25))
+        talking = LiveEvent("activity", active=True)
+        await agent._on_event(talking)
+        assert not stops_told(s)  # the model still makes it and ends it itself
+        await agent._on_event(END)
+        await agent._on_event(talking)
+        assert len(stops_told(s)) == 1
+        assert agent.voice.until == voice_out.NOT_PLAYING
+
+    live(go)
+
+
+def test_talking_once_a_reply_is_over_stops_nothing():
+    async def go(s, agent, heard):
+        await agent._on_event(LiveEvent("activity", active=True))
+        assert not stops_told(s)
+
+    live(go)

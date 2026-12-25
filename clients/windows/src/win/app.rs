@@ -52,6 +52,7 @@ use super::settings::{self as look, SettingsUi, *};
 use super::store;
 use crate::app::{self, Hotkey, Request, Settings};
 use crate::bar::{self as barlogic, Phase};
+use crate::echo::{Echo, Levels};
 use crate::i18n::{self, tr};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -1581,11 +1582,12 @@ fn talk_tick(hwnd: HWND) {
     }
     // Speech ends when Space goes up; a modifier still down only delays the send.
     UI.with(|ui| {
-        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut()) {
-            if !space && !rec.space_up {
-                rec.space_up = true;
-                rec.stop_capture();
-            }
+        if let Some(rec) = ui.borrow_mut().as_mut().and_then(|ui| ui.recorder.as_mut())
+            && !space
+            && !rec.space_up
+        {
+            rec.space_up = true;
+            rec.stop_capture();
         }
     });
     let finished = UI.with(|ui| {
@@ -2041,6 +2043,10 @@ struct DeskAudio {
     recorder: Recorder,
     player: Option<super::audio::Player>,
     cushion: app::Cushion,
+    /// Takes the agent's voice out of the microphone's sound. None: it
+    /// failed, and `gate` tells the two apart by loudness, as before 0.9.19.
+    echo: Option<Echo>,
+    levels: Levels,
     gate: app::MicGate,
 }
 
@@ -2052,8 +2058,32 @@ impl DeskAudio {
             recorder,
             player: super::audio::Player::open().map_err(|e| log(&e)).ok(),
             cushion: app::Cushion::default(),
+            echo: Some(Echo::new(Instant::now())),
+            levels: Levels::default(),
             gate: app::MicGate::default(),
         })
+    }
+
+    /// The microphone's sound without the agent's voice; None when the echo
+    /// canceller is out.
+    fn without_echo(&mut self, pcm: &[u8], talking: bool, now: Instant) -> Option<Vec<u8>> {
+        match self.echo.as_mut()?.hears(pcm, now) {
+            Ok(clean) => {
+                if talking {
+                    self.levels.add(pcm, &clean);
+                } else if let Some(line) = self.levels.line() {
+                    log(&line);
+                }
+                Some(clean)
+            }
+            Err(e) => {
+                log(&format!(
+                    "microphone: {e}; while the agent talks only a loud voice is heard"
+                ));
+                self.echo = None;
+                None
+            }
+        }
     }
 }
 
@@ -2069,23 +2099,35 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
         }
         let mut talking = false;
         if let Some(p) = &mut self.player {
-            let playing = p.playing();
-            if let Some(pcm) = self.cushion.ready(playing, now) {
-                p.play(&pcm);
+            if let Some(pcm) = self.cushion.ready(p.playing(), now) {
+                p.say(&pcm);
             }
-            talking = playing || self.cushion.holds() || p.playing();
+            for given in p.keep_on() {
+                if let Some(echo) = &mut self.echo {
+                    echo.plays(&given.pcm, given.afresh, now);
+                }
+            }
+            talking = self.cushion.holds() || p.playing();
         }
         super::bar::talking(talking);
         let pcm = self.recorder.drain();
         if self.recorder.silent_too_long() {
             show(app::MIC_SILENT, Phase::Problem);
         }
+        // Also while muted: the canceller stays in step with the speaker.
+        let clean = self.without_echo(&pcm, talking, now);
         if MUTED.load(Ordering::SeqCst) {
             // Muted on the bar: the live model hears silence, not nothing,
             // so its stream keeps its timing.
             return vec![0u8; pcm.len()];
         }
         let deaf = super::ask::just_opened(Duration::from_millis(1500));
+        if let Some(clean) = clean {
+            // Everything is sent, and the live model hears for itself when
+            // the person breaks in. Windows' ding for our own question is not
+            // the person: silence instead.
+            return if talking && deaf { vec![0u8; clean.len()] } else { clean };
+        }
         let heard = self.gate.chunk(pcm, talking, deaf, now);
         if !talking && let Some(line) = self.gate.unsent_line() {
             log(&line);
@@ -2104,7 +2146,7 @@ impl windolive_client_core::lane::LiveAudio for DeskAudio {
         if let Some(p) = &mut self.player {
             let playing = p.playing();
             if let Some(pcm) = self.cushion.push(pcm, playing, Instant::now()) {
-                p.play(&pcm);
+                p.say(&pcm);
             }
         }
     }

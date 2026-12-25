@@ -69,7 +69,7 @@ if ($Entry.Publisher -ne "Windolive") { throw "Apps and features: publisher '$($
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("windolive.cmd", "windolive-brain.cmd", "bin\windolive-brain.cmd", "bin\windolive-windows.exe", "bin\windolive-app.exe", "bin\windolive-page-bridge.exe", "browser\com.windolive.page.json", "browser\extension\manifest.json", "browser\extension\background.js", "browser\extension\page.js", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("windolive.cmd", "windolive-brain.cmd", "bin\windolive-brain.cmd", "bin\windolive-windows.exe", "bin\windolive-app.exe", "bin\windolive-page-bridge.exe", "browser\com.windolive.page.json", "browser\extension\manifest.json", "browser\extension\background.js", "browser\extension\page.js", "brain\python\python.exe", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 

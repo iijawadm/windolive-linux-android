@@ -26,6 +26,7 @@ pub mod bar;
 pub mod brain;
 pub mod cmdlog;
 pub mod cue;
+pub mod echo;
 pub mod frame;
 pub mod history;
 pub mod hooks;
