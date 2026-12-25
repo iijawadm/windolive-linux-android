@@ -226,6 +226,7 @@ pub fn is_progress(line: &str) -> bool {
         "timing:",
         "model call failed",
         "not sent:",
+        "voice check:",
     ]
     .iter()
     .any(|p| line.starts_with(p))

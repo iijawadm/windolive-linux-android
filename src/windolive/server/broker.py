@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from .. import fast
 from ..commands import Command, parse_line
+from ..fast import speak
 from .job import Job
 
 # Where a request comes from.
@@ -105,6 +106,7 @@ class Request:
     began_t: float | None = None
     ended_t: float | None = None
     did: frozenset[str] = field(default=frozenset())  # what the PC showed: save_as, open, close, type...
+    steps: tuple[Command, ...] = ()  # the lines that worked, for a sentence about it
 
     def same(self, key: str, command: tuple[str, ...]) -> bool:
         return bool(command and command == self.print) or bool(key and key == self.key)
@@ -139,6 +141,7 @@ class Broker:
             return
         r.state, r.why, r.ended_t = state, " ".join(why.split())[:300], self.now()
         if job is not None:
+            r.steps = tuple(s.cmd for s in job.worked())
             r.did = frozenset((s.action or s.cmd.verb) for s in job.worked() if s.proof in ("seen", ""))
         if says and (claim := claimed(says)) is not None:
             r.did |= _PROVES.get(claim, frozenset())
@@ -220,24 +223,61 @@ class Broker:
             return self.running() is None or ended[-1].ended_t >= since
         return any(r.did & _PROVES.get(claim, frozenset()) for r in done)
 
-    def standing(self, ar: bool) -> str:
-        """What is known right now, in one sentence of the code's own."""
+    def last_ended(self) -> Request | None:
+        ended = [r for r in self.requests if r.ended_t is not None]
+        return max(ended, key=lambda r: r.ended_t) if ended else None
+
+    def stand(self, since: float = 0.0) -> str:
+        """Where things are right now, in one word for the log: the state of
+        what is open, else how the last request ended; "before " when that
+        was before the user last spoke (`since`); "nothing" without any."""
         if self.consent is not None:
-            return (
-                "فيه سؤال على الشاشة ينتظر ضغطتك: نعم أو لا."
-                if ar
-                else "A question on the screen waits for your click."
-            )
+            return CONSENT
         if self.running() is not None:
-            return "لسه أشتغل عليه، ما خلص." if ar else "Still working on it; it is not done."
-        last = next((r for r in reversed(self.requests) if r.ended_t is not None), None)
-        if last is not None and last.state == UNCHECKED:
-            return (
-                "سويت الخطوات، وما قدرت أتأكد من النتيجة." if ar else "I did the steps, and could not check the result."
-            )
-        if last is not None and last.state == FAILED:
-            return "ما ضبط الطلب." if ar else "The request did not work."
-        return "ما سويت شي على الجهاز لهذا الطلب." if ar else "Nothing was done on the PC for this."
+            return RUNNING
+        if any(r.state == WAITING for r in self.requests):
+            return WAITING
+        last = self.last_ended()
+        if last is None:
+            return "nothing"
+        return last.state if last.ended_t >= since else f"before {last.state}"
+
+    def standing(self, ar: bool, since: float = 0.0) -> str:
+        """What is known right now, in the code's own words (`stand`). Work
+        that ended is never called undone: "nothing was done" is said only
+        when nothing ever was asked for here."""
+        i = 0 if ar else 1
+        stand = self.stand(since)
+        state = stand.removeprefix("before ")
+        if state in _STANDS:
+            known = _STANDS[state][i]
+            if state == DONE and (steps := speak.steps(self.last_ended().steps, ar)):
+                known = f"{known[:-1]}: {('، ' if ar else ', ').join(steps)}."
+        else:
+            known = _NOTHING[i]
+        return known if state == stand else f"{_BEFORE[i]} {known}"
+
+
+_NOTHING = ("ما سويت شي على الجهاز لهذا الطلب.", "Nothing was done on the PC for this.")
+_BEFORE = (
+    "ما بدأ طلب جديد من بعد آخر كلامك. اللي قبله:",
+    "No new request began since the user last spoke. The one before it:",
+)
+_STANDS = {
+    CONSENT: ("فيه سؤال على الشاشة ينتظر ضغطتك: نعم أو لا.", "A question on the screen waits for your click."),
+    RUNNING: ("لسه أشتغل عليه، ما خلص.", "Still working on it; it is not done."),
+    WAITING: ("الطلب ينتظر دوره، وما بدأ.", "The request waits its turn and has not begun."),
+    DONE: ("الطلب خلص.", "The request is done."),
+    UNCHECKED: speak.UNPROVEN["unseen"],
+    FAILED: ("ما ضبط الطلب.", "The request did not work."),
+    ASKED: ("سألتك سؤال، وأنتظر جوابك.", "You were asked a question, and the answer is awaited."),
+    STOPPED: ("الطلب توقف قبل ما يخلص.", "The request was stopped before it was finished."),
+    WITHDRAWN: ("الطلب انسحب قبل ما يبدأ.", "The request was taken back before it began."),
+    PREVIEW: (
+        "عرضت الخطوات بس، وما ضغطت شي على الجهاز.",
+        "The steps were only shown; nothing was pressed on the PC.",
+    ),
+}
 
 
 # ----------------------------------------------- a claim that a thing was done

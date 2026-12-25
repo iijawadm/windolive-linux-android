@@ -12,12 +12,14 @@ import pytest
 from test_queue import play
 from test_instant import send
 
+from windolive.commands import parse_line
 from windolive.config import Config
-from windolive.live.agent import CONSENT_NOTE, LiveAgent
+from windolive.live.agent import CONSENT_CLOSED_NOTE, CONSENT_NOTE, LiveAgent
 from windolive.live.base import LiveEvent
 from windolive.live.fake import FakeLiveBackend
 from windolive.server import broker
 from windolive.server.broker import Broker, claimed, fingerprint
+from windolive.server.job import OK, Job
 from windolive.server.session import Session
 
 
@@ -340,6 +342,91 @@ def test_a_done_that_nobody_recorded_is_not_heard():
     live(go)
 
 
+ENDS = [
+    broker.DONE,
+    broker.UNCHECKED,
+    broker.FAILED,
+    broker.ASKED,
+    broker.STOPPED,
+    broker.WITHDRAWN,
+    broker.PREVIEW,
+]
+
+
+@pytest.mark.parametrize("ar", [True, False])
+@pytest.mark.parametrize("state", ENDS)
+def test_work_that_ended_is_never_called_undone(state, ar):
+    nothing = Broker(Clock()).standing(ar)
+    clock = Clock()
+    door = Broker(clock)
+    ended(door, "افتح الوورد", state, did=["open"])
+    known = door.standing(ar, since=0)
+    assert known != nothing and nothing not in known and door.stand(0) == state
+    # He spoke again and nothing began since: both are said.
+    clock.t += 1
+    later = door.standing(ar, since=clock.t)
+    assert known in later and later != known and nothing not in later
+    assert door.stand(clock.t) == f"before {state}"
+
+
+def test_every_end_has_its_own_sentence():
+    said = set()
+    for state in ENDS:
+        door = Broker(Clock())
+        ended(door, "x", state)
+        said.add(door.standing(True))
+    assert len(said) == len(ENDS)
+
+
+def test_a_finished_request_is_told_with_its_steps():
+    door = Broker(Clock())
+    job = Job()
+    job.add(parse_line('open "Word"'), OK, "", by=0)
+    r = door.add("افتح الوورد", broker.VOICE)
+    door.run(r, 1)
+    door.end(r, broker.DONE, job=job)
+    assert door.standing(True) == "الطلب خلص: فتح «Word»."
+    assert "open" in door.standing(False)
+
+
+CLAIMS = {
+    "busy": "جاري البحث",
+    "save": "تم حفظ الملف",
+    "write": "كتبته لك",
+    "close": "تم إغلاق النافذة",
+    "open": "تم فتح المجلد",
+    "delete": "تم حذف الملف",
+    "send": "تم الإرسال",
+    "any": "تم الحجز",
+}
+
+
+@pytest.mark.parametrize("state", ENDS)
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_a_held_sentence_is_answered_with_how_the_request_ended(capfd, claim, state):
+    """Finding 38 of the 0.9.18 test: after a finished search, "جاري البحث"
+    was held and the voice was told that nothing was done."""
+
+    async def go(s, agent, heard):
+        agent.heard.text = "ابحث عن الطقس"
+        r = s.broker.add("ابحث عن الطقس", broker.VOICE)
+        s.broker.run(r, 1)
+        s.broker.end(r, state)
+        await agent._on_event(words(CLAIMS[claim]))
+        await agent._on_event(LiveEvent("turn_complete"))
+        if state == broker.DONE and claim == "any":
+            assert agent.backend.send_text.await_count == 0  # it is true
+            return
+        note = agent.backend.send_text.await_args.args[0]
+        assert s.broker.standing(False) in note or s.broker.standing(True) in note
+        assert "ما سويت شي" not in note and "Nothing was done" not in note
+        out = "".join(capfd.readouterr())
+        assert f"voice check: a sentence was not played (claim: {claim}; record: {state})" in out
+        assert CLAIMS[claim] not in out
+
+    live(go)
+
+
 def test_a_done_with_a_record_is_heard():
     async def go(s, agent, heard):
         r = s.broker.add("افتح الوورد", broker.VOICE)
@@ -377,6 +464,59 @@ def test_the_voice_is_told_that_a_window_waits_for_a_click():
             assert agent.backend.send_text.await_args.args[0] == CONSENT_NOTE.format("أفرغ السلة؟")
             assert r.state == broker.CONSENT
         assert r.state == broker.RUNNING
+        s.live = None
+
+    live(go)
+
+
+def test_press_yes_is_not_said_after_the_answer():
+    """Finding 43 of the 0.9.18 test."""
+
+    async def go(s, agent, heard):
+        r = s.broker.add("فرغ السلة", broker.VOICE)
+        s.broker.run(r, 1)
+        s.current, s.live, agent.working_on = 1, agent, 1
+        sent = agent.backend.send_text
+        # Answered while the voice was still talking: the note never goes out.
+        agent.replying = True
+        with s.consent_open("أفرغ السلة؟"):
+            await asyncio.sleep(0.1)
+        agent.replying = False
+        await asyncio.gather(*list(agent.notes), return_exceptions=True)
+        assert sent.await_count == 0
+        # Answered before the voice said a word of it: it is not heard, and
+        # the model is told that the window is gone.
+        with s.consent_open("أفرغ السلة؟"):
+            await asyncio.gather(*list(agent.notes))
+        await agent._on_event(words("اضغط نعم على الشاشة"))
+        await agent._on_event(VOICE)
+        assert heard() == 0
+        await agent._on_event(LiveEvent("turn_complete"))
+        await asyncio.gather(*list(agent.notes))
+        assert sent.await_args.args[0] == CONSENT_CLOSED_NOTE
+        # What the user says next is answered aloud.
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("activity", active=False))
+        await agent._on_event(words("أبشر"))
+        await agent._on_event(VOICE)
+        assert heard() == 1
+        s.live = None
+
+    live(go)
+
+
+def test_a_second_question_right_after_the_first_is_told():
+    async def go(s, agent, heard):
+        r = s.broker.add("فرغ السلة", broker.VOICE)
+        s.broker.run(r, 1)
+        s.current, s.live, agent.working_on = 1, agent, 1
+        with s.consent_open("واحد؟"):
+            await asyncio.gather(*list(agent.notes))
+        with s.consent_open("اثنين؟"):
+            await asyncio.gather(*list(agent.notes))
+            assert agent.backend.send_text.await_args.args[0] == CONSENT_NOTE.format("اثنين؟")
+            assert not agent.hush
+            assert CONSENT_CLOSED_NOTE not in [c.args[0] for c in agent.backend.send_text.await_args_list]
         s.live = None
 
     live(go)

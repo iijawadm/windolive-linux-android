@@ -696,6 +696,8 @@ class Session(QueueSession, FastSession):
         finally:
             if r is not None and r.state == CONSENT:
                 r.state = before
+            if self.live is not None:
+                self.live.consent_closed()
 
     def note_device(self, device) -> None:
         """Keep what a command result says the device is doing."""
