@@ -943,7 +943,7 @@ class FastSession:
         if 0 <= waited <= WAY_WAITS_S and (fast.ways.goes_on(text) or asked and fast.is_yes(text)):
             self.paused_job = self.open_question = None
             return (request, job), ""
-        if asked and (fast.choices.is_cancel(text) or fast.is_yes_or_no(text)):
+        if asked and (is_stop(text) or fast.choices.is_cancel(text) or fast.is_yes_or_no(text)):
             self.paused_job = self.open_question = None
             return None, "تمام، وقفت هنا." if arabic(request) or arabic(text) else "OK, I stopped here."
         self.paused_job = None  # another request: the screen is not that job's any more

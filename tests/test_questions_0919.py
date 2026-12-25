@@ -314,12 +314,13 @@ def test_stop_after_shall_i_go_on_is_a_no(monkeypatch, spoken):
     async def script(pc):
         await pc.ask("رتب لي الصفحات كلها", wait=60)
         assert pc.said[-1].endswith("أكمل؟")
+        ran = list(pc.lines)
         if spoken:
             await pc.s.stop(why="the user said stop")
         else:
             await pc.ask("وقف")
-        ran = len(pc.lines)
-        await pc.ask("نعم")
-        assert not any("window front" in x for x in pc.lines[ran:]), "a yes after it goes on with nothing"
+            assert "وقفت هنا" in pc.said[-1]
+        assert pc.lines == ran, "nothing more runs"
+        assert pc.s.paused_job is None and pc.s.open_question is None, "a later yes goes on with nothing"
 
     play(monkeypatch, script, planner=[f'window front "صفحة {i}"\n' for i in range(9)], decider="local")
