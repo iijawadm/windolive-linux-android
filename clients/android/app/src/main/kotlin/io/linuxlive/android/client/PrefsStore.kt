@@ -38,6 +38,7 @@ data class SavedPrefs(
     val brainUrl: String = "ws://127.0.0.1:8765/v1/session",
     val mode: SessionMode = SessionMode.DRY_RUN,
     val speakReplies: Boolean = true,
+    val allowAllRisks: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val dynamicColor: Boolean = true,
     val backendType: BackendType = BackendType.BRAIN_WS,
@@ -54,6 +55,7 @@ class PrefsStore(context: Context) {
         brainUrl = prefs.getString("brain_url", "ws://127.0.0.1:8765/v1/session") ?: "ws://127.0.0.1:8765/v1/session",
         mode = SessionMode.fromWire(prefs.getString("mode", "dry-run")),
         speakReplies = prefs.getBoolean("speak_replies", true),
+        allowAllRisks = prefs.getBoolean("allow_all_risks", false),
         themeMode = ThemeMode.fromWire(prefs.getString("theme_mode", "dark")),
         dynamicColor = prefs.getBoolean("dynamic_color", true),
         backendType = BackendType.fromWire(prefs.getString("backend_type", "brain_ws")),
@@ -68,6 +70,7 @@ class PrefsStore(context: Context) {
             .putString("brain_url", p.brainUrl)
             .putString("mode", p.mode.wireName)
             .putBoolean("speak_replies", p.speakReplies)
+            .putBoolean("allow_all_risks", p.allowAllRisks)
             .putString("theme_mode", p.themeMode.wireName)
             .putBoolean("dynamic_color", p.dynamicColor)
             .putString("backend_type", p.backendType.wireName)

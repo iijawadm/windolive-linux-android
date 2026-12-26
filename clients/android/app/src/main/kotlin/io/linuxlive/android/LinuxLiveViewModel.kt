@@ -62,6 +62,16 @@ class LinuxLiveViewModel(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    fun setAllowAllRisks(enabled: Boolean) {
+        client.setAllowAllRisks(enabled)
+        persist()
+    }
+
+    fun allowAllFromPrompt(confirmId: String) {
+        client.allowAllFromPrompt(confirmId)
+        persist()
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         client.setThemeMode(mode)
         persist()

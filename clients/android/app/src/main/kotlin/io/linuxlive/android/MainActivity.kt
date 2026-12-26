@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                     onThemeChange = viewModel::setThemeMode,
                     onDynamicColorChange = viewModel::setDynamicColor,
                     onSpeakToggle = viewModel::setSpeakReplies,
+                    onAllowAllRisksChange = viewModel::setAllowAllRisks,
                     onOpenAccessibility = {
                         runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     },
@@ -161,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     onMic = { micPermission.launch(Manifest.permission.RECORD_AUDIO) },
                     onStop = viewModel::stop,
                     onConfirm = viewModel::replyConfirm,
+                    onAllowAllFromPrompt = viewModel::allowAllFromPrompt,
                     onClearTimeline = viewModel::clearTimeline,
                 )
             }
@@ -184,12 +186,14 @@ private fun LinuxLiveRoot(
     onThemeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onSpeakToggle: (Boolean) -> Unit,
+    onAllowAllRisksChange: (Boolean) -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onSend: (String) -> Unit,
     onMic: () -> Unit,
     onStop: () -> Unit,
     onConfirm: (String, Boolean) -> Unit,
+    onAllowAllFromPrompt: (String) -> Unit,
     onClearTimeline: () -> Unit,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -321,6 +325,7 @@ private fun LinuxLiveRoot(
                     onMic = onMic,
                     onStop = onStop,
                     onConfirm = onConfirm,
+                    onAllowAllFromPrompt = onAllowAllFromPrompt,
                     onClear = onClearTimeline,
                 )
 
@@ -341,6 +346,7 @@ private fun LinuxLiveRoot(
                     onThemeChange = onThemeChange,
                     onDynamicColorChange = onDynamicColorChange,
                     onSpeakToggle = onSpeakToggle,
+                    onAllowAllRisksChange = onAllowAllRisksChange,
                     onDirectProviderChange = onDirectProviderChange,
                     onDirectConfigSave = onDirectConfigSave,
                 )
@@ -362,6 +368,7 @@ private fun LiveTab(
     onMic: () -> Unit,
     onStop: () -> Unit,
     onConfirm: (String, Boolean) -> Unit,
+    onAllowAllFromPrompt: (String) -> Unit,
     onClear: () -> Unit,
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -538,18 +545,28 @@ private fun LiveTab(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onConfirm(pending.confirmId, true) }) {
+                        Button(
+                            onClick = { onConfirm(pending.confirmId, true) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) {
                             Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Allow Once")
+                            Text("Allow Once", maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = { onAllowAllFromPrompt(pending.confirmId) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) {
+                            Text("Allow All", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onConfirm(pending.confirmId, false) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) {
                             Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Deny")
+                            Text("Deny", maxLines = 1)
                         }
                     }
                 }
@@ -923,6 +940,7 @@ private fun SettingsTab(
     onThemeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onSpeakToggle: (Boolean) -> Unit,
+    onAllowAllRisksChange: (Boolean) -> Unit,
     onDirectProviderChange: (DirectProvider) -> Unit,
     onDirectConfigSave: (String, String, String) -> Unit,
 ) {
@@ -983,6 +1001,22 @@ private fun SettingsTab(
                         Text("Arabic & English via Android TextToSpeech", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = ui.speakReplies, onCheckedChange = onSpeakToggle)
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow all risky actions", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Auto-approve Safety Gate prompts (password fields stay blocked; Volume-Down×2 still stops)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = ui.allowAllRisks, onCheckedChange = onAllowAllRisksChange)
                 }
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

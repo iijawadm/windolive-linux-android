@@ -59,6 +59,7 @@ data class LinuxLiveUiState(
     val brainUrl: String = "ws://127.0.0.1:8765/v1/session",
     val mode: SessionMode = SessionMode.DRY_RUN,
     val speakReplies: Boolean = true,
+    val allowAllRisks: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val dynamicColor: Boolean = true,
     val backendType: BackendType = BackendType.BRAIN_WS,
@@ -127,6 +128,7 @@ class LinuxLiveSessionClient(
                 brainUrl = p.brainUrl,
                 mode = p.mode,
                 speakReplies = p.speakReplies,
+                allowAllRisks = p.allowAllRisks,
                 themeMode = p.themeMode,
                 dynamicColor = p.dynamicColor,
                 backendType = p.backendType,
@@ -143,6 +145,7 @@ class LinuxLiveSessionClient(
             brainUrl = it.brainUrl,
             mode = it.mode,
             speakReplies = it.speakReplies,
+            allowAllRisks = it.allowAllRisks,
             themeMode = it.themeMode,
             dynamicColor = it.dynamicColor,
             backendType = it.backendType,
@@ -159,6 +162,30 @@ class LinuxLiveSessionClient(
 
     fun setSpeakReplies(enabled: Boolean) {
         _state.update { it.copy(speakReplies = enabled) }
+    }
+
+    fun setAllowAllRisks(enabled: Boolean) {
+        _state.update { it.copy(allowAllRisks = enabled) }
+        appendLog(
+            "SAFETY",
+            if (enabled) {
+                "Auto-allow all risky actions ON (passwords remain blocked; Volume-Down×2 still stops)"
+            } else {
+                "Auto-allow all risky actions OFF (Safety Gate active)"
+            },
+        )
+        if (enabled) {
+            val pending = _state.value.pendingConfirm
+            if (pending != null) {
+                replyConfirm(pending.confirmId, allow = true)
+            }
+        }
+    }
+
+    fun allowAllFromPrompt(confirmId: String) {
+        _state.update { it.copy(allowAllRisks = true) }
+        appendLog("SAFETY", "Auto-allow all risky actions ON (passwords remain blocked; Volume-Down×2 still stops)")
+        replyConfirm(confirmId, allow = true)
     }
 
     fun setThemeMode(themeMode: ThemeMode) {
@@ -322,6 +349,9 @@ class LinuxLiveSessionClient(
             put("modes", JSONArray(listOf("dry-run", "guide", "drive")))
             put("input_backend", "android-accessibility-artemis")
             put("drive_consent", mode == SessionMode.DRIVE)
+            if (_state.value.allowAllRisks) {
+                put("confirmations", false)
+            }
             // Full-screen Android client answers `ax.query` -> `ax.result`; never pushes `ax.elements`.
             put("capabilities", JSONArray(listOf("ax.query", "stop")))
             put(
@@ -571,6 +601,21 @@ class LinuxLiveSessionClient(
                 val cid = data.optString("confirm_id")
                 val summary = data.optString("summary")
                 val question = data.optString("question", summary).ifBlank { summary }
+                if (_state.value.allowAllRisks) {
+                    ws.send(
+                        ProtocolEnvelope.build(
+                            "confirm.reply",
+                            JSONObject().apply {
+                                put("confirm_id", cid)
+                                put("approved", true)
+                            },
+                            session = _state.value.sessionId,
+                            ts = elapsedSec(),
+                        ),
+                    )
+                    appendLog("SAFETY", "Auto-allowed risky step: $question")
+                    return
+                }
                 _state.update {
                     it.copy(
                         pendingConfirm = PendingConfirm(cid, summary, question),

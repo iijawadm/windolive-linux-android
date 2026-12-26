@@ -157,7 +157,20 @@ class LinuxWaylandBackend:
 
         if self._ffmpeg:
             proc = subprocess.run(
-                [self._ffmpeg, "-loglevel", "error", "-i", path, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "2", "-"],
+                [
+                    self._ffmpeg,
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    path,
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "mjpeg",
+                    "-q:v",
+                    "2",
+                    "-",
+                ],
                 capture_output=True,
                 timeout=5,
                 check=False,

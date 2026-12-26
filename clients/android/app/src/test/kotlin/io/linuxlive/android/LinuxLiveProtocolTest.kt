@@ -1,5 +1,6 @@
 package io.linuxlive.android
 
+import io.linuxlive.android.client.SavedPrefs
 import io.linuxlive.android.protocol.AppAliases
 import io.linuxlive.android.protocol.AxNodeRaw
 import io.linuxlive.android.protocol.AxTreeFilter
@@ -134,5 +135,6 @@ class LinuxLiveProtocolTest {
         assertTrue(SessionMode.DRY_RUN.postsNothing())
         assertTrue(SessionMode.GUIDE.postsNothing())
         assertFalse(SessionMode.DRIVE.postsNothing())
+        assertFalse(SavedPrefs().allowAllRisks)
     }
 }

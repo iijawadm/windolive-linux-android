@@ -19,7 +19,7 @@ def test_android_platform_and_prompt():
     assert "press back" in p
     assert "press home" in p
     assert "press recents" in p
-    assert "open \"App Name\"" in p
+    assert 'open "App Name"' in p
 
 
 def test_session_create_accepts_android(monkeypatch):

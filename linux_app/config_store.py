@@ -128,6 +128,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mode": "dry-run",
     "ask_unknown_focus": True,
     "confirmations": True,
+    "allow_all_risks": False,
     "private_app": "",
     "max_edge": 1280,
     "fps": 2.0,
@@ -244,6 +245,7 @@ def write_config(settings: dict[str, Any]) -> None:
         "",
         "[linux_ui]",
         f"speak_replies = {_toml_val(bool(merged['speak_replies']))}",
+        f"allow_all_risks = {_toml_val(bool(merged['allow_all_risks']))}",
         f"mode = {_toml_val(merged['mode'])}",
         f"private_app = {_toml_val(merged['private_app'])}",
         f"color_scheme = {_toml_val(merged['color_scheme'])}",
@@ -266,12 +268,21 @@ def load_settings() -> dict[str, Any]:
         return settings
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        for k in ("provider", "decider", "stt", "stt_language", "ask_unknown_focus", "confirmations", "max_edge", "fps"):
+        for k in (
+            "provider",
+            "decider",
+            "stt",
+            "stt_language",
+            "ask_unknown_focus",
+            "confirmations",
+            "max_edge",
+            "fps",
+        ):
             if k in data:
                 settings[k] = data[k]
         ui = data.get("linux_ui")
         if isinstance(ui, dict):
-            for k in ("speak_replies", "mode", "private_app", "color_scheme"):
+            for k in ("speak_replies", "allow_all_risks", "mode", "private_app", "color_scheme"):
                 if k in ui:
                     settings[k] = ui[k]
         android = data.get("android_companion")
@@ -300,8 +311,9 @@ def build_runtime_env(settings: dict[str, Any], *, allow_drive: bool = False) ->
     env["WINDOLIVE_DECIDER"] = str(settings.get("decider") or DEFAULT_SETTINGS["decider"])
     env["WINDOLIVE_STT"] = str(settings.get("stt") or DEFAULT_SETTINGS["stt"])
     env["WINDOLIVE_STT_LANGUAGE"] = str(settings.get("stt_language") or "")
-    env["WINDOLIVE_ASK_UNKNOWN_FOCUS"] = "1" if settings.get("ask_unknown_focus", True) else "0"
-    env["WINDOLIVE_CONFIRMATIONS"] = "1" if settings.get("confirmations", True) else "0"
+    allow_all = bool(settings.get("allow_all_risks", False))
+    env["WINDOLIVE_ASK_UNKNOWN_FOCUS"] = "0" if allow_all else ("1" if settings.get("ask_unknown_focus", True) else "0")
+    env["WINDOLIVE_CONFIRMATIONS"] = "0" if allow_all else ("1" if settings.get("confirmations", True) else "0")
     env["WINDOLIVE_DRIVE_ALLOWED"] = "1" if allow_drive else "0"
     env["GSK_RENDERER"] = "cairo"
     env["VK_DRIVER_FILES"] = "/dev/null"

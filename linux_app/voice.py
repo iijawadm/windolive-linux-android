@@ -101,7 +101,7 @@ class VoiceEngine:
 
         def add_field(name: str, val: str) -> None:
             parts.append(
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode("utf-8")
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode("utf-8")
             )
 
         add_field("model", "whisper-1")
@@ -109,7 +109,7 @@ class VoiceEngine:
         if language:
             add_field("language", language)
         parts.append(
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
             f"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
             + wav_bytes
             + b"\r\n"

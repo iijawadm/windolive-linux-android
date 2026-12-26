@@ -299,9 +299,7 @@ class LinuxLiveApp(Adw.Application):
         provider.load_from_data(GNOME_HIG_CSS.encode("utf-8"))
         display = Gdk.Display.get_default()
         if display is not None:
-            Gtk.StyleContext.add_provider_for_display(
-                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
-            )
+            Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
 
     def do_activate(self) -> None:
         if self.win is not None:
@@ -489,11 +487,16 @@ class LinuxLiveApp(Adw.Application):
         allow_btn.add_css_class("suggested-action")
         allow_btn.set_valign(Gtk.Align.CENTER)
         allow_btn.connect("clicked", lambda *_: self._reply_confirm(True))
+        allow_all_btn = Gtk.Button(label="Allow All")
+        allow_all_btn.set_valign(Gtk.Align.CENTER)
+        allow_all_btn.set_tooltip_text("Auto-approve all risky Safety Gate prompts (Esc×2 still stops)")
+        allow_all_btn.connect("clicked", lambda *_: self._allow_all_from_prompt())
         deny_btn = Gtk.Button(label="Deny")
         deny_btn.add_css_class("destructive-action")
         deny_btn.set_valign(Gtk.Align.CENTER)
         deny_btn.connect("clicked", lambda *_: self._reply_confirm(False))
         confirm_card.append(allow_btn)
+        confirm_card.append(allow_all_btn)
         confirm_card.append(deny_btn)
 
         self._confirm_rev.set_child(confirm_card)
@@ -735,8 +738,20 @@ class LinuxLiveApp(Adw.Application):
         def worker() -> None:
             args = [sys.executable, str(ADB_BRIDGE), action]
             if action == "install":
-                rel_apk = REPO_DIR / "clients" / "android" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
-                dbg_apk = REPO_DIR / "clients" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+                rel_apk = (
+                    REPO_DIR
+                    / "clients"
+                    / "android"
+                    / "app"
+                    / "build"
+                    / "outputs"
+                    / "apk"
+                    / "release"
+                    / "app-release.apk"
+                )
+                dbg_apk = (
+                    REPO_DIR / "clients" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+                )
                 apk = rel_apk if rel_apk.is_file() else dbg_apk
                 if apk.is_file():
                     args.append(str(apk))
@@ -815,6 +830,13 @@ class LinuxLiveApp(Adw.Application):
             self._decider_row.set_selected(dec_ids.index(cur_dec))
         attach_chevron_badge(self._decider_row)
         s_group.add(self._decider_row)
+
+        self._allow_all_row = Adw.SwitchRow(
+            title="Allow All Risky Actions",
+            subtitle="Auto-approve Safety Gate prompts without pausing (Esc×2 still stops; password fields stay protected)",
+        )
+        self._allow_all_row.set_active(bool(self.settings.get("allow_all_risks", False)))
+        s_group.add(self._allow_all_row)
 
         self._confirm_row = Adw.SwitchRow(
             title="Confirm Risky Actions",
@@ -914,7 +936,9 @@ class LinuxLiveApp(Adw.Application):
     def _open_notes(self) -> None:
         target = Path.home() / ".windolive"
         target.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            ["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
 
     def _save_settings(self) -> None:
         p_idx = self._provider_row.get_selected()
@@ -931,6 +955,7 @@ class LinuxLiveApp(Adw.Application):
         updated["decider"] = config_store.DECIDER_PRESETS[self._decider_row.get_selected()][0]
         updated["stt_language"] = config_store.STT_LANGUAGES[self._lang_row.get_selected()][0]
         updated["speak_replies"] = self._speak_row.get_active()
+        updated["allow_all_risks"] = self._allow_all_row.get_active()
         updated["confirmations"] = self._confirm_row.get_active()
         updated["ask_unknown_focus"] = self._strict_row.get_active()
         updated["private_app"] = self._private_row.get_text().strip()
@@ -1117,6 +1142,14 @@ class LinuxLiveApp(Adw.Application):
             self._add_timeline("SAFETY", f"Confirmation {cid}: {'ALLOWED ONCE' if allow else 'DENIED'}")
             self._set_status("acting" if allow else "stopped", "Allowed once" if allow else "Denied")
 
+    def _allow_all_from_prompt(self) -> None:
+        self.settings["allow_all_risks"] = True
+        if hasattr(self, "_allow_all_row") and self._allow_all_row is not None:
+            self._allow_all_row.set_active(True)
+        config_store.write_config(self.settings)
+        self._add_timeline("SAFETY", "Auto-allow all risky actions enabled (Esc×2 still stops; passwords stay blocked)")
+        self._reply_confirm(True)
+
     # ------------------------------------------------------------ Subprocesses
     def _start_bridge(self) -> None:
         if not RUST_BIN.is_file():
@@ -1252,8 +1285,14 @@ class LinuxLiveApp(Adw.Application):
                 if self.settings.get("speak_replies", True):
                     self.voice.speak_async(text)
         elif kind == "confirm_request":
-            self._pending_confirm_id = str(ev.get("id", ""))
+            cid = str(ev.get("id", ""))
             reason = str(ev.get("reason") or ev.get("action") or "Risky action")
+            if self.settings.get("allow_all_risks", False):
+                if cid:
+                    self._send_bridge({"cmd": "confirm", "id": cid, "allow": True})
+                self._add_timeline("SAFETY", f"Auto-allowed risky action: {reason}")
+                return
+            self._pending_confirm_id = cid
             self._confirm_body.set_text(reason)
             self._confirm_rev.set_reveal_child(True)
             self._set_status("confirming", f"Confirm: {reason[:70]}")
