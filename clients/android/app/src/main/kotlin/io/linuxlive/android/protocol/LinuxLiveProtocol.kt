@@ -471,3 +471,85 @@ object CommandParser {
             .map { parse(it) }
             .filter { it !is ParsedCommand.Unknown }
 }
+
+/**
+ * Tracks a live streaming speech transcript and emits completed clauses immediately
+ * as sentence/clause delimiters arrive (Arabic + English).
+ */
+class ClauseStreamTracker {
+    private var committedLength: Int = 0
+    private val delimiters = setOf('.', '!', '?', '؟', '،', ',', ';', '؛', '\n')
+
+    fun onPartial(fullTranscript: String): List<String> {
+        if (fullTranscript.length <= committedLength) {
+            if (fullTranscript.length < committedLength) committedLength = 0
+            return emptyList()
+        }
+        val suffix = fullTranscript.substring(committedLength)
+        val emitted = mutableListOf<String>()
+        var lastCut = 0
+        for (i in suffix.indices) {
+            if (suffix[i] in delimiters) {
+                val candidate = suffix.substring(lastCut, i).trim()
+                if (candidate.count { !it.isWhitespace() } >= 2) {
+                    emitted.add(candidate)
+                }
+                lastCut = i + 1
+            }
+        }
+        if (lastCut > 0) {
+            committedLength += lastCut
+        }
+        return emitted
+    }
+
+    fun onFinal(fullTranscript: String): List<String> {
+        val partialEmitted = onPartial(fullTranscript)
+        val tail = if (fullTranscript.length > committedLength) {
+            fullTranscript.substring(committedLength).trim()
+        } else {
+            ""
+        }
+        committedLength = 0
+        return if (tail.count { !it.isWhitespace() } >= 2) {
+            partialEmitted + tail
+        } else {
+            partialEmitted
+        }
+    }
+
+    fun uncommitted(fullTranscript: String): String {
+        if (fullTranscript.length <= committedLength) return ""
+        return fullTranscript.substring(committedLength).trim()
+    }
+
+    fun reset() {
+        committedLength = 0
+    }
+}
+
+/** Accumulates streamed SSE text deltas and emits complete newline-terminated lines immediately. */
+class SseLineAccumulator {
+    private val buffer = StringBuilder()
+
+    fun pushChunk(delta: String): List<String> {
+        if (delta.isEmpty()) return emptyList()
+        buffer.append(delta)
+        val lines = mutableListOf<String>()
+        while (true) {
+            val nl = buffer.indexOf("\n")
+            if (nl < 0) break
+            val line = buffer.substring(0, nl).trimEnd('\r')
+            buffer.delete(0, nl + 1)
+            lines.add(line)
+        }
+        return lines
+    }
+
+    fun flush(): List<String> {
+        if (buffer.isEmpty()) return emptyList()
+        val tail = buffer.toString().trimEnd('\r')
+        buffer.setLength(0)
+        return if (tail.isNotBlank()) listOf(tail) else emptyList()
+    }
+}

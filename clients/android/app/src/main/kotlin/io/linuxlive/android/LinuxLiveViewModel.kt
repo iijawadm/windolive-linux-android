@@ -129,8 +129,22 @@ class LinuxLiveViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startVoice() {
-        voice.startListening(
-            onResult = { heard -> send(heard) },
+        if (voice.isListening) {
+            voice.stopListening()
+            client.setListening(false)
+            return
+        }
+        voice.startLiveListening(
+            onPartialPreview = { partial -> client.setLiveTranscript(partial) },
+            onClause = { clause -> send(clause) },
+            onStateChange = { listening ->
+                client.setListening(listening)
+                if (listening) {
+                    client.setStatus("Live voice — speak naturally (acts per sentence)")
+                } else {
+                    client.setStatus("Ready (${state.value.mode.wireName})")
+                }
+            },
             onError = { err ->
                 client.appendLog("ERROR", err)
                 client.setStatus(err)
@@ -139,6 +153,7 @@ class LinuxLiveViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stop() {
+        voice.stopListening()
         voice.stopSpeaking()
         client.emergencyStop()
     }

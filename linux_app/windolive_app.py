@@ -275,7 +275,7 @@ class LinuxLiveApp(Adw.Application):
     def __init__(self) -> None:
         super().__init__(application_id="io.linuxlive.LinuxApp")
         self.settings = config_store.ensure_default_config()
-        self.voice = VoiceEngine()
+        self.voice = VoiceEngine(env_provider=lambda: config_store.build_runtime_env(self.settings))
         self.bridge_proc: subprocess.Popen[str] | None = None
         self.android_brain_proc: subprocess.Popen[str] | None = None
         self.tray_proc: subprocess.Popen[bytes] | None = None
@@ -563,7 +563,7 @@ class LinuxLiveApp(Adw.Application):
 
         self._mic_btn = Gtk.Button(icon_name="audio-input-microphone-symbolic")
         self._mic_btn.add_css_class("pill")
-        self._mic_btn.set_tooltip_text("Talk (Whisper AR+EN via :8178)")
+        self._mic_btn.set_tooltip_text("Live Voice (AR+EN — acts immediately per sentence)")
         self._mic_btn.connect("clicked", lambda *_: self._toggle_mic())
         comp.append(self._mic_btn)
 
@@ -657,7 +657,7 @@ class LinuxLiveApp(Adw.Application):
         adb_group.add(self._adb_devices_row)
 
         rev_row = Adw.ActionRow(
-            title="Forward USB Ports (8765 &amp; 8178)",
+            title="Forward USB Port (8765)",
             subtitle="Runs adb reverse so phone 127.0.0.1 reaches this PC",
         )
         rev_btn = Gtk.Button(label="Run adb reverse")
@@ -775,7 +775,7 @@ class LinuxLiveApp(Adw.Application):
         # Provider group (& escaped as &amp; for Pango markup!)
         p_group = Adw.PreferencesGroup(
             title="AI Brain &amp; Models",
-            description="Pre-configured zero-cost local gateways or your own API key (saved mode 0600).",
+            description="Configure your own API key (Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek) or local Ollama — saved mode 0600.",
         )
         self._provider_ids = [p["id"] for p in config_store.PROVIDER_PRESETS]
         self._provider_row = Adw.ComboRow(title="Provider")
@@ -787,18 +787,24 @@ class LinuxLiveApp(Adw.Application):
         attach_chevron_badge(self._model_row)
         p_group.add(self._model_row)
 
-        self._custom_model = Adw.EntryRow(title="Custom Model (optional)")
+        self._custom_model = Adw.EntryRow(title="Custom Model ID")
         p_group.add(self._custom_model)
+
+        self._base_url_row = Adw.EntryRow(title="Custom Base URL (OpenAI-Compatible)")
+        self._base_url_row.set_text(str(self.settings.get("openai_compatible_base_url") or ""))
+        p_group.add(self._base_url_row)
 
         self._key_row = Adw.PasswordEntryRow(title="API Key (saved 0600, optional for local)")
         p_group.add(self._key_row)
 
-        cur_provider = str(self.settings.get("provider", "jarvis-bridge:gemini-3.1-flash-lite"))
+        self._updating_model_ui = False
+        cur_provider = str(self.settings.get("provider", "gemini:gemini-3.8-flash"))
         cur_vendor, _, cur_model = cur_provider.partition(":")
         if cur_vendor in self._provider_ids:
             self._provider_row.set_selected(self._provider_ids.index(cur_vendor))
         self._populate_models(cur_model)
         self._provider_row.connect("notify::selected", lambda *_: self._populate_models(""))
+        self._model_row.connect("notify::selected", self._on_model_selected)
         page.add(p_group)
 
         # Voice group
@@ -814,7 +820,7 @@ class LinuxLiveApp(Adw.Application):
 
         self._speak_row = Adw.SwitchRow(
             title="Speak Replies Out Loud",
-            subtitle="Uses local Gemini Enceladus / Edge AR+EN TTS (:8178)",
+            subtitle="Uses local espeak-ng / spd-say AR+EN speech (0 VRAM)",
         )
         self._speak_row.set_active(bool(self.settings.get("speak_replies", True)))
         v_group.add(self._speak_row)
@@ -908,30 +914,55 @@ class LinuxLiveApp(Adw.Application):
         self.settings["color_scheme"] = scheme
         self._apply_color_scheme(scheme)
 
-    def _populate_models(self, preferred: str) -> None:
+    def _on_model_selected(self, *_args) -> None:
+        if getattr(self, "_updating_model_ui", False):
+            return
         idx = self._provider_row.get_selected()
         preset = config_store.PROVIDER_PRESETS[min(idx, len(config_store.PROVIDER_PRESETS) - 1)]
         models = preset["models"]
-        self._model_row.set_model(Gtk.StringList.new(models))
-        if preferred in models:
-            self._model_row.set_selected(models.index(preferred))
+        m_idx = self._model_row.get_selected()
+        is_custom = m_idx >= len(models)
+        self._custom_model.set_visible(is_custom)
+        if not is_custom:
             self._custom_model.set_text("")
-        elif preferred:
-            self._model_row.set_selected(0)
-            self._custom_model.set_text(preferred)
         else:
-            self._model_row.set_selected(0)
-            self._custom_model.set_text("")
-        key_env = preset.get("key_env") or ""
-        if key_env:
-            existing = config_store.load_secrets().get(key_env, "")
-            self._key_row.set_text(existing)
-            self._key_row.set_sensitive(True)
-            self._key_row.set_title(f"{key_env} (saved 0600)")
-        else:
-            self._key_row.set_text("")
-            self._key_row.set_sensitive(False)
-            self._key_row.set_title("No API key required (keyless local bridge)")
+            self._custom_model.grab_focus()
+
+    def _populate_models(self, preferred: str) -> None:
+        self._updating_model_ui = True
+        try:
+            idx = self._provider_row.get_selected()
+            preset = config_store.PROVIDER_PRESETS[min(idx, len(config_store.PROVIDER_PRESETS) - 1)]
+            models = list(preset["models"])
+            self._model_row.set_model(Gtk.StringList.new(models + [config_store.CUSTOM_MODEL_LABEL]))
+            if preferred in models:
+                self._model_row.set_selected(models.index(preferred))
+                self._custom_model.set_text("")
+                self._custom_model.set_visible(False)
+            elif preferred:
+                self._model_row.set_selected(len(models))
+                self._custom_model.set_text(preferred)
+                self._custom_model.set_visible(True)
+            else:
+                self._model_row.set_selected(0)
+                self._custom_model.set_text("")
+                self._custom_model.set_visible(False)
+
+            self._base_url_row.set_visible(preset["id"] == "openai-compatible")
+
+            key_env = preset.get("key_env") or ""
+            if key_env:
+                existing = config_store.load_secrets().get(key_env, "")
+                self._key_row.set_text(existing)
+                self._key_row.set_sensitive(True)
+                opt_note = "" if preset.get("needs_key", True) else ", optional"
+                self._key_row.set_title(f"{key_env} (saved 0600{opt_note})")
+            else:
+                self._key_row.set_text("")
+                self._key_row.set_sensitive(False)
+                self._key_row.set_title("No API key required")
+        finally:
+            self._updating_model_ui = False
 
     def _open_notes(self) -> None:
         target = Path.home() / ".windolive"
@@ -944,14 +975,21 @@ class LinuxLiveApp(Adw.Application):
         p_idx = self._provider_row.get_selected()
         preset = config_store.PROVIDER_PRESETS[p_idx]
         m_idx = self._model_row.get_selected()
+        models = preset["models"]
         custom = self._custom_model.get_text().strip()
-        model = custom or preset["models"][m_idx]
+        if custom:
+            model = custom
+        elif m_idx < len(models):
+            model = models[m_idx]
+        else:
+            model = models[0]
         key_env = preset.get("key_env") or ""
         if key_env:
             config_store.save_secret(key_env, self._key_row.get_text())
 
         updated = dict(self.settings)
         updated["provider"] = f"{preset['id']}:{model}"
+        updated["openai_compatible_base_url"] = self._base_url_row.get_text().strip()
         updated["decider"] = config_store.DECIDER_PRESETS[self._decider_row.get_selected()][0]
         updated["stt_language"] = config_store.STT_LANGUAGES[self._lang_row.get_selected()][0]
         updated["speak_replies"] = self._speak_row.get_active()
@@ -1098,25 +1136,35 @@ class LinuxLiveApp(Adw.Application):
 
     def _toggle_mic(self) -> None:
         if self.voice.recording:
+            self.voice.stop_live_stream()
             self._mic_btn.remove_css_class("destructive-action")
-            self._set_status("thinking", "Transcribing voice…")
-            lang = str(self.settings.get("stt_language") or "")
-
-            def worker() -> None:
-                text = self.voice.stop_recording_and_transcribe(language=lang)
-                GLib.idle_add(self._on_transcript, text)
-
-            threading.Thread(target=worker, daemon=True).start()
+            self._set_status("idle", "Live voice stopped")
+            return
+        env = config_store.build_runtime_env(self.settings)
+        has_stt_key = bool(
+            (
+                env.get("GEMINI_API_KEY")
+                or env.get("GOOGLE_API_KEY")
+                or env.get("OPENAI_API_KEY")
+                or env.get("OPENAI_COMPATIBLE_BASE_URL")
+                or ""
+            ).strip()
+        )
+        if not has_stt_key:
+            self._set_status("error", "Add a Gemini, OpenAI, or OpenAI-Compatible API key in Settings for voice")
+            self._toast("Configure your API key in Settings for standalone live voice")
+            return
+        lang = str(self.settings.get("stt_language") or "")
+        ok = self.voice.start_live_stream(
+            on_clause=lambda clause: GLib.idle_add(self._on_transcript, clause),
+            on_status=lambda msg: GLib.idle_add(self._set_status, "listening", msg),
+            language=lang,
+        )
+        if ok:
+            self._mic_btn.add_css_class("destructive-action")
+            self._set_status("listening", "Live Voice — speak naturally (acts per sentence)")
         else:
-            ok = self.voice.start_recording(
-                max_seconds=30.0,
-                on_auto_stop=lambda: GLib.idle_add(self._toggle_mic),
-            )
-            if ok:
-                self._mic_btn.add_css_class("destructive-action")
-                self._set_status("listening", "Listening… click mic again to send")
-            else:
-                self._set_status("error", "No mic recorder found (pw-record / arecord)")
+            self._set_status("error", "No mic recorder found (pw-record / arecord)")
 
     def _on_transcript(self, text: str) -> None:
         if not text:

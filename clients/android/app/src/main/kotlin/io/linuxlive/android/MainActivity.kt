@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -55,6 +57,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -656,10 +660,14 @@ private fun LiveTab(
         ) {
             Column {
                 Text(
-                    text = ui.statusText,
+                    text = if (ui.listening) {
+                        "Live mic: ${ui.liveTranscript.ifBlank { "Listening… speak naturally (acts per sentence)" }}"
+                    } else {
+                        ui.statusText
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    color = if (ui.listening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 )
@@ -707,11 +715,22 @@ private fun LiveTab(
                     }
                     FilledTonalIconButton(
                         onClick = onMic,
+                        colors = if (ui.listening) {
+                            IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        } else {
+                            IconButtonDefaults.filledTonalIconButtonColors()
+                        },
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(painter = painterResource(R.drawable.ic_mic), contentDescription = "Talk")
+                        Icon(
+                            painter = painterResource(if (ui.listening) R.drawable.ic_stop else R.drawable.ic_mic),
+                            contentDescription = if (ui.listening) "Stop live voice" else "Start live voice",
+                        )
                     }
-                    if (ui.busy) {
+                    if (ui.busy && !ui.listening) {
                         FilledIconButton(
                             onClick = onStop,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -1031,19 +1050,104 @@ private fun SettingsTab(
         }
 
         // Direct AI standalone config
+        var providerMenuExpanded by remember { mutableStateOf(false) }
+        var modelMenuExpanded by remember { mutableStateOf(false) }
+        val presets = ui.directProvider.presetModels
+        var useCustomModel by remember(ui.directProvider, ui.directModel) {
+            mutableStateOf(ui.directModel.isNotBlank() && ui.directModel !in presets)
+        }
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Direct AI (No PC Required)", style = MaterialTheme.typography.titleMedium)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    DirectProvider.entries.forEachIndexed { idx, p ->
-                        SegmentedButton(
-                            selected = ui.directProvider == p,
-                            onClick = { onDirectProviderChange(p) },
-                            shape = SegmentedButtonDefaults.itemShape(idx, DirectProvider.entries.size),
-                            label = { Text(p.label, maxLines = 1) },
+
+                // Provider dropdown (all standalone 2026 providers)
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = ui.directProvider.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Provider") },
+                        trailingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { providerMenuExpanded = true },
+                    )
+                    DropdownMenu(
+                        expanded = providerMenuExpanded,
+                        onDismissRequest = { providerMenuExpanded = false },
+                    ) {
+                        DirectProvider.entries.forEach { p ->
+                            DropdownMenuItem(
+                                text = { Text(p.label) },
+                                onClick = {
+                                    providerMenuExpanded = false
+                                    savedNote = false
+                                    useCustomModel = false
+                                    onDirectProviderChange(p)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Model dropdown (current Dec 2026 presets + Custom…)
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = if (useCustomModel) "Custom model…" else model.ifBlank { ui.directProvider.defaultModel },
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Model") },
+                        trailingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { modelMenuExpanded = true },
+                    )
+                    DropdownMenu(
+                        expanded = modelMenuExpanded,
+                        onDismissRequest = { modelMenuExpanded = false },
+                    ) {
+                        presets.forEach { preset ->
+                            DropdownMenuItem(
+                                text = { Text(preset) },
+                                onClick = {
+                                    modelMenuExpanded = false
+                                    useCustomModel = false
+                                    model = preset
+                                    savedNote = false
+                                },
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Custom model…") },
+                            onClick = {
+                                modelMenuExpanded = false
+                                useCustomModel = true
+                                savedNote = false
+                            },
                         )
                     }
                 }
+
+                if (useCustomModel) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it; savedNote = false },
+                        label = { Text("Custom Model ID") },
+                        placeholder = { Text("Enter any model ID (e.g. ${ui.directProvider.defaultModel})") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it; savedNote = false },
@@ -1052,16 +1156,17 @@ private fun SettingsTab(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it; savedNote = false },
-                    label = { Text("Model") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it; savedNote = false },
-                    label = { Text("API Key (stored locally)") },
+                    label = {
+                        Text(
+                            if (ui.directProvider.requiresKey) {
+                                "API Key (stored locally)"
+                            } else {
+                                "API Key (optional for local server)"
+                            },
+                        )
+                    },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

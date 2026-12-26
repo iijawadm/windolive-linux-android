@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,12 +55,15 @@ data class LinuxLiveUiState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val busy: Boolean = false,
+    val listening: Boolean = false,
+    val liveTranscript: String = "",
     val dryRunBlockedAction: Boolean = false,
     val statusText: String = "Disconnected",
     val brainUrl: String = "ws://127.0.0.1:8765/v1/session",
     val mode: SessionMode = SessionMode.DRY_RUN,
     val speakReplies: Boolean = true,
     val allowAllRisks: Boolean = false,
+    val liveVoiceMode: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val dynamicColor: Boolean = true,
     val backendType: BackendType = BackendType.BRAIN_WS,
@@ -103,6 +107,18 @@ class LinuxLiveSessionClient(
     private val seq = AtomicInteger(0)
     private val entryId = AtomicInteger(0)
     private var activeTaskJob: Job? = null
+    private val clauseQueue = Channel<Pair<DirectAiClient, String>>(Channel.UNLIMITED)
+    private var clauseWorkerStarted = false
+
+    private fun ensureClauseWorker() {
+        if (clauseWorkerStarted) return
+        clauseWorkerStarted = true
+        scope.launch {
+            for ((directAi, clause) in clauseQueue) {
+                executeDirectAiNow(directAi, clause)
+            }
+        }
+    }
 
     private fun nowTime(): String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 
@@ -129,6 +145,7 @@ class LinuxLiveSessionClient(
                 mode = p.mode,
                 speakReplies = p.speakReplies,
                 allowAllRisks = p.allowAllRisks,
+                liveVoiceMode = p.liveVoiceMode,
                 themeMode = p.themeMode,
                 dynamicColor = p.dynamicColor,
                 backendType = p.backendType,
@@ -146,6 +163,7 @@ class LinuxLiveSessionClient(
             mode = it.mode,
             speakReplies = it.speakReplies,
             allowAllRisks = it.allowAllRisks,
+            liveVoiceMode = it.liveVoiceMode,
             themeMode = it.themeMode,
             dynamicColor = it.dynamicColor,
             backendType = it.backendType,
@@ -216,6 +234,18 @@ class LinuxLiveSessionClient(
 
     fun setStatus(text: String) {
         _state.update { it.copy(statusText = text) }
+    }
+
+    fun setListening(listening: Boolean) {
+        _state.update { it.copy(listening = listening, liveTranscript = if (!listening) "" else it.liveTranscript) }
+    }
+
+    fun setLiveTranscript(text: String) {
+        _state.update { it.copy(liveTranscript = text) }
+    }
+
+    fun setLiveVoiceMode(enabled: Boolean) {
+        _state.update { it.copy(liveVoiceMode = enabled) }
     }
 
     fun setMode(mode: SessionMode) {
@@ -379,8 +409,8 @@ class LinuxLiveSessionClient(
             return
         }
         appendLog("YOU", trimmed)
-        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "Capturing screen & thinking…") }
-        activeTaskJob = scope.launch {
+        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "Sending immediately…") }
+        scope.launch {
             sendFrame(ws)
             val data = JSONObject().put("text", trimmed)
             ws.send(ProtocolEnvelope.build("input.text.append", data, session = _state.value.sessionId, ts = elapsedSec()))
@@ -391,15 +421,20 @@ class LinuxLiveSessionClient(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val cur = _state.value
-        if (cur.directProvider == DirectProvider.GEMINI && cur.directApiKey.isBlank()) {
-            appendLog("ERROR", "Add your Gemini API key in Settings → Direct AI first.")
+        if (cur.directProvider.requiresKey && cur.directApiKey.isBlank()) {
+            appendLog("ERROR", "Add your ${cur.directProvider.label} API key in Settings → Direct AI first.")
             _state.update { it.copy(statusText = "Missing Direct AI API key") }
             return
         }
-        activeTaskJob?.cancel()
+        ensureClauseWorker()
         appendLog("YOU", trimmed)
-        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "ARTEMIS Flash · Starting…") }
-        activeTaskJob = scope.launch {
+        clauseQueue.trySend(directAi to trimmed)
+    }
+
+    private suspend fun executeDirectAiNow(directAi: DirectAiClient, trimmed: String) {
+        val cur = _state.value
+        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "ARTEMIS Flash · Streaming…") }
+        val job = scope.launch {
             try {
                 val outcome = directAi.runFlashLoop(
                     provider = cur.directProvider,
@@ -442,6 +477,8 @@ class LinuxLiveSessionClient(
                 _state.update { it.copy(busy = false, statusText = "Stopped") }
             }
         }
+        activeTaskJob = job
+        job.join()
     }
 
     private suspend fun executeDirectLines(
@@ -480,13 +517,16 @@ class LinuxLiveSessionClient(
     }
 
     fun emergencyStop(reason: String = "Stopped by user") {
+        while (clauseQueue.tryReceive().isSuccess) {
+            // Drain pending queued clauses immediately.
+        }
         activeTaskJob?.cancel()
         activeTaskJob = null
         val pending = _state.value.pendingConfirm
         if (pending != null) {
             replyConfirm(pending.confirmId, allow = false)
         }
-        _state.update { it.copy(busy = false, statusText = reason, pendingConfirm = null) }
+        _state.update { it.copy(busy = false, listening = false, liveTranscript = "", statusText = reason, pendingConfirm = null) }
         appendLog("STOP", reason)
     }
 

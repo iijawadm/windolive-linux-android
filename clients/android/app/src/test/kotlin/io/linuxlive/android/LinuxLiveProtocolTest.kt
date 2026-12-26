@@ -1,10 +1,12 @@
 package io.linuxlive.android
 
+import io.linuxlive.android.client.DirectProvider
 import io.linuxlive.android.client.SavedPrefs
 import io.linuxlive.android.protocol.AppAliases
 import io.linuxlive.android.protocol.AxNodeRaw
 import io.linuxlive.android.protocol.AxTreeFilter
 import io.linuxlive.android.protocol.BrainUrlValidator
+import io.linuxlive.android.protocol.ClauseStreamTracker
 import io.linuxlive.android.protocol.CommandParser
 import io.linuxlive.android.protocol.FrameScaler
 import io.linuxlive.android.protocol.MediaCodec
@@ -12,6 +14,7 @@ import io.linuxlive.android.protocol.MediaKind
 import io.linuxlive.android.protocol.OpenTarget
 import io.linuxlive.android.protocol.ParsedCommand
 import io.linuxlive.android.protocol.SessionMode
+import io.linuxlive.android.protocol.SseLineAccumulator
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,5 +139,37 @@ class LinuxLiveProtocolTest {
         assertTrue(SessionMode.GUIDE.postsNothing())
         assertFalse(SessionMode.DRIVE.postsNothing())
         assertFalse(SavedPrefs().allowAllRisks)
+    }
+
+    @Test
+    fun clauseStreamTrackerEmitsEachClauseImmediately() {
+        val tracker = ClauseStreamTracker()
+        assertEquals(listOf("مكونات البرجر"), tracker.onPartial("مكونات البرجر، خب"))
+        assertEquals(listOf("خبز", "برجر"), tracker.onPartial("مكونات البرجر، خبز، برجر، خ"))
+        assertEquals(listOf("خس"), tracker.onFinal("مكونات البرجر، خبز، برجر، خس"))
+        assertEquals(emptyList<String>(), tracker.onPartial(""))
+        assertEquals(listOf("Open YouTube"), tracker.onPartial("Open YouTube. Search"))
+        assertEquals(listOf("Search cats"), tracker.onFinal("Open YouTube. Search cats"))
+    }
+
+    @Test
+    fun sseLineAccumulatorEmitsCompleteLinesAsChunksArrive() {
+        val acc = SseLineAccumulator()
+        assertEquals(emptyList<String>(), acc.pushChunk("open \"you"))
+        assertEquals(listOf("open \"youtube:cats\""), acc.pushChunk("tube:cats\"\nsay \"Hi"))
+        assertEquals(listOf("say \"Hi"), acc.flush())
+    }
+
+    @Test
+    fun providerPresetsUseCurrentModelsAndMigrateRetiredOnes() {
+        assertFalse(DirectProvider.GEMINI.presetModels.any { it.startsWith("gemini-2.5") })
+        assertFalse(DirectProvider.OPENAI.presetModels.any { it.startsWith("gpt-4o") })
+        assertFalse(DirectProvider.ANTHROPIC.presetModels.any { it.contains("4-5") })
+        assertEquals("gemini-3.8-flash", DirectProvider.migrateModel(DirectProvider.GEMINI, "gemini-2.5-flash"))
+        assertEquals("gemini-3.8-flash", DirectProvider.migrateModel(DirectProvider.GEMINI, "gemini-2.5-pro"))
+        assertEquals("gpt-6-luna", DirectProvider.migrateModel(DirectProvider.OPENAI, "gpt-4o-mini"))
+        assertEquals("claude-sonnet-5-6", DirectProvider.migrateModel(DirectProvider.ANTHROPIC, "claude-sonnet-4-5"))
+        // Custom model names are always preserved verbatim.
+        assertEquals("my-custom-model-v9", DirectProvider.migrateModel(DirectProvider.GEMINI, "my-custom-model-v9"))
     }
 }
