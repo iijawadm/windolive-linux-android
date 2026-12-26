@@ -31,7 +31,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parent
 REPO_DIR = APP_DIR.parent
@@ -40,11 +40,27 @@ sys.path.insert(0, str(APP_DIR))
 import config_store  # noqa: E402
 from voice import VoiceEngine  # noqa: E402
 
-RUST_BIN = REPO_DIR / "clients" / "target" / "release" / "windolive-linux"
-BRAIN_PY = REPO_DIR / ".venv" / "bin" / "python"
-ADB_BRIDGE = REPO_DIR / "clients" / "android" / "adb_bridge.py"
+RUST_BIN = Path(
+    os.environ["LINUXLIVE_RUST_BIN"]
+    if os.environ.get("LINUXLIVE_RUST_BIN")
+    else str(REPO_DIR / "clients" / "target" / "release" / "windolive-linux")
+)
+BRAIN_PY = Path(
+    os.environ["LINUXLIVE_BRAIN_PY"]
+    if os.environ.get("LINUXLIVE_BRAIN_PY")
+    else str(REPO_DIR / ".venv" / "bin" / "python")
+)
+ADB_BRIDGE = Path(
+    os.environ["LINUXLIVE_ADB_BRIDGE"]
+    if os.environ.get("LINUXLIVE_ADB_BRIDGE")
+    else str(REPO_DIR / "clients" / "android" / "adb_bridge.py")
+)
 TRAY_SCRIPT = APP_DIR / "tray.py"
-ICON_PNG = REPO_DIR / "assets" / "linuxlive-icon.png"
+ICON_PNG = Path(
+    os.environ["LINUXLIVE_ICON_PNG"]
+    if os.environ.get("LINUXLIVE_ICON_PNG")
+    else str(REPO_DIR / "assets" / "linuxlive-icon.png")
+)
 
 GNOME_HIG_CSS = """
 /* Explicit opaque Libadwaita surfaces so custom host gtk.css never bleeds through. */

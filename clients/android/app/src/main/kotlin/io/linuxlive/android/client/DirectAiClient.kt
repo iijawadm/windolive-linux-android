@@ -5,7 +5,10 @@ import io.linuxlive.android.accessibility.LinuxLiveAccessibilityService
 import io.linuxlive.android.protocol.CommandParser
 import io.linuxlive.android.protocol.ParsedCommand
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,14 +17,23 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class DirectAiResult(
-    val reply: String,
-    val commands: List<String>,
+data class StepExecutionOutcome(
+    val command: ParsedCommand,
+    val line: String,
+    val ok: Boolean,
+    val error: String? = null,
+)
+
+data class DirectAiLoopResult(
+    val finalReply: String,
+    val stepsRun: Int,
+    val blockedByDryRun: Boolean,
 )
 
 /**
- * Lightweight standalone AI client (Gemini REST or OpenAI-compatible Chat Completions)
- * so LinuxLive can operate directly on Android without requiring a tethered PC brain.
+ * Standalone on-device ARTEMIS Flash-style observe -> plan -> act -> verify loop
+ * (architecture inspired by google/artemis, Apache-2.0) running directly over
+ * Gemini REST or OpenAI-compatible vision APIs with no PC required.
  */
 class DirectAiClient {
     private val http = OkHttpClient.Builder()
@@ -31,53 +43,164 @@ class DirectAiClient {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    private fun buildSystemPrompt(elementsSummary: String, mode: String): String = buildString {
-        appendLine("You are LinuxLive, a safe Android screen & voice agent. Reply concisely in the user's language (Arabic or English).")
-        appendLine("Current mode: $mode. When mode is dry-run or guide, plan actions without claiming you executed them.")
-        appendLine("You may emit optional action lines using ONLY:")
-        appendLine("click X Y | double X Y | drag X1 Y1 X2 Y2 | scroll X Y DX DY | press #N | type #N \"text\" | press back|home|recents|notifications | open \"App or URL\" | wait MS | say \"text\" | done \"summary\"")
-        appendLine("Never interact with password fields.")
+    private fun buildSystemPrompt(
+        mode: String,
+        activeApp: String,
+        frameW: Int,
+        frameH: Int,
+        elementsSummary: String,
+        history: List<String>,
+        step: Int,
+        maxSteps: Int,
+    ): String = buildString {
+        appendLine("You are LinuxLive powered by an ARTEMIS Flash mobile agent loop on Android.")
+        appendLine("Reply concisely in the user's language (Arabic or English). Current step: $step/$maxSteps.")
+        appendLine("Current mode: $mode. When mode is dry-run or guide, emit the planned action lines in ONE turn and DO NOT claim you already executed them.")
+        appendLine("Active app: ${activeApp.ifBlank { "unknown" }}. Screenshot coordinate space: ${frameW}x${frameH}.")
+        appendLine()
+        appendLine("Emit plain action lines using ONLY this grammar (no markdown bullets, no code fences):")
+        appendLine("open \"App or URL or youtube:QUERY\"")
+        appendLine("press #N | long_press #N | type #N \"text\" | type \"text\"")
+        appendLine("click X Y | double X Y | long_press X Y | drag X1 Y1 X2 Y2 | scroll X Y DX DY")
+        appendLine("press enter | press search | press back | press home | press recents | press notifications")
+        appendLine("wait MS | say \"message\" | done \"short completion summary\"")
+        appendLine()
+        appendLine("Rules:")
+        appendLine("- For YouTube searches (e.g. 'open YouTube and search X'), prefer: open \"youtube:X\" directly — it jumps straight to results in YouTube!")
+        appendLine("- Otherwise emit 1 small atomic step (or type + press enter) per turn, because the screen is re-observed after every turn.")
+        appendLine("- Use #N element indices from the table below whenever available; use click X Y in ${frameW}x${frameH} space only if no element matches.")
+        appendLine("- Never interact with password fields.")
+        appendLine("- Once the screenshot/app confirms the goal is complete, emit: done \"summary\" (and optionally say \"reply\").")
+        if (history.isNotEmpty()) {
+            appendLine()
+            appendLine("Previous steps taken:")
+            history.takeLast(8).forEach { appendLine("- $it") }
+        }
         if (elementsSummary.isNotBlank()) {
-            appendLine("Visible screen elements:")
-            appendLine(elementsSummary.take(4000))
+            appendLine()
+            appendLine("Visible UI elements:")
+            appendLine(elementsSummary.take(4500))
         }
     }
 
-    suspend fun ask(
+    suspend fun runFlashLoop(
         provider: DirectProvider,
         baseUrl: String,
         model: String,
         apiKey: String,
-        prompt: String,
+        goal: String,
         mode: String,
         frameWidth: Int,
         frameHeight: Int,
-    ): Result<DirectAiResult> = withContext(Dispatchers.IO) {
+        maxSteps: Int = 12,
+        onStepStatus: (step: Int, maxSteps: Int, status: String) -> Unit,
+        onLog: (tag: String, message: String) -> Unit,
+        onExecuteCommands: suspend (rawLines: List<String>, frameW: Int, frameH: Int) -> List<StepExecutionOutcome>,
+    ): Result<DirectAiLoopResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val svc = LinuxLiveAccessibilityService.instance
-            val frame = svc?.captureJpeg(maxEdge = 1024, quality = 72)
-            val elements = svc?.readElementTable(frame?.width ?: frameWidth, frame?.height ?: frameHeight).orEmpty()
-            val summary = elements.take(80).joinToString("\n") { el ->
-                val lbl = listOfNotNull(el.title, el.label).firstOrNull().orEmpty()
-                "#${el.n} ${el.role} \"$lbl\" @${el.x + el.w / 2},${el.y + el.h / 2}"
+            val isPreviewMode = mode == "dry-run" || mode == "guide"
+            val history = mutableListOf<String>()
+            var lastReply = ""
+            var blockedByDryRun = false
+            var executedAnyStep = 0
+
+            val limit = if (isPreviewMode) 1 else maxSteps.coerceIn(1, 20)
+            for (step in 1..limit) {
+                coroutineContext.ensureActive()
+                onStepStatus(step, limit, if (isPreviewMode) "Planning…" else "ARTEMIS Step $step/$limit · Observing…")
+
+                val svc = LinuxLiveAccessibilityService.instance
+                val frame = svc?.captureJpeg(maxEdge = 1024, quality = 72)
+                val fw = frame?.width ?: svc?.lastFrameWidth ?: frameWidth.coerceAtLeast(1)
+                val fh = frame?.height ?: svc?.lastFrameHeight ?: frameHeight.coerceAtLeast(1)
+                val appBefore = svc?.activeAppName().orEmpty()
+                val elementsBefore = svc?.readElementTable(fw, fh).orEmpty()
+                val summary = elementsBefore.take(90).joinToString("\n") { it.toPromptLine() }
+
+                onStepStatus(step, limit, if (isPreviewMode) "Thinking ($model)…" else "ARTEMIS Step $step/$limit · Planning…")
+                val sysPrompt = buildSystemPrompt(mode, appBefore, fw, fh, summary, history, step, limit)
+                val userPrompt = if (step == 1) {
+                    goal
+                } else {
+                    "Goal: $goal\nCheck the new screenshot & UI elements after the previous step. Emit the next action line, or done \"...\" if the goal is already complete."
+                }
+                val rawText = when (provider) {
+                    DirectProvider.GEMINI -> callGemini(baseUrl, model, apiKey, sysPrompt, userPrompt, frame?.jpeg)
+                    DirectProvider.OPENAI_COMPAT -> callOpenAiCompat(baseUrl, model, apiKey, sysPrompt, userPrompt, frame?.jpeg)
+                }
+
+                val actionLines = rawText.lines()
+                    .map { CommandParser.cleanLine(it) }
+                    .filter { it.isNotEmpty() && CommandParser.parse(it) !is ParsedCommand.Unknown }
+
+                if (actionLines.isEmpty()) {
+                    val plain = rawText.trim().take(600).ifBlank { "Done." }
+                    lastReply = plain
+                    onLog("LINUXLIVE", plain)
+                    return@runCatching DirectAiLoopResult(plain, executedAnyStep, blockedByDryRun)
+                }
+
+                val parsedList = actionLines.map { it to CommandParser.parse(it) }
+                val doneCmd = parsedList.map { it.second }.filterIsInstance<ParsedCommand.Done>().lastOrNull()
+                val sayCmd = parsedList.map { it.second }.filterIsInstance<ParsedCommand.Say>().lastOrNull()
+                if (sayCmd != null) {
+                    lastReply = sayCmd.text
+                }
+
+                val executableLines = parsedList
+                    .filter { (_, cmd) -> cmd !is ParsedCommand.Say && cmd !is ParsedCommand.Done }
+                    .map { it.first }
+
+                if (executableLines.isNotEmpty()) {
+                    executedAnyStep = step
+                    if (isPreviewMode) {
+                        blockedByDryRun = executableLines.any { CommandParser.parse(it).isDeviceAction() }
+                    }
+                    onStepStatus(step, limit, "ARTEMIS Step $step/$limit · Acting…")
+                    val outcomes = onExecuteCommands(executableLines, fw, fh)
+                    val waitMs = if (executableLines.any { it.startsWith("open ", ignoreCase = true) }) 1200L else 600L
+
+                    if (isPreviewMode) {
+                        val reply = sayCmd?.text
+                            ?: doneCmd?.summary
+                            ?: "Planned ${executableLines.size} step(s) in $mode mode."
+                        lastReply = reply
+                        onLog("LINUXLIVE", reply)
+                        return@runCatching DirectAiLoopResult(reply, executedAnyStep, blockedByDryRun)
+                    }
+
+                    delay(waitMs)
+                    val appAfter = svc?.activeAppName().orEmpty()
+                    val changed = appAfter != appBefore
+                    outcomes.forEach { out ->
+                        val status = if (out.ok) {
+                            "OK" + if (changed) " (app now: $appAfter)" else ""
+                        } else {
+                            "FAILED: ${out.error ?: "unknown"}"
+                        }
+                        history.add("Step $step: `${out.line}` -> $status")
+                    }
+                    // If the model emitted both an executable step AND done "..." in the same turn, honor done after executing!
+                    if (doneCmd != null && outcomes.all { it.ok }) {
+                        val finalMsg = doneCmd.summary.ifBlank { lastReply.ifBlank { "Done." } }
+                        lastReply = finalMsg
+                        onLog("LINUXLIVE", finalMsg)
+                        return@runCatching DirectAiLoopResult(finalMsg, executedAnyStep, blockedByDryRun)
+                    }
+                } else if (doneCmd != null) {
+                    val finalMsg = doneCmd.summary.ifBlank { lastReply.ifBlank { "Done." } }
+                    lastReply = finalMsg
+                    onLog("LINUXLIVE", finalMsg)
+                    return@runCatching DirectAiLoopResult(finalMsg, executedAnyStep, blockedByDryRun)
+                } else if (sayCmd != null) {
+                    onLog("LINUXLIVE", sayCmd.text)
+                    return@runCatching DirectAiLoopResult(sayCmd.text, executedAnyStep, blockedByDryRun)
+                }
             }
-            val sysPrompt = buildSystemPrompt(summary, mode)
-            val rawText = when (provider) {
-                DirectProvider.GEMINI -> callGemini(baseUrl, model, apiKey, sysPrompt, prompt, frame?.jpeg)
-                DirectProvider.OPENAI_COMPAT -> callOpenAiCompat(baseUrl, model, apiKey, sysPrompt, prompt, frame?.jpeg)
-            }
-            val cmds = rawText.lines()
-                .map { it.trim() }
-                .filter { line -> CommandParser.parse(line) !is ParsedCommand.Unknown }
-            val say = if (cmds.isNotEmpty()) {
-                cmds.map { CommandParser.parse(it) }
-                    .filterIsInstance<ParsedCommand.Say>()
-                    .lastOrNull()?.text
-                    ?: rawText.lines().firstOrNull { it.isNotBlank() }?.take(300).orEmpty()
-            } else {
-                rawText.trim().take(600)
-            }
-            DirectAiResult(reply = say.ifBlank { "Done." }, commands = cmds)
+
+            val fallback = lastReply.ifBlank { "Completed $executedAnyStep ARTEMIS step(s)." }
+            onLog("LINUXLIVE", fallback)
+            DirectAiLoopResult(fallback, executedAnyStep, blockedByDryRun)
         }
     }
 
@@ -112,7 +235,7 @@ class DirectAiClient {
         val req = Request.Builder().url(url).post(body.toString().toRequestBody(jsonType)).build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${raw.take(200)}")
+            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${raw.take(240)}")
             val root = JSONObject(raw)
             val candParts = root.optJSONArray("candidates")
                 ?.optJSONObject(0)
@@ -160,7 +283,7 @@ class DirectAiClient {
         }
         http.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${raw.take(200)}")
+            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${raw.take(240)}")
             val root = JSONObject(raw)
             return root.optJSONArray("choices")
                 ?.optJSONObject(0)

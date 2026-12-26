@@ -28,11 +28,19 @@ pub const START_WAIT: Duration = Duration::from_secs(60);
 const KEEP_LINES: usize = 200;
 
 /// The bundled brain's Python for the client at `exe`:
-/// `<install>\bin\windolive-windows.exe` -> `<install>\brain\python\python.exe`.
+/// `<install>\bin\windolive-windows.exe` -> `<install>\brain\python\python.exe`,
+/// or flat portable layout `<dir>\windolive-windows.exe` -> `<dir>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
-    python.is_file().then_some(python)
+    let dir = exe.parent()?;
+    if let Some(root) = dir.parent() {
+        let installed = root.join("brain").join("python").join("python.exe");
+        if installed.is_file() {
+            return Some(installed);
+        }
+    }
+    let portable = dir.join("brain").join("python").join("python.exe");
+    portable.is_file().then_some(portable)
 }
 
 /// The brain command `windolive-brain.cmd` runs, on `addr`.
@@ -674,6 +682,31 @@ mod tests {
             owner_token: None,
         };
         let (result, started, _) = play(Some(theirs), &[Err("handshake failed: x")]);
-        assert_eq!((result.unwrap_err().as_str(), started), ("handshake failed: x", 0));
+        assert_eq!(
+            (result.unwrap_err().as_str(), started),
+            ("handshake failed: x", 0)
+        );
+    }
+
+    #[test]
+    fn bundled_python_finds_msi_and_portable_layouts() {
+        let base = std::env::temp_dir().join(format!("linuxlive-bp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let msi_py = base.join("msi/brain/python/python.exe");
+        std::fs::create_dir_all(msi_py.parent().unwrap()).unwrap();
+        std::fs::write(&msi_py, b"").unwrap();
+        assert_eq!(
+            bundled_python(&base.join("msi/bin/windolive-windows.exe")),
+            Some(msi_py)
+        );
+
+        let port_py = base.join("portable/brain/python/python.exe");
+        std::fs::create_dir_all(port_py.parent().unwrap()).unwrap();
+        std::fs::write(&port_py, b"").unwrap();
+        assert_eq!(
+            bundled_python(&base.join("portable/windolive-windows.exe")),
+            Some(port_py)
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

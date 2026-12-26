@@ -2,7 +2,7 @@
 //! `computer-use-linux` / `grim` fallback and Private-mode region masking.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -142,7 +142,7 @@ impl LinuxCapture {
     /// Crop/mask (for Private mode) and resize to max_edge=1280 JPEG via system Python Pillow.
     fn encode_jpeg(
         &self,
-        png_path: &PathBuf,
+        png_path: &Path,
         display_bounds: [f64; 4],
         plan: &CapturePlan,
     ) -> Result<(Vec<u8>, u32, u32), String> {

@@ -17,10 +17,14 @@ dist/
 *.sqlite
 clients/target/
 clients/android/.gradle/
+clients/android/.kotlin/
 clients/android/build/
 clients/android/app/build/
 clients/android/local.properties
 *.apk
 *.aab
+*.AppImage
+*.exe
+*.msi
 *.jks
 *.keystore

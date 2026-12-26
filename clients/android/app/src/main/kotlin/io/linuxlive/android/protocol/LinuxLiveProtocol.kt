@@ -1,8 +1,10 @@
 package io.linuxlive.android.protocol
 
 import java.net.URI
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,6 +62,128 @@ object BrainUrlValidator {
     }
 }
 
+/** Converts coordinates between captured frame space and physical screen pixels. */
+object FrameScaler {
+    fun toScreen(
+        x: Float,
+        y: Float,
+        frameWidth: Int,
+        frameHeight: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): Pair<Float, Float> {
+        val fw = frameWidth.coerceAtLeast(1).toFloat()
+        val fh = frameHeight.coerceAtLeast(1).toFloat()
+        val sw = screenWidth.coerceAtLeast(1).toFloat()
+        val sh = screenHeight.coerceAtLeast(1).toFloat()
+        val sx = (x * (sw / fw)).coerceIn(0f, (sw - 1f).coerceAtLeast(0f))
+        val sy = (y * (sh / fh)).coerceIn(0f, (sh - 1f).coerceAtLeast(0f))
+        return sx to sy
+    }
+}
+
+sealed class OpenTarget {
+    data class Url(val url: String) : OpenTarget()
+    data class YoutubeSearch(val query: String) : OpenTarget()
+    data class App(val query: String, val preferredPackage: String? = null) : OpenTarget()
+}
+
+/** Resolves URLs, YouTube search shorthands, and Arabic/English app aliases. */
+object AppAliases {
+    private val aliasToPackage = mapOf(
+        "youtube" to "com.google.android.youtube",
+        "yt" to "com.google.android.youtube",
+        "يوتيوب" to "com.google.android.youtube",
+        "youtube music" to "com.google.android.apps.youtube.music",
+        "يوتيوب ميوزيك" to "com.google.android.apps.youtube.music",
+        "chrome" to "com.android.chrome",
+        "browser" to "com.android.chrome",
+        "كروم" to "com.android.chrome",
+        "متصفح" to "com.android.chrome",
+        "المتصفح" to "com.android.chrome",
+        "whatsapp" to "com.whatsapp",
+        "واتساب" to "com.whatsapp",
+        "واتس" to "com.whatsapp",
+        "telegram" to "org.telegram.messenger",
+        "تليجرام" to "org.telegram.messenger",
+        "تلجرام" to "org.telegram.messenger",
+        "تيليجرام" to "org.telegram.messenger",
+        "instagram" to "com.instagram.android",
+        "انستقرام" to "com.instagram.android",
+        "إنستغرام" to "com.instagram.android",
+        "انستغرام" to "com.instagram.android",
+        "maps" to "com.google.android.apps.maps",
+        "google maps" to "com.google.android.apps.maps",
+        "خرائط" to "com.google.android.apps.maps",
+        "الخرائط" to "com.google.android.apps.maps",
+        "ماب" to "com.google.android.apps.maps",
+        "settings" to "android.settings.SETTINGS",
+        "اعدادات" to "android.settings.SETTINGS",
+        "إعدادات" to "android.settings.SETTINGS",
+        "الاعدادات" to "android.settings.SETTINGS",
+        "الإعدادات" to "android.settings.SETTINGS",
+        "google" to "com.google.android.googlequicksearchbox",
+        "جوجل" to "com.google.android.googlequicksearchbox",
+        "قوقل" to "com.google.android.googlequicksearchbox",
+        "gmail" to "com.google.android.gm",
+        "جيميل" to "com.google.android.gm",
+        "بريد" to "com.google.android.gm",
+        "play store" to "com.android.vending",
+        "متجر" to "com.android.vending",
+        "بلاي ستور" to "com.android.vending",
+        "clock" to "com.google.android.deskclock",
+        "ساعة" to "com.google.android.deskclock",
+        "الساعة" to "com.google.android.deskclock",
+        "calculator" to "com.google.android.calculator",
+        "حاسبة" to "com.google.android.calculator",
+        "الحاسبة" to "com.google.android.calculator",
+        "camera" to "com.android.camera",
+        "كاميرا" to "com.android.camera",
+        "الكاميرا" to "com.android.camera",
+        "files" to "com.google.android.apps.nbu.files",
+        "ملفات" to "com.google.android.apps.nbu.files",
+        "الملفات" to "com.google.android.apps.nbu.files",
+    )
+
+    fun youtubeSearchUrl(query: String): String {
+        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        return "https://www.youtube.com/results?search_query=$encoded"
+    }
+
+    fun resolve(rawTarget: String): OpenTarget {
+        val trimmed = rawTarget.trim()
+        val lower = trimmed.lowercase()
+
+        // Explicit YouTube search shorthands (`youtube:cats`, `yt:cats`, `youtube search cats`, `يوتيوب بحث ...`)
+        Regex("""^(?:youtube|yt)\s*:\s*(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotEmpty()) return OpenTarget.YoutubeSearch(q)
+        }
+        Regex("""^(?:youtube|yt)\s+search\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotEmpty()) return OpenTarget.YoutubeSearch(q)
+        }
+        Regex("""^search\s+(?:on\s+)?(?:youtube|yt)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotEmpty()) return OpenTarget.YoutubeSearch(q)
+        }
+        Regex("""^(?:يوتيوب)\s+(?:بحث|ابحث عن|سيرش)\s+(.+)$""").find(trimmed)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotEmpty()) return OpenTarget.YoutubeSearch(q)
+        }
+
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("vnd.youtube:")) {
+            return OpenTarget.Url(trimmed)
+        }
+        if (lower.startsWith("www.")) {
+            return OpenTarget.Url("https://$trimmed")
+        }
+
+        val normalized = lower.replace(Regex("""\s+"""), " ")
+        return OpenTarget.App(query = trimmed, preferredPackage = aliasToPackage[normalized])
+    }
+}
+
 object MediaCodec {
     /** Encode binary frame `[1B kind][8B BE f64 ts][4B BE u32 seq][payload]` (matches media.rs). */
     fun encode(kind: MediaKind, tsSeconds: Double, seq: Int, payload: ByteArray): ByteArray {
@@ -99,6 +223,10 @@ data class AxNodeRaw(
     val y: Int,
     val w: Int,
     val h: Int,
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
+    val scrollable: Boolean = false,
+    val focused: Boolean = false,
 )
 
 data class AxElement(
@@ -112,6 +240,11 @@ data class AxElement(
     val y: Int,
     val w: Int,
     val h: Int,
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
+    val scrollable: Boolean = false,
+    val focused: Boolean = false,
+    val rawIndex: Int = -1,
 ) {
     /** Matches `src/windolive/elements.py:parse_table` (`n` Int + `id` String?). */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -125,6 +258,19 @@ data class AxElement(
         put("y", y)
         put("w", w)
         put("h", h)
+    }
+
+    fun toPromptLine(): String {
+        val lbl = listOfNotNull(title, label).firstOrNull()?.replace("\n", " ")?.take(80).orEmpty()
+        val flags = buildList {
+            if (editable) add("edit")
+            if (clickable) add("tap")
+            if (scrollable) add("scroll")
+            if (focused) add("focus")
+            if (!enabled) add("disabled")
+        }
+        val flagText = if (flags.isNotEmpty()) " [${flags.joinToString(",")}]" else ""
+        return "#$n $role \"$lbl\"$flagText @${x + w / 2},${y + h / 2}"
     }
 }
 
@@ -165,7 +311,12 @@ object AxTreeFilter {
             }
             if (node.w <= 1 || node.h <= 1) continue
             val role = normalizeRole(node.className)
-            val hasInfo = !node.text.isNullOrBlank() || !node.contentDesc.isNullOrBlank() || role != "group"
+            val hasInfo = !node.text.isNullOrBlank() ||
+                !node.contentDesc.isNullOrBlank() ||
+                node.clickable ||
+                node.editable ||
+                node.scrollable ||
+                role != "group"
             if (!hasInfo) continue
             result.add(
                 AxElement(
@@ -179,6 +330,11 @@ object AxTreeFilter {
                     y = node.y,
                     w = node.w,
                     h = node.h,
+                    clickable = node.clickable,
+                    editable = node.editable,
+                    scrollable = node.scrollable,
+                    focused = node.focused,
+                    rawIndex = node.index,
                 ),
             )
             if (result.size >= maxElements) break
@@ -194,6 +350,8 @@ object AxTreeFilter {
 sealed class ParsedCommand {
     data class Click(val x: Float, val y: Float) : ParsedCommand()
     data class DoubleClick(val x: Float, val y: Float) : ParsedCommand()
+    data class LongPress(val x: Float, val y: Float) : ParsedCommand()
+    data class LongPressElement(val id: Int) : ParsedCommand()
     data class Drag(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : ParsedCommand()
     data class Scroll(val x: Float, val y: Float, val dx: Float, val dy: Float) : ParsedCommand()
     data class TypeText(val text: String) : ParsedCommand()
@@ -205,12 +363,23 @@ sealed class ParsedCommand {
     data class Say(val text: String) : ParsedCommand()
     data class Done(val summary: String) : ParsedCommand()
     data class Unknown(val raw: String) : ParsedCommand()
+
+    /** True if executing this command actually touches/opens UI on the device. */
+    fun isDeviceAction(): Boolean = when (this) {
+        is Click, is DoubleClick, is LongPress, is LongPressElement,
+        is Drag, is Scroll, is TypeText, is TypeElement,
+        is PressElement, is PressKey, is Open,
+        -> true
+        is Wait, is Say, is Done, is Unknown -> false
+    }
 }
 
 object CommandParser {
     private fun unquote(s: String): String {
         val trimmed = s.trim()
-        val body = if (trimmed.length >= 2 && trimmed.first() == '"' && trimmed.last() == '"') {
+        val body = if (trimmed.length >= 2 &&
+            ((trimmed.first() == '"' && trimmed.last() == '"') || (trimmed.first() == '\'' && trimmed.last() == '\''))
+        ) {
             trimmed.substring(1, trimmed.length - 1)
         } else {
             trimmed
@@ -218,15 +387,32 @@ object CommandParser {
         return body.replace("\\\"", "\"").replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\")
     }
 
-    fun parse(rawLine: String): ParsedCommand {
-        val line = rawLine.trim()
-        if (line.isEmpty()) return ParsedCommand.Unknown(line)
+    /** Strips markdown bullets, numbered prefixes, inline backticks, and code fences emitted by LLMs. */
+    fun cleanLine(rawLine: String): String {
+        var line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("```")) return ""
+        line = line.replace(Regex("""^(?:[-*•]|\d+[.)])\s+"""), "").trim()
+        if (line.startsWith('`') && line.endsWith('`') && line.length >= 2) {
+            line = line.substring(1, line.length - 1).trim()
+        }
+        return line
+    }
 
-        Regex("""^click\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+    fun parse(rawLine: String): ParsedCommand {
+        val line = cleanLine(rawLine)
+        if (line.isEmpty()) return ParsedCommand.Unknown(rawLine.trim())
+
+        Regex("""^(?:click|tap)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.Click(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
         }
-        Regex("""^double\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^double(?:_click)?\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.DoubleClick(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
+        }
+        Regex("""^long_?press\s+#(\d+)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+            return ParsedCommand.LongPressElement(m.groupValues[1].toInt())
+        }
+        Regex("""^long_?press\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+            return ParsedCommand.LongPress(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
         }
         Regex(
             """^drag\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""",
@@ -250,30 +436,38 @@ object CommandParser {
                 m.groupValues[4].toFloat(),
             )
         }
-        Regex("""^type\s+#(\d+)\s+(".*")$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^type\s+#(\d+)\s+(".*"|'.*')$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.TypeElement(m.groupValues[1].toInt(), unquote(m.groupValues[2]))
         }
-        Regex("""^type\s+(".*")$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^type\s+(".*"|'.*')$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.TypeText(unquote(m.groupValues[1]))
         }
-        Regex("""^press\s+#(\d+)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^(?:press|click|tap)\s+#(\d+)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.PressElement(m.groupValues[1].toInt())
         }
         Regex("""^press\s+(\S+)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
-            return ParsedCommand.PressKey(m.groupValues[1])
+            return ParsedCommand.PressKey(m.groupValues[1].lowercase())
         }
-        Regex("""^open\s+(".*")$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^open\s+(".*"|'.*')$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+            return ParsedCommand.Open(unquote(m.groupValues[1]))
+        }
+        Regex("""^open\s+(\S.*)$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.Open(unquote(m.groupValues[1]))
         }
         Regex("""^wait\s+(\d+)""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.Wait(m.groupValues[1].toLong().coerceIn(0L, 10_000L))
         }
-        Regex("""^say\s+(".*")$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^say\s+(".*"|'.*')$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.Say(unquote(m.groupValues[1]))
         }
-        Regex("""^done\s+(".*")$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
+        Regex("""^done\s+(".*"|'.*')$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
             return ParsedCommand.Done(unquote(m.groupValues[1]))
         }
         return ParsedCommand.Unknown(line)
     }
+
+    fun parseBatch(rawText: String): List<ParsedCommand> =
+        rawText.lines()
+            .map { parse(it) }
+            .filter { it !is ParsedCommand.Unknown }
 }

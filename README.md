@@ -12,10 +12,21 @@
 
 <p align="center"><b>LinuxLive — The open-source voice &amp; screen AI agent for Linux (GNOME HIG) and Android (Material 3).</b></p>
 
-> **Fork & Dual-Platform Port** (MIT License, upstream: [`mustafabushra/WINDOLIVE`](https://github.com/mustafabushra/WINDOLIVE)):
-> - 🐧 **Linux (GNOME Wayland / X11):** Native Rust client (`clients/linux`) + **GTK4/Libadwaita GNOME HIG** desktop app (`linux_app`) + **Android Companion Hub** + **Laya System-1** fast risk gate + **0 MiB NVIDIA VRAM** Cairo rendering — see **[LINUX.md](LINUX.md)**.
-> - 🤖 **Android (API 26+ / Android 8–15+):** Native Kotlin + Jetpack Compose **Material 3 / Material You** app (~1.5 MB R8 release APK) + `AccessibilityService` + **Direct AI standalone mode** + Volume-Down×2 emergency stop — see **[ANDROID.md](ANDROID.md)**.
-> - 🪟 **Windows (Upstream):** Original `windolive-windows` Rust client preserved intact.
+> **Fork & Multi-Platform Port** (MIT License, upstream: [`mustafabushra/WINDOLIVE`](https://github.com/mustafabushra/WINDOLIVE)):
+> - 🐧 **Linux (GNOME Wayland / X11):** Native Rust client (`clients/linux`) + **GTK4/Libadwaita GNOME HIG** desktop app (`linux_app`) + self-contained **`LinuxLive-x86_64.AppImage`** + **Android Companion Hub** + **Laya System-1** fast risk gate + **0 MiB NVIDIA VRAM** Cairo rendering — see **[LINUX.md](LINUX.md)**.
+> - 🤖 **Android (API 26+ / Android 8–15+):** Native Kotlin + Jetpack Compose **Material 3 / Material You** app (~1.5 MB R8 release APK) + `AccessibilityService` + **Standalone ARTEMIS Flash Loop** (multi-step observe → act → verify inspired by [`google/artemis`](https://github.com/google/artemis), Apache-2.0) + Volume-Down×2 emergency stop — see **[ANDROID.md](ANDROID.md)**.
+> - 🪟 **Windows (x64):** Upgraded `windolive-windows` Rust client packaged as Inno Setup **`LinuxLive-windows-x64-Setup.exe`**, **`LinuxLive-windows-x64.msi`**, and **`LinuxLive-windows-x64-portable.zip`** (Laya default decider, portable+MSI bundled Python detection, automated 5× E2E + 500-phrase Laya stress test on CI).
+
+### Downloads (`v0.9.20-linuxlive`)
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows x64** | `LinuxLive-windows-x64-Setup.exe` | Inno Setup per-user installer (bundled Python brain, CLI + GUI) |
+| **Windows x64** | `LinuxLive-windows-x64.msi` | WiX 5 MSI installer |
+| **Windows x64** | `LinuxLive-windows-x64-portable.zip` | Portable flat layout (no installer required) |
+| **Linux x86_64** | `LinuxLive-x86_64.AppImage` | Self-contained ~58 MB AppImage (bundled Rust client + CPython 3.13 + Libadwaita GUI, 0 MiB VRAM) |
+| **Android 8–15+** | `LinuxLive-android.apk` | Material 3 release APK (~1.5 MB), standalone ARTEMIS Flash loop + Brain WS Drive mode |
+| **Checksums** | `SHA256SUMS` | SHA-256 verification hashes for all release assets |
 
 <p align="center">
   <a href="#install">Install</a> ·

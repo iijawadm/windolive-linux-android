@@ -17,6 +17,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +54,7 @@ data class LinuxLiveUiState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val busy: Boolean = false,
+    val dryRunBlockedAction: Boolean = false,
     val statusText: String = "Disconnected",
     val brainUrl: String = "ws://127.0.0.1:8765/v1/session",
     val mode: SessionMode = SessionMode.DRY_RUN,
@@ -112,11 +114,11 @@ class LinuxLiveSessionClient(
             tag = tag,
             message = message,
         )
-        _state.update { it.copy(timeline = (it.timeline + entry).takeLast(120)) }
+        _state.update { it.copy(timeline = (it.timeline + entry).takeLast(140)) }
     }
 
     fun clearTimeline() {
-        _state.update { it.copy(timeline = emptyList()) }
+        _state.update { it.copy(timeline = emptyList(), dryRunBlockedAction = false) }
     }
 
     fun applyPrefs(p: SavedPrefs) {
@@ -190,7 +192,12 @@ class LinuxLiveSessionClient(
     }
 
     fun setMode(mode: SessionMode) {
-        _state.update { it.copy(mode = mode) }
+        _state.update {
+            it.copy(
+                mode = mode,
+                dryRunBlockedAction = if (mode == SessionMode.DRIVE) false else it.dryRunBlockedAction,
+            )
+        }
         appendLog("MODE", "Switched to ${mode.wireName}")
         if (_state.value.connected) {
             val url = _state.value.brainUrl
@@ -313,7 +320,7 @@ class LinuxLiveSessionClient(
             put("platform", "android")
             put("mode", mode.wireName)
             put("modes", JSONArray(listOf("dry-run", "guide", "drive")))
-            put("input_backend", "android-accessibility")
+            put("input_backend", "android-accessibility-artemis")
             put("drive_consent", mode == SessionMode.DRIVE)
             // Full-screen Android client answers `ax.query` -> `ax.result`; never pushes `ax.elements`.
             put("capabilities", JSONArray(listOf("ax.query", "stop")))
@@ -342,7 +349,7 @@ class LinuxLiveSessionClient(
             return
         }
         appendLog("YOU", trimmed)
-        _state.update { it.copy(busy = true, statusText = "Capturing screen & thinking…") }
+        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "Capturing screen & thinking…") }
         activeTaskJob = scope.launch {
             sendFrame(ws)
             val data = JSONObject().put("text", trimmed)
@@ -354,37 +361,92 @@ class LinuxLiveSessionClient(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val cur = _state.value
+        if (cur.directProvider == DirectProvider.GEMINI && cur.directApiKey.isBlank()) {
+            appendLog("ERROR", "Add your Gemini API key in Settings → Direct AI first.")
+            _state.update { it.copy(statusText = "Missing Direct AI API key") }
+            return
+        }
+        activeTaskJob?.cancel()
         appendLog("YOU", trimmed)
-        _state.update { it.copy(busy = true, statusText = "Thinking (${cur.directModel})…") }
+        _state.update { it.copy(busy = true, dryRunBlockedAction = false, statusText = "ARTEMIS Flash · Starting…") }
         activeTaskJob = scope.launch {
-            val outcome = directAi.ask(
-                provider = cur.directProvider,
-                baseUrl = cur.directBaseUrl,
-                model = cur.directModel,
-                apiKey = cur.directApiKey,
-                prompt = trimmed,
-                mode = cur.mode.wireName,
-                frameWidth = displayWidth,
-                frameHeight = displayHeight,
-            )
-            outcome.onSuccess { res ->
-                appendLog("LINUXLIVE", res.reply)
-                if (cur.speakReplies) onSpeak(res.reply)
-                val cmds = res.commands.filter { !it.startsWith("say ", ignoreCase = true) }
-                if (cmds.isNotEmpty()) {
-                    val arr = JSONArray()
-                    cmds.forEachIndexed { idx, ln ->
-                        arr.put(JSONObject().put("cmd_id", "direct_$idx").put("line", ln))
+            try {
+                val outcome = directAi.runFlashLoop(
+                    provider = cur.directProvider,
+                    baseUrl = cur.directBaseUrl,
+                    model = cur.directModel,
+                    apiKey = cur.directApiKey,
+                    goal = trimmed,
+                    mode = cur.mode.wireName,
+                    frameWidth = lastFrameW,
+                    frameHeight = lastFrameH,
+                    maxSteps = 12,
+                    onStepStatus = { _, _, status ->
+                        _state.update { it.copy(statusText = status) }
+                    },
+                    onLog = { tag, msg -> appendLog(tag, msg) },
+                    onExecuteCommands = { rawLines, fw, fh ->
+                        lastFrameW = fw.coerceAtLeast(1)
+                        lastFrameH = fh.coerceAtLeast(1)
+                        executeDirectLines(rawLines, fw, fh)
+                    },
+                )
+                outcome.onSuccess { res ->
+                    if (_state.value.speakReplies && res.finalReply.isNotBlank()) {
+                        onSpeak(res.finalReply)
                     }
-                    executeBatch(null, arr)
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            dryRunBlockedAction = it.dryRunBlockedAction || res.blockedByDryRun,
+                            statusText = "Ready (${it.mode.wireName})",
+                        )
+                    }
+                }.onFailure { exc ->
+                    if (exc is CancellationException) throw exc
+                    val msg = exc.message ?: "Direct AI error"
+                    appendLog("ERROR", msg)
+                    _state.update { it.copy(busy = false, statusText = msg) }
                 }
-                _state.update { it.copy(busy = false, statusText = "Ready (${cur.mode.wireName})") }
-            }.onFailure { exc ->
-                val msg = exc.message ?: "Direct AI error"
-                appendLog("ERROR", msg)
-                _state.update { it.copy(busy = false, statusText = msg) }
+            } catch (_: CancellationException) {
+                _state.update { it.copy(busy = false, statusText = "Stopped") }
             }
         }
+    }
+
+    private suspend fun executeDirectLines(
+        rawLines: List<String>,
+        frameW: Int,
+        frameH: Int,
+    ): List<StepExecutionOutcome> {
+        val mode = _state.value.mode
+        val svc = LinuxLiveAccessibilityService.instance
+        val outcomes = mutableListOf<StepExecutionOutcome>()
+        var previewBlocked = false
+
+        for (line in rawLines) {
+            val parsed = CommandParser.parse(line)
+            if (mode.postsNothing()) {
+                if (parsed.isDeviceAction()) previewBlocked = true
+                appendLog("STEP", "Would run (${mode.wireName}): $line")
+                outcomes.add(StepExecutionOutcome(parsed, line, ok = true))
+            } else if (svc == null) {
+                val err = "Enable LinuxLive Screen Agent (Accessibility) first"
+                appendLog("ERROR", err)
+                outcomes.add(StepExecutionOutcome(parsed, line, ok = false, error = err))
+            } else {
+                appendLog("STEP", "Run: $line")
+                val (ok, err) = runLiveCommand(svc, parsed, frameW, frameH)
+                if (!ok && err != null) appendLog("ERROR", err)
+                outcomes.add(StepExecutionOutcome(parsed, line, ok = ok, error = err))
+            }
+        }
+
+        if (previewBlocked) {
+            _state.update { it.copy(dryRunBlockedAction = true) }
+            appendLog("SAFETY", "Preview mode (${mode.wireName}) did not touch your apps. Switch to Drive to execute actions.")
+        }
+        return outcomes
     }
 
     fun emergencyStop(reason: String = "Stopped by user") {
@@ -485,7 +547,6 @@ class LinuxLiveSessionClient(
                     "READY",
                     "Connected ($sid) · ${_state.value.mode.wireName}" + if (provider.isNotBlank()) " · $provider" else "",
                 )
-                // Seed frame ring immediately if Accessibility is active.
                 scope.launch { sendFrame(ws) }
             }
 
@@ -549,10 +610,12 @@ class LinuxLiveSessionClient(
         }
     }
 
-    private suspend fun executeBatch(ws: WebSocket?, cmds: JSONArray) {
+    private suspend fun executeBatch(ws: WebSocket, cmds: JSONArray) {
         val mode = _state.value.mode
         val svc = LinuxLiveAccessibilityService.instance
         val results = JSONArray()
+        var previewBlocked = false
+        var openedApp = false
 
         for (i in 0 until cmds.length()) {
             val item = cmds.optJSONObject(i) ?: continue
@@ -563,6 +626,7 @@ class LinuxLiveSessionClient(
             val ok: Boolean
             val error: String?
             if (mode.postsNothing()) {
+                if (parsed.isDeviceAction()) previewBlocked = true
                 appendLog("STEP", "Would run (${mode.wireName}): $line")
                 ok = true
                 error = null
@@ -572,9 +636,11 @@ class LinuxLiveSessionClient(
                 appendLog("ERROR", error)
             } else {
                 appendLog("STEP", "Run: $line")
-                val outcome = runLiveCommand(svc, parsed)
+                if (parsed is ParsedCommand.Open) openedApp = true
+                val outcome = runLiveCommand(svc, parsed, lastFrameW, lastFrameH)
                 ok = outcome.first
                 error = outcome.second
+                if (!ok && error != null) appendLog("ERROR", error)
             }
 
             results.put(
@@ -587,45 +653,71 @@ class LinuxLiveSessionClient(
             )
         }
 
-        if (ws != null) {
-            ws.send(
-                ProtocolEnvelope.build(
-                    "computer.command.results",
-                    JSONObject().put("results", results),
-                    session = _state.value.sessionId,
-                    ts = elapsedSec(),
-                ),
-            )
-            if (!mode.postsNothing()) {
-                delay(350L)
-                sendFrame(ws)
-            }
+        if (previewBlocked) {
+            _state.update { it.copy(dryRunBlockedAction = true) }
+            appendLog("SAFETY", "Preview mode (${mode.wireName}) did not touch your apps. Switch to Drive to execute actions.")
+        }
+
+        ws.send(
+            ProtocolEnvelope.build(
+                "computer.command.results",
+                JSONObject().put("results", results),
+                session = _state.value.sessionId,
+                ts = elapsedSec(),
+            ),
+        )
+        if (!mode.postsNothing()) {
+            delay(if (openedApp) 1200L else 450L)
+            sendFrame(ws)
         }
     }
 
     private suspend fun runLiveCommand(
         svc: LinuxLiveAccessibilityService,
         cmd: ParsedCommand,
+        frameW: Int,
+        frameH: Int,
     ): Pair<Boolean, String?> = when (cmd) {
-        is ParsedCommand.Click -> svc.performTap(cmd.x, cmd.y, doubleTap = false) to null
-        is ParsedCommand.DoubleClick -> svc.performTap(cmd.x, cmd.y, doubleTap = true) to null
-        is ParsedCommand.Drag -> svc.performSwipe(cmd.x1, cmd.y1, cmd.x2, cmd.y2, 320L) to null
-        is ParsedCommand.Scroll -> svc.performSwipe(
-            cmd.x,
-            cmd.y,
-            cmd.x - cmd.dx,
-            cmd.y - cmd.dy,
-            260L,
-        ) to null
-
-        is ParsedCommand.PressElement -> svc.performElementPress(cmd.id) to null
-        is ParsedCommand.TypeElement -> svc.performElementType(cmd.id, cmd.text) to null
-        is ParsedCommand.TypeText -> svc.performFocusedType(cmd.text) to null
-        is ParsedCommand.PressKey -> svc.performGlobalKey(cmd.key) to null
-        is ParsedCommand.Open -> {
-            val ok = svc.openTarget(cmd.target)
-            ok to if (ok) null else "Could not open ${cmd.target}"
+        is ParsedCommand.Click -> {
+            val ok = svc.performTap(cmd.x, cmd.y, doubleTap = false, frameW = frameW, frameH = frameH)
+            ok to if (ok) null else "Tap at (${cmd.x.toInt()},${cmd.y.toInt()}) failed"
         }
+
+        is ParsedCommand.DoubleClick -> {
+            val ok = svc.performTap(cmd.x, cmd.y, doubleTap = true, frameW = frameW, frameH = frameH)
+            ok to if (ok) null else "Double-tap at (${cmd.x.toInt()},${cmd.y.toInt()}) failed"
+        }
+
+        is ParsedCommand.LongPress -> {
+            val ok = svc.performLongPress(cmd.x, cmd.y, frameW = frameW, frameH = frameH)
+            ok to if (ok) null else "Long-press at (${cmd.x.toInt()},${cmd.y.toInt()}) failed"
+        }
+
+        is ParsedCommand.LongPressElement -> svc.performElementLongPress(cmd.id)
+
+        is ParsedCommand.Drag -> {
+            val ok = svc.performSwipe(cmd.x1, cmd.y1, cmd.x2, cmd.y2, 320L, frameW = frameW, frameH = frameH)
+            ok to if (ok) null else "Drag failed"
+        }
+
+        is ParsedCommand.Scroll -> {
+            val ok = svc.performSwipe(
+                cmd.x,
+                cmd.y,
+                cmd.x - cmd.dx,
+                cmd.y - cmd.dy,
+                260L,
+                frameW = frameW,
+                frameH = frameH,
+            )
+            ok to if (ok) null else "Scroll failed"
+        }
+
+        is ParsedCommand.PressElement -> svc.performElementPress(cmd.id)
+        is ParsedCommand.TypeElement -> svc.performElementType(cmd.id, cmd.text)
+        is ParsedCommand.TypeText -> svc.performFocusedType(cmd.text)
+        is ParsedCommand.PressKey -> svc.performGlobalKey(cmd.key)
+        is ParsedCommand.Open -> svc.openTarget(cmd.target)
 
         is ParsedCommand.Wait -> {
             delay(cmd.ms)

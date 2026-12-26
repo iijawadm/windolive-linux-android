@@ -1,7 +1,11 @@
 //! Listen-only Linux `/dev/input/event*` monitor for double-Esc abort and user takeover.
 
+#[cfg(unix)]
 use std::fs::{self, File};
+#[cfg(not(unix))]
+use std::fs::File;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,9 +25,12 @@ const REL_X: u16 = 0x00;
 const REL_Y: u16 = 0x01;
 const REL_WHEEL: u16 = 0x08;
 const INPUT_EVENT_SIZE: usize = 24;
+#[cfg(unix)]
 const O_NONBLOCK: i32 = 0o4000;
+#[cfg(unix)]
 const VIRTUAL_MARKERS: [&str; 5] = ["tine", "ydotool", "uinput", "windolive", "virtual"];
 
+#[cfg(unix)]
 fn is_virtual(event_name: &str) -> bool {
     let sys_path = format!("/sys/class/input/{event_name}/device/name");
     let Ok(name) = fs::read_to_string(sys_path) else {
@@ -33,6 +40,7 @@ fn is_virtual(event_name: &str) -> bool {
     VIRTUAL_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+#[cfg(unix)]
 fn open_physical_devices() -> Vec<File> {
     let mut files = Vec::new();
     let Ok(entries) = fs::read_dir("/dev/input") else {
@@ -52,6 +60,11 @@ fn open_physical_devices() -> Vec<File> {
         }
     }
     files
+}
+
+#[cfg(not(unix))]
+fn open_physical_devices() -> Vec<File> {
+    Vec::new()
 }
 
 fn decode_event(chunk: &[u8]) -> Option<(u16, u16, i32)> {

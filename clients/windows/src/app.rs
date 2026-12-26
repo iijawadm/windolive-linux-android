@@ -297,7 +297,7 @@ impl Keys {
 /// README. None when what is left cannot be a key.
 pub fn clean_key(pasted: &str, env: &str) -> Option<String> {
     let mut k = pasted.trim();
-    for prefix in ["setx ", "set ", "$env:"] {
+    for prefix in ["setx ", "set ", "$env:", "export "] {
         if let Some(head) = k.get(..prefix.len())
             && head.eq_ignore_ascii_case(prefix)
         {
@@ -1622,6 +1622,7 @@ mod tests {
             format!("setx GEMINI_API_KEY \"{k}\""),
             format!("SETX GEMINI_API_KEY {k}"),
             format!("$env:GEMINI_API_KEY=\"{k}\""),
+            format!("export GEMINI_API_KEY=\"{k}\""),
             format!("GEMINI_API_KEY={k}"),
         ] {
             assert_eq!(clean_key(&pasted, "GEMINI_API_KEY").as_deref(), Some(k), "{pasted:?}");

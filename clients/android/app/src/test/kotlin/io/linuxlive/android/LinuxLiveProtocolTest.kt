@@ -1,11 +1,14 @@
 package io.linuxlive.android
 
+import io.linuxlive.android.protocol.AppAliases
 import io.linuxlive.android.protocol.AxNodeRaw
 import io.linuxlive.android.protocol.AxTreeFilter
 import io.linuxlive.android.protocol.BrainUrlValidator
 import io.linuxlive.android.protocol.CommandParser
+import io.linuxlive.android.protocol.FrameScaler
 import io.linuxlive.android.protocol.MediaCodec
 import io.linuxlive.android.protocol.MediaKind
+import io.linuxlive.android.protocol.OpenTarget
 import io.linuxlive.android.protocol.ParsedCommand
 import io.linuxlive.android.protocol.SessionMode
 import org.junit.Assert.assertArrayEquals
@@ -30,16 +33,71 @@ class LinuxLiveProtocolTest {
     fun commandParserHandlesTouchNavAndElementLines() {
         assertEquals(ParsedCommand.Click(320f, 640f), CommandParser.parse("click 320 640"))
         assertEquals(ParsedCommand.DoubleClick(100f, 200f), CommandParser.parse("double 100 200"))
+        assertEquals(ParsedCommand.LongPress(120f, 240f), CommandParser.parse("long_press 120 240"))
+        assertEquals(ParsedCommand.LongPressElement(3), CommandParser.parse("long_press #3"))
         assertEquals(ParsedCommand.Drag(10f, 20f, 300f, 400f), CommandParser.parse("drag 10 20 300 400"))
         assertEquals(ParsedCommand.Scroll(500f, 900f, 0f, 350f), CommandParser.parse("scroll 500 900 0 350"))
         assertEquals(ParsedCommand.TypeText("مرحبا"), CommandParser.parse("""type "مرحبا""""))
         assertEquals(ParsedCommand.TypeElement(4, "hello"), CommandParser.parse("""type #4 "hello""""))
         assertEquals(ParsedCommand.PressElement(7), CommandParser.parse("press #7"))
         assertEquals(ParsedCommand.PressKey("back"), CommandParser.parse("press back"))
+        assertEquals(ParsedCommand.PressKey("enter"), CommandParser.parse("press ENTER"))
         assertEquals(ParsedCommand.Open("https://example.com"), CommandParser.parse("""open "https://example.com""""))
+        assertEquals(ParsedCommand.Open("YouTube"), CommandParser.parse("open YouTube"))
         assertEquals(ParsedCommand.Wait(500L), CommandParser.parse("wait 500"))
         assertEquals(ParsedCommand.Say("All set"), CommandParser.parse("""say "All set""""))
         assertEquals(ParsedCommand.Done("Finished"), CommandParser.parse("""done "Finished""""))
+    }
+
+    @Test
+    fun commandParserStripsMarkdownBulletsAndCodeFences() {
+        val raw = """
+            ```
+            - `open "youtube:linux"`
+            1. press #4
+            * `type #4 "cats"`
+            2) press enter
+            ```
+            done "Opened YouTube search"
+        """.trimIndent()
+        val parsed = CommandParser.parseBatch(raw)
+        assertEquals(
+            listOf(
+                ParsedCommand.Open("youtube:linux"),
+                ParsedCommand.PressElement(4),
+                ParsedCommand.TypeElement(4, "cats"),
+                ParsedCommand.PressKey("enter"),
+                ParsedCommand.Done("Opened YouTube search"),
+            ),
+            parsed,
+        )
+        assertTrue(parsed[0].isDeviceAction())
+        assertTrue(parsed[3].isDeviceAction())
+        assertFalse(parsed[4].isDeviceAction())
+    }
+
+    @Test
+    fun appAliasesResolveYoutubeSearchAndArabicApps() {
+        assertEquals(OpenTarget.YoutubeSearch("linux tutorial"), AppAliases.resolve("youtube:linux tutorial"))
+        assertEquals(OpenTarget.YoutubeSearch("cats"), AppAliases.resolve("youtube search cats"))
+        assertEquals(OpenTarget.YoutubeSearch("قطط"), AppAliases.resolve("يوتيوب بحث قطط"))
+        assertEquals(
+            "https://www.youtube.com/results?search_query=linux+tutorial",
+            AppAliases.youtubeSearchUrl("linux tutorial"),
+        )
+        assertEquals(OpenTarget.App("يوتيوب", "com.google.android.youtube"), AppAliases.resolve("يوتيوب"))
+        assertEquals(OpenTarget.App("الإعدادات", "android.settings.SETTINGS"), AppAliases.resolve("الإعدادات"))
+        assertEquals(OpenTarget.Url("https://www.example.com"), AppAliases.resolve("www.example.com"))
+    }
+
+    @Test
+    fun frameScalerUnscalesFrameCoordsToPhysicalPixels() {
+        val (sx, sy) = FrameScaler.toScreen(303f, 640f, frameWidth = 606, frameHeight = 1280, screenWidth = 1440, screenHeight = 3040)
+        assertEquals(720f, sx, 0.5f)
+        assertEquals(1520f, sy, 0.5f)
+        val (cx, cy) = FrameScaler.toScreen(9999f, -50f, frameWidth = 606, frameHeight = 1280, screenWidth = 1440, screenHeight = 3040)
+        assertEquals(1439f, cx, 0.5f)
+        assertEquals(0f, cy, 0.5f)
     }
 
     @Test
@@ -48,7 +106,7 @@ class LinuxLiveProtocolTest {
             AxNodeRaw(0, null, "android.widget.FrameLayout", "Login", null, "root", true, false, 0, 0, 1080, 2400),
             AxNodeRaw(1, 0, "android.widget.EditText", "secret", null, "pwd", true, true, 50, 200, 900, 120),
             AxNodeRaw(2, 1, "android.widget.TextView", "hunter2", null, "pwd_child", true, false, 60, 210, 400, 80),
-            AxNodeRaw(3, 0, "android.widget.Button", "Sign In", null, "btn_login", true, false, 50, 400, 900, 120),
+            AxNodeRaw(3, 0, "android.widget.Button", "Sign In", null, "btn_login", true, false, 50, 400, 900, 120, clickable = true),
         )
         val filtered = AxTreeFilter.filterNodes(raw)
         val titles = filtered.mapNotNull { it.title }
@@ -58,6 +116,8 @@ class LinuxLiveProtocolTest {
         assertEquals(2, json.getInt("n"))
         assertEquals("btn_login", json.getString("id"))
         assertEquals("button", json.getString("role"))
+        assertEquals(3, filtered.last().rawIndex)
+        assertTrue(filtered.last().toPromptLine().contains("[tap]"))
         assertFalse(json.has("identifier"))
     }
 

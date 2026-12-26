@@ -2225,12 +2225,16 @@ pub fn brain_env(log: &dyn Fn(&str)) -> Vec<(String, String)> {
         log("network: using the proxy set in Windows");
         extra.extend(app::proxy_env(&server));
     }
-    if let Some(spec) = app::planner(load_settings().model.as_deref(), &all) {
+    if let Some(spec) = app::planner(saved.model.as_deref(), &all) {
         log(&format!("planner: {spec}"));
         if let Some(backups) = app::planner_fallbacks(&spec) {
             extra.push(("WINDOLIVE_PROVIDER_FALLBACKS".to_string(), backups));
         }
         extra.push(("WINDOLIVE_PROVIDER".to_string(), spec));
+    }
+    if env("WINDOLIVE_DECIDER").is_none() {
+        log("fast risk decider: laya");
+        extra.push(("WINDOLIVE_DECIDER".to_string(), "laya".to_string()));
     }
     extra
 }

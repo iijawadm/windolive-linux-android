@@ -6,7 +6,9 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -24,6 +26,7 @@ use windolive_client_core::protocol::Mode;
 pub struct LinuxInput {
     held: Held,
     cursor: (f64, f64),
+    #[cfg_attr(not(unix), allow(dead_code))]
     tine_sock: Option<PathBuf>,
 }
 
@@ -39,6 +42,7 @@ impl LinuxInput {
         }
     }
 
+    #[cfg(unix)]
     fn send_tine_sock(&self, payload: &serde_json::Value) -> bool {
         let Some(ref path) = self.tine_sock else {
             return false;
@@ -61,6 +65,11 @@ impl LinuxInput {
             return false;
         }
         resp.contains("\"ok\": true") || resp.contains("\"ok\":true")
+    }
+
+    #[cfg(not(unix))]
+    fn send_tine_sock(&self, _payload: &serde_json::Value) -> bool {
+        false
     }
 
     fn norm_key(key: &str) -> String {
@@ -202,17 +211,16 @@ impl LinuxInput {
             "system monitor" => "org.gnome.SystemMonitor",
             _ => "",
         };
-        if !desktop_id.is_empty() {
-            if Command::new("gtk-launch")
+        if !desktop_id.is_empty()
+            && Command::new("gtk-launch")
                 .arg(desktop_id)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .is_ok()
-            {
-                return true;
-            }
+        {
+            return true;
         }
         let binary = match lower.as_str() {
             "opencode" => "opencode",
@@ -220,16 +228,16 @@ impl LinuxInput {
             "firefox" => "firefox",
             other => other,
         };
-        if !binary.contains('/') && !binary.contains(' ') {
-            if Command::new(binary)
+        if !binary.contains('/')
+            && !binary.contains(' ')
+            && Command::new(binary)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .is_ok()
-            {
-                return true;
-            }
+        {
+            return true;
         }
         false
     }

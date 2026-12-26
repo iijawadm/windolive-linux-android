@@ -457,6 +457,52 @@ private fun LiveTab(
             }
         }
 
+        // Inline hint when Dry Run / Guide prevented executing device actions
+        if (ui.dryRunBlockedAction && ui.mode != SessionMode.DRIVE) {
+            val isDark = MaterialTheme.colorScheme.surface.red < 0.5f
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isDark) ConfirmContainerDark else ConfirmContainerLight,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = ConfirmAmber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Preview mode only",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ConfirmAmber,
+                        )
+                        Text(
+                            text = "Switch to Drive so LinuxLive can open apps, tap, and search.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        )
+                    }
+                    Button(
+                        onClick = { onModeChange(SessionMode.DRIVE) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    ) {
+                        Text("Drive", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
         // Inline Safety Gate Confirmation Card
         val pending: PendingConfirm? = ui.pendingConfirm
         if (pending != null) {
@@ -539,7 +585,7 @@ private fun LiveTab(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (ui.backendType == BackendType.DIRECT_AI) {
-                        "Standalone Direct AI (${ui.directModel}). Dry Run plans safely without touching apps."
+                        "Standalone ARTEMIS Flash Loop (${ui.directModel}). Switch to Drive to open apps, tap, and search directly."
                     } else {
                         "Connect to your Linux brain or switch to Direct AI in Connect. Ask in Arabic or English."
                     },
@@ -617,7 +663,8 @@ private fun LiveTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         },
-                        singleLine = true,
+                        singleLine = false,
+                        maxLines = 3,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = {
@@ -811,9 +858,9 @@ private fun ConnectTab(
         } else {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Standalone Direct AI Active", style = MaterialTheme.typography.titleMedium)
+                    Text("Standalone ARTEMIS Flash Engine", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Provider: ${ui.directProvider.label}\nModel: ${ui.directModel}\nConfigure your endpoint & API key in Settings.",
+                        text = "Multi-step observe → act → verify loop (inspired by google/artemis, Apache-2.0) running directly on-device.\nProvider: ${ui.directProvider.label}\nModel: ${ui.directModel}\nConfigure your endpoint & API key in Settings.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -2,7 +2,7 @@
 //! GTK4 / Libadwaita desktop app.
 
 use std::io::{self, BufRead, Write};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -222,14 +222,9 @@ pub fn run_ui_bridge(brain_url: &str, initial_mode: Mode, initial_private: Optio
             .map(|mut v| std::mem::take(&mut *v))
             .unwrap_or_default();
         if let Ok(rx) = stdin_rx.lock() {
-            loop {
-                match rx.try_recv() {
-                    Ok(line) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                            cmds.push(v);
-                        }
-                    }
-                    Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            while let Ok(line) = rx.try_recv() {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    cmds.push(v);
                 }
             }
         }
@@ -399,8 +394,6 @@ pub fn run_ui_bridge(brain_url: &str, initial_mode: Mode, initial_private: Optio
                         "idle"
                     } else if lower.contains("act") || lower.contains("run") {
                         "acting"
-                    } else if lower.contains("think") || lower.contains("plan") {
-                        "thinking"
                     } else {
                         "thinking"
                     };
