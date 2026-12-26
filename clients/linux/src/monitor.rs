@@ -1,9 +1,9 @@
 //! Listen-only Linux `/dev/input/event*` monitor for double-Esc abort and user takeover.
 
-#[cfg(unix)]
-use std::fs::{self, File};
 #[cfg(not(unix))]
 use std::fs::File;
+#[cfg(unix)]
+use std::fs::{self, File};
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;

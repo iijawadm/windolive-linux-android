@@ -66,13 +66,8 @@ fn parse_cli(args: &[String]) -> Result<(Args, bool), String> {
         }
     }
 
-    let mut parsed = runner::parse_args(&filtered).map_err(|e| {
-        if e.contains("usage:") {
-            USAGE.to_string()
-        } else {
-            e
-        }
-    })?;
+    let mut parsed =
+        runner::parse_args(&filtered).map_err(|e| if e.contains("usage:") { USAGE.to_string() } else { e })?;
     if drive_requested {
         if ui_bridge || yes {
             parsed.mode = Mode::Drive;

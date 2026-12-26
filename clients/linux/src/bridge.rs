@@ -15,13 +15,13 @@ use windolive_client_core::safety::ConfirmPolicy;
 use windolive_client_core::transport::WsTransport;
 use windolive_client_core::{Client, ClientConfig};
 
+use crate::CLIENT_NAME;
 use crate::ax::LinuxAccessibility;
 use crate::brain;
 use crate::capture::LinuxCapture;
 use crate::input::LinuxInput;
 use crate::monitor::LinuxUserMonitor;
 use crate::probe::LinuxProcessProbe;
-use crate::CLIENT_NAME;
 
 fn emit(val: Value) {
     let mut out = io::stdout().lock();
@@ -344,7 +344,9 @@ pub fn run_ui_bridge(brain_url: &str, initial_mode: Mode, initial_private: Optio
                                 "brain": url,
                                 "private": private,
                             }));
-                            emit(json!({"ev": "state", "status": "idle", "detail": format!("Mode: {}", mode.as_str())}));
+                            emit(
+                                json!({"ev": "state", "status": "idle", "detail": format!("Mode: {}", mode.as_str())}),
+                            );
                         }
                         Err(e) => {
                             emit(json!({"ev": "error", "code": "reconnect", "message": e}));

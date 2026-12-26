@@ -58,13 +58,24 @@ impl StartedBrain {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot start Windolive brain ({}): {e}", cmd.get_program().to_string_lossy()))?;
+            .map_err(|e| {
+                format!(
+                    "cannot start Windolive brain ({}): {e}",
+                    cmd.get_program().to_string_lossy()
+                )
+            })?;
 
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut readers = Vec::new();
         for pipe in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-            child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
         ]
         .into_iter()
         .flatten()
@@ -92,11 +103,7 @@ impl StartedBrain {
                 });
             }
             if let Ok(Some(status)) = child.try_wait() {
-                let tail = output
-                    .lock()
-                    .ok()
-                    .map(|v| v.join("\n"))
-                    .unwrap_or_default();
+                let tail = output.lock().ok().map(|v| v.join("\n")).unwrap_or_default();
                 return Err(format!("Windolive brain exited early ({status}):\n{tail}"));
             }
             std::thread::sleep(Duration::from_millis(120));
@@ -104,7 +111,10 @@ impl StartedBrain {
         let tail = output.lock().ok().map(|v| v.join("\n")).unwrap_or_default();
         let _ = child.kill();
         let _ = child.wait();
-        Err(format!("Windolive brain did not listen on {addr} within {}s:\n{tail}", wait.as_secs()))
+        Err(format!(
+            "Windolive brain did not listen on {addr} within {}s:\n{tail}",
+            wait.as_secs()
+        ))
     }
 }
 

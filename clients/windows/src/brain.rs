@@ -682,10 +682,7 @@ mod tests {
             owner_token: None,
         };
         let (result, started, _) = play(Some(theirs), &[Err("handshake failed: x")]);
-        assert_eq!(
-            (result.unwrap_err().as_str(), started),
-            ("handshake failed: x", 0)
-        );
+        assert_eq!((result.unwrap_err().as_str(), started), ("handshake failed: x", 0));
     }
 
     #[test]

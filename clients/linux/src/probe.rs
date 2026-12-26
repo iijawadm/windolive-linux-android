@@ -83,6 +83,7 @@ mod tests {
         assert_eq!(LinuxProcessProbe::parse_stat_starttime(sample), Some(987654));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_self_starttime() {
         let probe = LinuxProcessProbe;

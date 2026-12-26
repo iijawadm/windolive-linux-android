@@ -6,9 +6,9 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader};
-use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -141,10 +141,18 @@ impl LinuxInput {
         if self.send_tine_sock(&json!({"action": "key", "combo": combo})) {
             return Ok(());
         }
-        if Command::new("tine").args(["key", &combo]).status().is_ok_and(|s| s.success()) {
+        if Command::new("tine")
+            .args(["key", &combo])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
             return Ok(());
         }
-        if Command::new("xdotool").args(["key", &combo]).status().is_ok_and(|s| s.success()) {
+        if Command::new("xdotool")
+            .args(["key", &combo])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
             return Ok(());
         }
         Err(format!("key combo failed: {combo}"))
@@ -172,7 +180,11 @@ impl LinuxInput {
         if self.send_tine_sock(&json!({"action": "type", "text": text})) {
             return Ok(());
         }
-        if Command::new("tine").args(["type", text]).status().is_ok_and(|s| s.success()) {
+        if Command::new("tine")
+            .args(["type", text])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
             return Ok(());
         }
         if Command::new("ydotool")

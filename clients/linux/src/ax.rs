@@ -74,12 +74,7 @@ pub fn parse_cul_state(json_text: &str, target: TargetBinding, region: [f64; 4],
         let states: Vec<String> = item
             .get("states")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
         if is_secure_node(raw_role, &states) {
             if idx >= 0 {

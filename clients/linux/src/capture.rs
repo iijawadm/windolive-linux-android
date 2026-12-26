@@ -115,18 +115,11 @@ impl LinuxCapture {
                 origin: [0.0, 0.0],
             });
         }
-        Self {
-            displays,
-            bound_target,
-        }
+        Self { displays, bound_target }
     }
 
     fn capture_png(&self, dst: &PathBuf) -> Result<(), String> {
-        if let Ok(out) = Command::new("tine")
-            .args(["screenshot", "--output"])
-            .arg(dst)
-            .output()
-        {
+        if let Ok(out) = Command::new("tine").args(["screenshot", "--output"]).arg(dst).output() {
             if out.status.success() && fs::metadata(dst).is_ok_and(|m| m.len() > 0) {
                 return Ok(());
             }
@@ -255,9 +248,7 @@ impl Capture for LinuxCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let bounds = self
-            .display_bounds(display)
-            .unwrap_or([0.0, 0.0, 1920.0, 1080.0]);
+        let bounds = self.display_bounds(display).unwrap_or([0.0, 0.0, 1920.0, 1080.0]);
         let png = temp_path("windolive-shot", "png");
         let cap_res = self.capture_png(&png);
         if let Err(e) = cap_res {
