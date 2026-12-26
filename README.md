@@ -1,21 +1,21 @@
 <p align="center">
-  <img src="assets/windolive-logo.svg" alt="WINDOLIVE" width="560">
+  <img src="assets/linuxlive-logo.svg" alt="LinuxLive" width="560">
 </p>
 
 <p align="center">
-  <a href="https://github.com/mustafabushra/WINDOLIVE/actions/workflows/ci.yml"><img src="https://github.com/mustafabushra/WINDOLIVE/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/client-Rust-orange?logo=rust" alt="Rust client">
+  <img src="https://img.shields.io/badge/Linux-GNOME%20HIG%20%7C%20GTK4%20%2B%20Libadwaita-0D9488?logo=gnome&logoColor=white" alt="Linux GNOME HIG">
+  <img src="https://img.shields.io/badge/Android-Material%203%20%7C%20API%2026%2B-3DDC84?logo=android&logoColor=white" alt="Android Material 3">
+  <img src="https://img.shields.io/badge/client-Rust%20%2B%20Kotlin-orange?logo=rust" alt="Rust and Kotlin clients">
   <img src="https://img.shields.io/badge/brain-Python%203.11%2B-3776AB?logo=python&logoColor=white" alt="Python brain">
-  <a href="https://github.com/mustafabushra/WINDOLIVE/stargazers"><img src="https://img.shields.io/github/stars/mustafabushra/WINDOLIVE?style=social" alt="GitHub stars"></a>
 </p>
 
-<p align="center"><b>The open-source AI agent for Windows, Linux, and Android that you talk to. It sees your screen and does the clicking and tapping.</b></p>
+<p align="center"><b>LinuxLive — The open-source voice &amp; screen AI agent for Linux (GNOME HIG) and Android (Material 3).</b></p>
 
-> **Ports in this fork** (MIT License, upstream: [`mustafabushra/WINDOLIVE`](https://github.com/mustafabushra/WINDOLIVE)):
-> - 🐧 **Linux (GNOME Wayland / X11):** Native Rust client (`clients/linux`) + GTK4/Libadwaita Fluid Glass HUD (`linux_app`) + Laya System-1 gate + zero-VRAM Cairo rendering — see **[LINUX.md](LINUX.md)**.
-> - 🤖 **Android (API 30+ / Android 11+):** Native Kotlin + Jetpack Compose Fluid Glass app + `AccessibilityService` + Volume-Down×2 emergency stop + USB `adb reverse` bridge (`clients/android`) — see **[ANDROID.md](ANDROID.md)**.
+> **Fork & Dual-Platform Port** (MIT License, upstream: [`mustafabushra/WINDOLIVE`](https://github.com/mustafabushra/WINDOLIVE)):
+> - 🐧 **Linux (GNOME Wayland / X11):** Native Rust client (`clients/linux`) + **GTK4/Libadwaita GNOME HIG** desktop app (`linux_app`) + **Android Companion Hub** + **Laya System-1** fast risk gate + **0 MiB NVIDIA VRAM** Cairo rendering — see **[LINUX.md](LINUX.md)**.
+> - 🤖 **Android (API 26+ / Android 8–15+):** Native Kotlin + Jetpack Compose **Material 3 / Material You** app (~1.5 MB R8 release APK) + `AccessibilityService` + **Direct AI standalone mode** + Volume-Down×2 emergency stop — see **[ANDROID.md](ANDROID.md)**.
+> - 🪟 **Windows (Upstream):** Original `windolive-windows` Rust client preserved intact.
 
 <p align="center">
   <a href="#install">Install</a> ·

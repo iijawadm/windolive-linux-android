@@ -5,26 +5,43 @@ plugins {
 }
 
 android {
-  namespace = "io.windolive.android"
+  namespace = "io.linuxlive.android"
   compileSdk = 36
+
   defaultConfig {
-    applicationId = "io.windolive.android"
-    minSdk = 30
-    targetSdk = 36
-    versionCode = 1
+    applicationId = "io.linuxlive.android"
+    minSdk = 26
+    targetSdk = 35
+    versionCode = 2
     versionName = "0.9.20"
+  }
+
+  signingConfigs {
+    val ksPath = System.getenv("LINUXLIVE_KEYSTORE_PATH")
+    if (!ksPath.isNullOrBlank()) {
+      create("envRelease") {
+        storeFile = file(ksPath)
+        storePassword = System.getenv("LINUXLIVE_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("LINUXLIVE_KEY_ALIAS")
+        keyPassword = System.getenv("LINUXLIVE_KEY_PASSWORD")
+      }
+    }
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfig = signingConfigs.findByName("envRelease") ?: signingConfigs.getByName("debug")
     }
   }
+
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+
   buildFeatures {
     compose = true
     aidl = false
@@ -35,6 +52,7 @@ android {
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "/META-INF/*.version"
     }
   }
 }
@@ -48,40 +66,29 @@ dependencies {
   implementation(composeBom)
   androidTestImplementation(composeBom)
 
-  // Core Android dependencies
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
-
-  // Arch Components
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
 
-  // Compose
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
-  implementation(libs.androidx.compose.material.icons)
+  implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.okhttp)
-  // Tooling
+
   debugImplementation(libs.androidx.compose.ui.tooling)
-  // Instrumented tests
-  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-  // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.org.json)
 
-  // Instrumented tests: jUnit rules and runners
+  androidTestImplementation(composeBom)
+  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
-
-  // Navigation
-  implementation(libs.androidx.navigation3.ui)
-  implementation(libs.androidx.navigation3.runtime)
-  implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/python3
-"""Standalone GTK3 AyatanaAppIndicator3 tray helper for WINDOLIVE Linux.
+"""Standalone GTK3 AyatanaAppIndicator3 tray helper for LinuxLive.
 
-Runs as a separate process from the GTK4 HUD to keep GTK3 and GTK4 strictly
-isolated. Communicates over $XDG_RUNTIME_DIR/windolive-ui.sock.
+Runs as a separate process from the GTK4/Libadwaita app to keep GTK3 and GTK4
+strictly isolated. Communicates over $XDG_RUNTIME_DIR/linuxlive-ui.sock.
 """
 
 from __future__ import annotations
@@ -27,12 +27,17 @@ except ValueError:
 
 from gi.repository import GLib, Gtk
 
-ICON_PATH = str(Path(__file__).resolve().parent.parent / "assets" / "windolive-icon.png")
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+ICON_PATH = str(
+    ASSETS_DIR / "linuxlive-icon.png"
+    if (ASSETS_DIR / "linuxlive-icon.png").is_file()
+    else ASSETS_DIR / "windolive-icon.png"
+)
 
 
 def sock_path() -> str:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return os.path.join(runtime, "windolive-ui.sock")
+    return os.path.join(runtime, "linuxlive-ui.sock")
 
 
 def send_ui_cmd(cmd: str) -> None:
@@ -62,12 +67,12 @@ def open_data_dir() -> None:
 def main() -> int:
     parent_pid = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else os.getppid()
     ind = AppIndicator.Indicator.new(
-        "windolive-linux-tray",
+        "linuxlive-tray",
         ICON_PATH if os.path.isfile(ICON_PATH) else "applications-system",
         AppIndicator.IndicatorCategory.APPLICATION_STATUS,
     )
     ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
-    ind.set_title("WINDOLIVE Linux")
+    ind.set_title("LinuxLive")
 
     menu = Gtk.Menu()
 
@@ -77,15 +82,16 @@ def main() -> int:
         menu.append(item)
         return item
 
-    add_item("Show / Hide WINDOLIVE HUD", lambda: send_ui_cmd("toggle_hud"))
+    add_item("Show / Hide LinuxLive", lambda: send_ui_cmd("toggle_hud"))
     add_item("Talk (Voice Input)", lambda: send_ui_cmd("talk"))
     add_item("Toggle Real Control (Drive)", lambda: send_ui_cmd("toggle_drive"))
     menu.append(Gtk.SeparatorMenuItem())
+    add_item("Android Companion…", lambda: send_ui_cmd("open_android"))
     add_item("Settings…", lambda: send_ui_cmd("open_settings"))
     add_item("Stop Active Task (Esc×2)", lambda: send_ui_cmd("stop"))
     add_item("Open Logs & Notes Folder", open_data_dir)
     menu.append(Gtk.SeparatorMenuItem())
-    add_item("Quit WINDOLIVE", lambda: (send_ui_cmd("quit"), Gtk.main_quit()))
+    add_item("Quit LinuxLive", lambda: (send_ui_cmd("quit"), Gtk.main_quit()))
 
     menu.show_all()
     ind.set_menu(menu)

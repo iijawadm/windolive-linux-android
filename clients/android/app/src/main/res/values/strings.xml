@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">WINDOLIVE</string>
-    <string name="accessibility_service_label">WINDOLIVE Screen Agent</string>
-    <string name="accessibility_service_description">Lets WINDOLIVE read non-password screen controls, capture screenshots on demand, perform touch gestures in Drive mode, and trigger instant stop with Volume-Down x2. Password fields are strictly excluded.</string>
+    <string name="app_name">LinuxLive</string>
+    <string name="accessibility_service_label">LinuxLive Screen Agent</string>
+    <string name="accessibility_service_description">Lets LinuxLive read non-password screen controls, capture screenshots on demand (Android 11+), perform touch gestures in Drive mode, and stop instantly with Volume-Down × 2. Password fields are strictly excluded.</string>
 </resources>

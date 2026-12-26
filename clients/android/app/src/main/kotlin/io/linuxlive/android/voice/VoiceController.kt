@@ -1,4 +1,4 @@
-package io.windolive.android.voice
+package io.linuxlive.android.voice
 
 import android.content.Context
 import android.content.Intent
@@ -9,7 +9,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import java.util.Locale
 
-/** Android SpeechRecognizer (AR+EN) + TextToSpeech controller. */
+/** Fault-tolerant Android SpeechRecognizer (AR + EN) + TextToSpeech controller. */
 class VoiceController(private val context: Context) {
 
     private var recognizer: SpeechRecognizer? = null
@@ -17,10 +17,12 @@ class VoiceController(private val context: Context) {
     private var ttsReady = false
 
     init {
-        tts = TextToSpeech(context) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                tts?.language = Locale.getDefault()
+        runCatching {
+            tts = TextToSpeech(context) { status ->
+                ttsReady = status == TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    runCatching { tts?.language = Locale.getDefault() }
+                }
             }
         }
     }
@@ -30,13 +32,18 @@ class VoiceController(private val context: Context) {
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onError("Speech recognition unavailable on this device")
+        val available = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+        if (!available) {
+            onError("Speech recognition service unavailable on this device")
             return
         }
         stopSpeaking()
         stopListening()
-        val rec = SpeechRecognizer.createSpeechRecognizer(context)
+        val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (rec == null) {
+            onError("Could not initialize speech recognizer")
+            return
+        }
         recognizer = rec
         rec.setRecognitionListener(
             object : RecognitionListener {
@@ -68,30 +75,35 @@ class VoiceController(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
             }
         }
-        rec.startListening(intent)
+        runCatching { rec.startListening(intent) }.onFailure {
+            onError(it.message ?: "Failed to start voice input")
+        }
     }
 
     fun stopListening() {
-        recognizer?.stopListening()
-        recognizer?.destroy()
+        runCatching { recognizer?.stopListening() }
+        runCatching { recognizer?.destroy() }
         recognizer = null
     }
 
     fun speak(text: String) {
         if (!ttsReady || text.isBlank()) return
         val hasArabic = text.any { it in '\u0600'..'\u06FF' }
-        tts?.language = if (hasArabic) Locale("ar") else Locale.US
-        tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "windolive-say")
+        val locale = if (hasArabic) Locale.forLanguageTag("ar") else Locale.US
+        runCatching {
+            tts?.language = locale
+            tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "linuxlive-say")
+        }
     }
 
     fun stopSpeaking() {
-        tts?.stop()
+        runCatching { tts?.stop() }
     }
 
     fun release() {
         stopListening()
         stopSpeaking()
-        tts?.shutdown()
+        runCatching { tts?.shutdown() }
         tts = null
     }
 }

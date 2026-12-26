@@ -1,15 +1,17 @@
-"""Configuration and 0600 secret storage for WINDOLIVE Linux."""
+"""Configuration and 0600 secret storage for LinuxLive."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import tomllib
 from pathlib import Path
 from typing import Any
 
-CONFIG_DIR = Path.home() / ".config" / "windolive"
+LEGACY_CONFIG_DIR = Path.home() / ".config" / "windolive"
+CONFIG_DIR = Path.home() / ".config" / "linuxlive"
 CONFIG_PATH = CONFIG_DIR / "config.toml"
 SECRETS_PATH = CONFIG_DIR / "secrets.json"
 
@@ -101,7 +103,7 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
 ]
 
 DECIDER_PRESETS: list[tuple[str, str]] = [
-    ("laya", "Laya System-1 Fast Gate (0 VRAM, Linux+AR/EN)"),
+    ("laya", "Laya System-1 Fast Gate (0 VRAM, AR + EN)"),
     ("local", "Local Heuristic Gate (Upstream Default)"),
 ]
 
@@ -109,6 +111,12 @@ STT_LANGUAGES: list[tuple[str, str]] = [
     ("", "Auto Detect (AR + EN)"),
     ("en", "English"),
     ("ar", "Arabic (العربية)"),
+]
+
+COLOR_SCHEMES: list[tuple[str, str]] = [
+    ("system", "Follow System"),
+    ("dark", "Dark"),
+    ("light", "Light"),
 ]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -123,6 +131,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "private_app": "",
     "max_edge": 1280,
     "fps": 2.0,
+    "color_scheme": "dark",
+    "android_server_enabled": False,
+    "android_server_lan": False,
+    "android_allow_drive": False,
 }
 
 
@@ -141,11 +153,28 @@ def ensure_dir() -> None:
         pass
 
 
+def _migrate_legacy_config() -> None:
+    if CONFIG_PATH.is_file() or not LEGACY_CONFIG_DIR.is_dir():
+        return
+    ensure_dir()
+    for name in ("config.toml", "secrets.json"):
+        src = LEGACY_CONFIG_DIR / name
+        dst = CONFIG_DIR / name
+        if src.is_file() and not dst.is_file():
+            try:
+                shutil.copy2(src, dst)
+                _chmod_0600(dst)
+            except OSError:
+                pass
+
+
 def load_secrets() -> dict[str, str]:
-    if not SECRETS_PATH.is_file():
+    _migrate_legacy_config()
+    path = SECRETS_PATH if SECRETS_PATH.is_file() else (LEGACY_CONFIG_DIR / "secrets.json")
+    if not path.is_file():
         return {}
     try:
-        data = json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             return {str(k): str(v) for k, v in data.items() if v}
     except (OSError, ValueError):
@@ -201,7 +230,7 @@ def write_config(settings: dict[str, Any]) -> None:
     ensure_dir()
     merged = {**DEFAULT_SETTINGS, **settings}
     lines = [
-        "# WINDOLIVE Linux configuration",
+        "# LinuxLive configuration (mode 0600)",
         "# Secrets are stored separately in secrets.json (mode 0600).",
         "",
         f"provider = {_toml_val(merged['provider'])}",
@@ -217,6 +246,12 @@ def write_config(settings: dict[str, Any]) -> None:
         f"speak_replies = {_toml_val(bool(merged['speak_replies']))}",
         f"mode = {_toml_val(merged['mode'])}",
         f"private_app = {_toml_val(merged['private_app'])}",
+        f"color_scheme = {_toml_val(merged['color_scheme'])}",
+        "",
+        "[android_companion]",
+        f"server_enabled = {_toml_val(bool(merged['android_server_enabled']))}",
+        f"server_lan = {_toml_val(bool(merged['android_server_lan']))}",
+        f"allow_drive = {_toml_val(bool(merged['android_allow_drive']))}",
         "",
     ]
     CONFIG_PATH.write_text("\n".join(lines), encoding="utf-8")
@@ -224,31 +259,42 @@ def write_config(settings: dict[str, Any]) -> None:
 
 
 def load_settings() -> dict[str, Any]:
+    _migrate_legacy_config()
     settings = dict(DEFAULT_SETTINGS)
-    if not CONFIG_PATH.is_file():
+    path = CONFIG_PATH if CONFIG_PATH.is_file() else (LEGACY_CONFIG_DIR / "config.toml")
+    if not path.is_file():
         return settings
     try:
-        data = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
         for k in ("provider", "decider", "stt", "stt_language", "ask_unknown_focus", "confirmations", "max_edge", "fps"):
             if k in data:
                 settings[k] = data[k]
         ui = data.get("linux_ui")
         if isinstance(ui, dict):
-            for k in ("speak_replies", "mode", "private_app"):
+            for k in ("speak_replies", "mode", "private_app", "color_scheme"):
                 if k in ui:
                     settings[k] = ui[k]
+        android = data.get("android_companion")
+        if isinstance(android, dict):
+            if "server_enabled" in android:
+                settings["android_server_enabled"] = bool(android["server_enabled"])
+            if "server_lan" in android:
+                settings["android_server_lan"] = bool(android["server_lan"])
+            if "allow_drive" in android:
+                settings["android_allow_drive"] = bool(android["allow_drive"])
     except (OSError, ValueError):
         pass
     return settings
 
 
 def ensure_default_config() -> dict[str, Any]:
+    _migrate_legacy_config()
     if not CONFIG_PATH.is_file():
         write_config(DEFAULT_SETTINGS)
     return load_settings()
 
 
-def build_runtime_env(settings: dict[str, Any]) -> dict[str, str]:
+def build_runtime_env(settings: dict[str, Any], *, allow_drive: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     env["WINDOLIVE_PROVIDER"] = str(settings.get("provider") or DEFAULT_SETTINGS["provider"])
     env["WINDOLIVE_DECIDER"] = str(settings.get("decider") or DEFAULT_SETTINGS["decider"])
@@ -256,6 +302,7 @@ def build_runtime_env(settings: dict[str, Any]) -> dict[str, str]:
     env["WINDOLIVE_STT_LANGUAGE"] = str(settings.get("stt_language") or "")
     env["WINDOLIVE_ASK_UNKNOWN_FOCUS"] = "1" if settings.get("ask_unknown_focus", True) else "0"
     env["WINDOLIVE_CONFIRMATIONS"] = "1" if settings.get("confirmations", True) else "0"
+    env["WINDOLIVE_DRIVE_ALLOWED"] = "1" if allow_drive else "0"
     env["GSK_RENDERER"] = "cairo"
     env["VK_DRIVER_FILES"] = "/dev/null"
     env["VK_ICD_FILENAMES"] = "/dev/null"

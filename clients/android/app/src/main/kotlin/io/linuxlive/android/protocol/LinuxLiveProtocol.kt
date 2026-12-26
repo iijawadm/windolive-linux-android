@@ -1,5 +1,6 @@
-package io.windolive.android.protocol
+package io.linuxlive.android.protocol
 
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.json.JSONArray
@@ -25,6 +26,36 @@ enum class SessionMode(val wireName: String) {
             "guide" -> GUIDE
             "drive" -> DRIVE
             else -> DRY_RUN
+        }
+    }
+}
+
+object BrainUrlValidator {
+    /**
+     * Normalizes user-entered brain URLs cleanly so OkHttp never throws on missing
+     * scheme or path (e.g., "192.168.1.10:8765" -> "ws://192.168.1.10:8765/v1/session").
+     */
+    fun normalize(raw: String): Result<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a brain WebSocket URL."))
+        }
+        val withScheme = when {
+            trimmed.startsWith("ws://", ignoreCase = true) ||
+                trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring(7)
+            trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring(8)
+            else -> "ws://$trimmed"
+        }
+        return runCatching {
+            val uri = URI(withScheme)
+            val scheme = uri.scheme?.lowercase()
+            require(scheme == "ws" || scheme == "wss") { "URL scheme must be ws:// or wss://." }
+            require(!uri.host.isNullOrBlank()) { "URL is missing a host or IP address." }
+            val path = if (uri.path.isNullOrBlank() || uri.path == "/") "/v1/session" else uri.path
+            val portPart = if (uri.port != -1) ":${uri.port}" else ""
+            val queryPart = if (!uri.rawQuery.isNullOrBlank()) "?${uri.rawQuery}" else ""
+            "$scheme://${uri.host}$portPart$path$queryPart"
         }
     }
 }
@@ -71,7 +102,7 @@ data class AxNodeRaw(
 )
 
 data class AxElement(
-    val id: Int,
+    val n: Int,
     val role: String,
     val title: String?,
     val label: String?,
@@ -82,13 +113,14 @@ data class AxElement(
     val w: Int,
     val h: Int,
 ) {
+    /** Matches `src/windolive/elements.py:parse_table` (`n` Int + `id` String?). */
     fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
+        put("n", n)
         put("role", role)
         if (!title.isNullOrBlank()) put("title", title)
         if (!label.isNullOrBlank()) put("label", label)
-        if (!viewId.isNullOrBlank()) put("identifier", viewId)
-        put("enabled", enabled)
+        if (!viewId.isNullOrBlank()) put("id", viewId)
+        if (!enabled) put("enabled", false)
         put("x", x)
         put("y", y)
         put("w", w)
@@ -137,7 +169,7 @@ object AxTreeFilter {
             if (!hasInfo) continue
             result.add(
                 AxElement(
-                    id = nextId++,
+                    n = nextId++,
                     role = role,
                     title = node.text,
                     label = node.contentDesc,

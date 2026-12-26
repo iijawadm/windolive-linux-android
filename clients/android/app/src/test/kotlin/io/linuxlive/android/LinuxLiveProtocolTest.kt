@@ -1,19 +1,20 @@
-package io.windolive.android
+package io.linuxlive.android
 
-import io.windolive.android.protocol.AxNodeRaw
-import io.windolive.android.protocol.AxTreeFilter
-import io.windolive.android.protocol.CommandParser
-import io.windolive.android.protocol.MediaCodec
-import io.windolive.android.protocol.MediaKind
-import io.windolive.android.protocol.ParsedCommand
-import io.windolive.android.protocol.SessionMode
+import io.linuxlive.android.protocol.AxNodeRaw
+import io.linuxlive.android.protocol.AxTreeFilter
+import io.linuxlive.android.protocol.BrainUrlValidator
+import io.linuxlive.android.protocol.CommandParser
+import io.linuxlive.android.protocol.MediaCodec
+import io.linuxlive.android.protocol.MediaKind
+import io.linuxlive.android.protocol.ParsedCommand
+import io.linuxlive.android.protocol.SessionMode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class WindoliveProtocolTest {
+class LinuxLiveProtocolTest {
 
     @Test
     fun mediaHeaderMatchesRustLayout() {
@@ -42,7 +43,7 @@ class WindoliveProtocolTest {
     }
 
     @Test
-    fun axFilterStripsPasswordNodesAndDescendants() {
+    fun axFilterStripsPasswordNodesAndSerializesSchema() {
         val raw = listOf(
             AxNodeRaw(0, null, "android.widget.FrameLayout", "Login", null, "root", true, false, 0, 0, 1080, 2400),
             AxNodeRaw(1, 0, "android.widget.EditText", "secret", null, "pwd", true, true, 50, 200, 900, 120),
@@ -52,7 +53,20 @@ class WindoliveProtocolTest {
         val filtered = AxTreeFilter.filterNodes(raw)
         val titles = filtered.mapNotNull { it.title }
         assertEquals(listOf("Login", "Sign In"), titles)
-        assertEquals("button", filtered.last().role)
+        val json = filtered.last().toJson()
+        // Matches src/windolive/elements.py:parse_table (`n` Int, `id` String)
+        assertEquals(2, json.getInt("n"))
+        assertEquals("btn_login", json.getString("id"))
+        assertEquals("button", json.getString("role"))
+        assertFalse(json.has("identifier"))
+    }
+
+    @Test
+    fun brainUrlValidatorNormalizesCommonInputs() {
+        assertEquals("ws://192.168.1.10:8765/v1/session", BrainUrlValidator.normalize("192.168.1.10:8765").getOrThrow())
+        assertEquals("ws://10.0.2.2:8765/v1/session", BrainUrlValidator.normalize("http://10.0.2.2:8765").getOrThrow())
+        assertEquals("wss://example.com/v1/session", BrainUrlValidator.normalize("https://example.com").getOrThrow())
+        assertTrue(BrainUrlValidator.normalize("   ").isFailure)
     }
 
     @Test

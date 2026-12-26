@@ -2039,6 +2039,8 @@ def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
+    if os.environ.get("WINDOLIVE_DRIVE_ALLOWED") == "1":
+        cfg.drive_allowed = True
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     if getattr(args, "only_named_hosted", False):
